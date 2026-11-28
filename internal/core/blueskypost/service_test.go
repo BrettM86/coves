@@ -633,13 +633,11 @@ func TestService_IntegrationFlow(t *testing.T) {
 	svc := NewService(repo, resolver)
 	ctx := context.Background()
 
-	// Step 1: Check URL
 	url := alicePostURL
 	if !svc.IsBlueskyURL(url) {
 		t.Fatalf("IsBlueskyURL(%q) should return true", url)
 	}
 
-	// Step 2: Parse URL
 	atURI, err := svc.ParseBlueskyURL(ctx, url)
 	if err != nil {
 		t.Fatalf("ParseBlueskyURL() error: %v", err)
@@ -650,7 +648,7 @@ func TestService_IntegrationFlow(t *testing.T) {
 		t.Errorf("Expected URI %q, got %q", expectedURI, atURI)
 	}
 
-	// Step 3: Pre-populate cache with result
+	// Pre-populate cache so ResolvePost hits it without network access.
 	cachedResult := &BlueskyPostResult{
 		URI:  atURI,
 		Text: "Integration test post",
@@ -661,7 +659,6 @@ func TestService_IntegrationFlow(t *testing.T) {
 	}
 	_ = repo.Set(ctx, atURI, cachedResult, 1*time.Hour)
 
-	// Step 4: Resolve post (should hit cache)
 	result, err := svc.ResolvePost(ctx, atURI)
 	if err != nil {
 		t.Fatalf("ResolvePost() error: %v", err)

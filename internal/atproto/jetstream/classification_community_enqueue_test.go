@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Community classification through the community consumer and the worker
-// (docs/PRD_CONTENT_CLASSIFICATION.md, chunk 03): a community profile write
-// enqueues a job in the repository's write transaction when a classified
-// field (display name, description, avatar, banner) changed, or when the
-// community still has a non-terminal job. The name is classified too, but
-// from the stored value: it is immutable, so a record cannot change it. The
-// subject is the community DID, which is also the job's author and community.
+// Community classification through the community consumer and the worker:
+// a community profile write enqueues a job in the repository's write
+// transaction when a classified field (display name, description, avatar,
+// banner) changed, or when the community still has a non-terminal job. The
+// name is classified too, but from the stored value: it is immutable, so a
+// record cannot change it. The subject is the community DID, which is also
+// the job's author and community.
 
 const (
 	clsProfileCommunity       = accPrefix + "profilecommunity"

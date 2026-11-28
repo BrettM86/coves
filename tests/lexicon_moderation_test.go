@@ -718,7 +718,7 @@ func TestLexiconModerationProcedureInputs(t *testing.T) {
 
 // listActionParameterExpectations returns the public or admin action-log
 // filters. They differ only in actionId and in the action filter: the public
-// log never serves label or retract-label actions (2026-09-30), so its action
+// log never serves label or retract-label actions, so its action
 // filter does not list them. Both logs list the community roster actions
 // (grant-role, remove-role, transfer-ownership).
 func listActionParameterExpectations(admin bool) map[string]moderationPropertyExpectation {

@@ -107,15 +107,12 @@ import (
 //
 // # WHERE COMMUNITY-BLOCK ENFORCEMENT IS PROVEN
 //
-// Writing this contract found that community.block indexed a row nothing read
-// (issue 2026-07-29-community-blocks-indexed-but-never-enforced). That is fixed:
-// a community block is a mute of the AGGREGATE feeds — Discover and the
+// A community block is a mute of the aggregate feeds — Discover and the
 // subscribed timeline hide every post in the blocked community, while the
 // community's own feed, post permalinks and comment threads stay reachable as
 // explicit requests — and social.coves.community.getBlockedCommunities serves
 // the caller's list back. All of it is viewer-scoped, so none of it is observed
-// anonymously; a signed-in contract for it is possible now and not yet written,
-// and it is proven at T1 in internal/db/postgres
+// anonymously; enforcement is proven at T1 in internal/db/postgres
 // (community_block_enforcement_test.go and the per-read-path
 // *_repo_block_test.go suites) and at T0 in internal/api/handlers/community.
 // What this contract asserts is the ingestion half those suites build on: the

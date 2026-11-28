@@ -66,7 +66,7 @@ func recordSubject(value map[string]any) (uri, cid string) {
 //
 // An app that follows acceptances and ignores Coves labels sees exactly what
 // Coves shows only because the records change; the label alone would leave
-// the acceptance standing (docs/PRD_ADMIN_REMOVAL_COMMUNITY_RECORDS.md).
+// the acceptance standing.
 func TestAdminRemovalWritesHostedCommunityRecordsContract(t *testing.T) {
 	p := newPipeline(t)
 	creator := p.IndexedAccount(t, "arcreator")

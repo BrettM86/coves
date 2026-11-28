@@ -15,10 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Admin classification operations over Postgres
-// (docs/PRD_CONTENT_CLASSIFICATION.md R6 bullets 4-5): the per-community
-// summary and re-enqueueing existing content through the real services and
-// repositories.
+// Admin classification operations over Postgres: the per-community summary and
+// re-enqueueing existing content through the real services and repositories.
 
 // reenqueueEvaluation is the evaluation f.enqueueJob queues under, so a job
 // the fixture seeds is the identical job a re-enqueue would create.

@@ -234,17 +234,9 @@ func withTransportOptions(opts ...covesoauth.Option) CommunityConsumerOption {
 // oauth.WithHostResolver, which must not appear in production code. Injecting a
 // client the test built with that resolver keeps the seam on the test side.
 //
-// A caller MUST still inject a GUARDED client, or it proves nothing: replacing
-// the guarded client with a permissive one is how a fixture repair silently
-// deletes the property it was meant to preserve. That sentence used to be the
-// whole defence, addressed to a reader the compiler cannot reach, on an EXPORTED
-// option guarding a fetch whose domain comes off a community record published by
-// anyone federated with this instance. pds/factory.go's withTransportOptions is
-// unexported for exactly this hazard, so leaving this one exported had the
-// codebase answering one question two opposite ways. The lowercase name is what
-// makes "a caller outside this package cannot drop the guard" a fact rather than
-// a request; every caller is a fixture in this package, so it costs them
-// nothing.
+// A caller must still inject a guarded client, or the test proves nothing.
+// Keeping this option unexported (like pds/factory.go's withTransportOptions)
+// prevents callers outside this package from bypassing the SSRF guard.
 //
 // TestNoExportedSeamCanReplaceTheGuardedClient pins the property in general —
 // nothing exported from this package takes an *http.Client — so the next seam
@@ -948,19 +940,12 @@ func (c *CommunityEventConsumer) createCommunity(ctx context.Context, did string
 		return fmt.Errorf("failed to parse community profile: %w", err)
 	}
 
-	// atProto Best Practice: Handles are NOT stored in records (they're mutable, resolved from DIDs)
-	// The handle stored is the one the DIRECTORY names for this repo, always,
-	// and the record's own handle field is not an input to it.
-	//
-	// This used to be guarded by `if profile.Handle == ""`, so a record that
-	// carried a handle was never resolved at all and the field went into the
-	// database exactly as its author typed it. That was not an optimisation, it
-	// was the whole vulnerability: social.coves.community.profile does not
-	// declare a handle property, so no PDS on the network validates one, and a
-	// foreign PDS that has never seen a social.coves.* lexicon puts the extra
-	// field on the firehose untouched. communities.handle is UNIQUE and
-	// resolveScopedIdentifier addresses communities BY it, so an unchecked claim
-	// is how an arbitrary repo comes to own !nba@coves.social.
+	// Always resolve the handle from the DID directory rather than trusting
+	// profile.Handle: social.coves.community.profile does not declare a handle
+	// property, so a foreign PDS can publish an arbitrary unchecked value. Since
+	// communities.handle is UNIQUE and resolveScopedIdentifier addresses
+	// communities by it, trusting a record-supplied handle would let any repo
+	// hijack a community handle.
 	//
 	// The saving that guard bought — one directory round trip on records that
 	// already "know" their handle — is exactly the shape a future refactor will
@@ -1272,13 +1257,8 @@ func (c *CommunityEventConsumer) updateCommunity(ctx context.Context, did string
 		return fmt.Errorf("failed to get existing community: %w", err)
 	}
 
-	// atProto Best Practice: Handles are NOT stored in records (they're mutable, resolved from DIDs)
-	//
-	// This resolves UNCONDITIONALLY, where it used to be gated on
-	// `if profile.Handle == ""`. A record that named a handle was never resolved
-	// at all, so on this path the consumer never learned the repo's current PDS
-	// host and never noticed an identity describing a different DID — and the one
-	// field it goes on to write was decided by the record's author.
+	// Always resolve unconditionally rather than skipping when profile.Handle is
+	// set, so the consumer always verifies the repo's current DID and PDS host.
 	//
 	// What is done with the answer is where this path parts company with
 	// createCommunity, and the asymmetry is the whole point:
@@ -1329,10 +1309,9 @@ func (c *CommunityEventConsumer) updateCommunity(ctx context.Context, did string
 		return err
 	}
 	if verifiedHandle != "" {
-		// Backfill the stored PDS host (see createCommunity): rows indexed
-		// before this fix carry an empty pds_url, which makes BridgeTrust
-		// default-deny their posts' bridgedStats. Update() only overwrites when
-		// non-empty.
+		// Backfill the stored PDS host (see createCommunity): rows with an
+		// empty pds_url cause BridgeTrust to default-deny their posts'
+		// bridgedStats. Update() only overwrites when non-empty.
 		resolvedPDSURL = resolved.PDSURL
 		log.Printf("✓ Resolved handle from PLC: %s (did=%s, method=%s)",
 			verifiedHandle, did, resolved.Method)
@@ -1366,12 +1345,9 @@ func (c *CommunityEventConsumer) updateCommunity(ctx context.Context, did string
 	if resolvedPDSURL != "" {
 		existing.PDSURL = resolvedPDSURL
 	}
-	// existing.Handle is NOT assigned from the record. Update never writes the
-	// handle column at all, so the assignment that used to be here changed
-	// nothing in the database — it only overwrote the verified handle held in
-	// this struct, which is what the "Updated community" line below reports and
-	// what admitRecordOrigin above was measured against. Its single observable
-	// effect was to make the log name whatever the record's author typed.
+	// existing.Handle is intentionally not assigned from the record: Update
+	// does not write the handle column, so overwriting it here would only
+	// replace the verified handle in logs with an unverified record value.
 	existing.Name = profile.Name
 	existing.DisplayName = profile.DisplayName
 	existing.Description = profile.Description

@@ -19,10 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Classifier score alerts (docs/PRD_CONTENT_CLASSIFICATION.md, chunk 07):
-// the worker stores an alert row per met (result, question) pair with its
-// result, and the alert service delivers it after commit and from its sweep,
-// through the real Postgres repositories.
+// Classifier score alerts: the worker stores an alert row per met
+// (result, question) pair with its result, and the alert service delivers it
+// after commit and from its sweep, through the real Postgres repositories.
 
 // scoreAlertMinorsAndSpam are the thresholds the suites run with.
 var scoreAlertMinorsAndSpam = []classification.ScoreAlertThreshold{

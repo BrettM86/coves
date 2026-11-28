@@ -19,9 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Admin review of classification results over Postgres
-// (docs/PRD_CONTENT_CLASSIFICATION.md R6, D18): the result listing, verdicts
-// and precision through the real review service and repository.
+// Admin review of classification results over Postgres: result listing,
+// verdicts and precision through the real review service and repository.
 
 const (
 	reviewModelOne = "@cf/test/model-one"

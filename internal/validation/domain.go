@@ -170,15 +170,14 @@ func isHostnameLabel(label string) bool {
 // isTLDLabel reports whether label is a plausible top-level domain: entirely
 // alphabetic, or punycode.
 //
-// # WHY NOT "CONTAINS A LETTER", WHICH IS WHAT THIS USED TO BE
+// # WHY NOT "CONTAINS A LETTER"
 //
-// Because a hex octet is a number that contains a letter. The old rule was
-// meant as a proxy for "this is a TLD and not an address", and it read as one
-// until the hex spellings were tried against it:
+// Because a hex octet is a number that contains a letter, so a "contains a
+// letter" check accepts IPv4 hex literals that getaddrinfo resolves to loopback:
 //
-//	127.0.0.0x1     accepted, and getaddrinfo resolves it to 127.0.0.1
-//	127.0.0x1       accepted, likewise
-//	0x7f.0.0.0x1    accepted, likewise
+//	127.0.0.0x1     -> 127.0.0.1
+//	127.0.0x1       -> 127.0.0.1
+//	0x7f.0.0.0x1    -> 127.0.0.1
 //
 // The rejection table's `0x7f.0.0.1` row hid this for as long as it existed:
 // that name is refused on its final `1`, and nothing in the validator ever

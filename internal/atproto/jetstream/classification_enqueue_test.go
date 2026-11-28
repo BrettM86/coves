@@ -25,10 +25,9 @@ import (
 )
 
 // Classification enqueue through the post consumer and the worker that drains
-// the queue (docs/PRD_CONTENT_CLASSIFICATION.md R2-R4): a post indexed through
-// the consumer gets a job in the indexing transaction, the worker defers it
-// until the community admits the CID, and an edit queues the new CID while
-// the old one is superseded.
+// the queue: a post indexed through the consumer gets a job in the indexing
+// transaction, the worker defers it until the community admits the CID, and an
+// edit queues the new CID while the old one is superseded.
 
 const clsInstanceDID = "did:web:classification-jetstream.test"
 

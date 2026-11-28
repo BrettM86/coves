@@ -418,7 +418,7 @@ class Aggregator:
           title scan.
         """
         # Kagi URL patterns seen in the wild:
-        #   .../<uuid>/<category>/<cluster_number>          (pre 2026-07-30)
+        #   .../<uuid>/<category>/<cluster_number>                (legacy)
         #   .../<category>/<YYYYMMDD><n><cluster_number>/<slug>   (current)
         # Only the first yields a directly usable number, so the parse is
         # best-effort and `xml_cn` stays None whenever it does not apply.

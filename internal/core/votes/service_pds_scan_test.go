@@ -18,7 +18,7 @@ import (
 //
 // The votes index answers "has this user already voted on this?" for an
 // ordinary write. The PDS is scanned only when this AppView's last write for
-// the key had an unknown outcome (PRD §5.4), so the scan tests first leave
+// the key had an unknown outcome, so the scan tests first leave
 // the key in that state.
 //
 // The distinction that runs through the whole file is transient versus
@@ -317,7 +317,7 @@ func TestDeleteVote_RejectsMalformedSubjects(t *testing.T) {
 
 // leaveUnverified makes a vote on the subject fail with an ambiguous PDS
 // error, so the outcome of the key's last write is unknown and the next write
-// scans the PDS (PRD §5.4). Both plain writes fail, whichever one the service
+// scans the PDS. Both plain writes fail, whichever one the service
 // attempts, and neither commits.
 func leaveUnverified(t *testing.T, service votes.Service, fake *fakePDS, subject votes.StrongRef) {
 	t.Helper()

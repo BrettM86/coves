@@ -45,14 +45,12 @@ COMPOSE_FILE_TWO_FEED=docker-compose.ci.two-feed.yml
 # characters Compose accepts (lowercase alphanumerics, "-" and "_", leading
 # alphanumeric).
 #
-# WHY A DERIVED DEFAULT: every worktree used to fall back to the one literal
-# "coves-ci", so two sessions running `make ci` or `make test-e2e` from
-# different worktrees shared one stack — one run's bring-up restarted the
-# other's AppView mid-suite (bogus e2e failures) and one run's teardown
-# removed the other's containers (2026-09-01, three sessions at once). The
-# stack was already fully project-scoped (unnamed network and state volumes,
-# no host ports, project-suffixed control channel); only the default name was
-# shared. Deriving it from the checkout makes concurrent worktrees isolated by
+# WHY A DERIVED DEFAULT: sharing one literal project name ("coves-ci") across
+# worktrees causes concurrent `make ci` or `make test-e2e` runs to collide —
+# one run's bring-up restarts the other's AppView mid-suite and teardown removes
+# the other's containers. The stack is already project-scoped (unnamed network
+# and state volumes, no host ports, project-suffixed control channel), so
+# deriving the default name from the checkout isolates concurrent worktrees by
 # construction. COVES_CI_PROJECT still overrides it.
 ci_project_for_checkout() {
     local base suffix
@@ -355,16 +353,12 @@ stack_start() {
 # stack_capture_logs writes the logs of every service in the ingest path to
 # .ci-out/, and echoes the filenames it wrote.
 #
-# WHICH SERVICES, AND WHY IT IS NO LONGER THREE
+# WHICH SERVICES ARE CAPTURED
 #
-# It used to be appview, pds and jetstream, which was the whole path when
-# Jetstream read the PDS directly. The federation topology put three more
-# services INSIDE that path — pds2, the relay, and the relay's Postgres — and a
-# fault in any of them reddens contracts that mention none of them: a relay that
-# stopped crawling pds2 looks exactly like a consumer that stopped indexing.
-# Capturing them costs nothing on a green run, because this only runs on
-# failure, and re-running a whole gate to collect a log nobody thought to keep
-# costs several minutes.
+# Captures appview, pds, jetstream, pds2, relay, and relay's Postgres: a fault
+# in any of them can fail contracts that don't mention them directly (e.g., a
+# relay that stopped crawling pds2 looks like a consumer that stopped indexing).
+# This only runs on failure, so capturing all six costs nothing on green runs.
 #
 # Every capture is `|| true`: a service that never started has no logs, and a
 # diagnostics step must not be the thing that fails the diagnosis.

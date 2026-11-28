@@ -6,8 +6,8 @@
 // This is the one place they are proved against real SQL. The counters
 // (upvote_count, downvote_count, score) are maintained by the vote consumer
 // inside the same transaction as the vote row, so no fake can stand in for
-// them. The viewer's own vote state is filled by the comment handlers, not the
-// comment service (docs/PRD_VOTE_STATE_FROM_INDEX.md §4).
+// them. The viewer's own vote state is filled by the comment handlers from the
+// votes index, not by the comment service.
 //
 // It lives beside the comments domain rather than beside votes because what is
 // asserted is the state of a COMMENT: the vote record is the input, the comment

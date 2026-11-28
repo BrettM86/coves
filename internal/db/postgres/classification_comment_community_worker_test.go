@@ -22,7 +22,7 @@ import (
 )
 
 // Comment and community subjects through the classification worker and the
-// Postgres queue (docs/PRD_CONTENT_CLASSIFICATION.md, chunk 03).
+// Postgres queue.
 
 const classificationCommentCollection = "social.coves.community.comment"
 

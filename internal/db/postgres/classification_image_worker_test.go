@@ -32,10 +32,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The image half of the classification worker suite
-// (docs/PRD_CONTENT_CLASSIFICATION.md R2-R5): subject images read through the
-// real image proxy, with Postgres block and reference checks, from an
-// in-memory PDS, sent to the recording Workers AI transport in batches.
+// The image half of the classification worker suite: subject images read
+// through the real image proxy, with Postgres block and reference checks, from
+// an in-memory PDS, sent to the recording Workers AI transport in batches.
 
 // classificationImagePDSURL is the PDS every owner DID resolves to.
 const classificationImagePDSURL = "https://pds.classification-images.test"

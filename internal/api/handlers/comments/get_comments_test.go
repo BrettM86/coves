@@ -348,7 +348,7 @@ func TestGetComments_ServiceErrorsKeepTheirCodes(t *testing.T) {
 // returns a bare errors.New, which GetComments wraps as "invalid request: ...".
 // That value matches neither a sentinel rule nor comments.IsValidationError, so
 // errorMapper falls through to its 500 and a client typo is reported as a
-// server fault. Filed as 2026-07-29-getcomments-malformed-uri-returns-500.
+// server fault.
 //
 // # WHY THIS TEST CANNOT BE THE ONE THAT CATCHES THE FIX
 //

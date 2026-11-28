@@ -39,8 +39,8 @@ func HiddenActionReasons() []string {
 }
 
 // PublicExcludedActions returns the action kinds the public log never serves.
-// NSFW label applies and retractions are left out of it (user decision,
-// 2026-09-30); the admin log keeps them.
+// NSFW label applies and retractions are omitted from the public log; the admin
+// log keeps them.
 func PublicExcludedActions() []string {
 	return []string{ActionLabel, ActionRetractLabel}
 }

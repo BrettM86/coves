@@ -456,8 +456,6 @@ func TestCommunityRepo_Search(t *testing.T) {
 // contained in a long description scores low similarity while still matching
 // ILIKE.
 //
-// Filed: ~/Code/claude-skills/issues/2026-07-30-community-search-total-counts-excluded-rows.md
-//
 // IF THIS TEST FAILED, the defect is FIXED — the count query now carries the
 // same similarity threshold as the page. Delete the pin and assert that the
 // total equals the number of rows the page can reach.

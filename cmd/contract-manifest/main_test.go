@@ -528,8 +528,8 @@ func repoRoot(t *testing.T) string {
 
 func TestMarkerToken_IsTheSpelledContract(t *testing.T) {
 	// docs/TEST_ARCHITECTURE.md §3.4a names this marker verbatim, and every
-	// contract written in phase 4 will carry it. Changing it silently would
-	// orphan every contract at once.
+	// ingestion contract carries it. Changing it silently would orphan every
+	// contract at once.
 	assert.Equal(t, "coves:ingestion-contract", markerToken)
 	assert.True(t, strings.HasPrefix(markerLine("x"), "//coves:"))
 }

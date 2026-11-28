@@ -171,7 +171,7 @@ func postNotHiddenSQL(viewerExpr, authorityExpr, communityRemovalSQL string) str
 // removed. Anything else would disclose a pending, rejected or unadmitted post
 // and tie it to a community that never accepted it. The public moderation log
 // deliberately does not follow this rule: removals are public by default
-// (decided 2026-10-03, docs/MODERATION.md, Public modlog), so listActions names such a post and
+// (see docs/MODERATION.md, Public modlog), so listActions names such a post and
 // selects it by its community.
 func admittedPostsPredicate(viewerExpr string) (joinSQL, whereSQL string) {
 	joinSQL = `

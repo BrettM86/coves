@@ -16,8 +16,8 @@ import (
 )
 
 // What each write outcome does to the next write for the same viewer and
-// subject (PRD §5.3, §5.4): the per-key write lock (D4), ambiguous plain
-// writes (D5), definitive refusals, and the stale-key replacement.
+// subject: the per-key write lock, ambiguous plain writes, definitive
+// refusals, and stale-key replacement.
 //
 // The lock tests run in a synctest bubble. The service must wait for the lock
 // in a select on the request context and a channel (a canceled wait returns
@@ -346,10 +346,10 @@ func onlyRecordKey(t *testing.T, fake *fakePDS) string {
 	return ""
 }
 
-// A retry after an ambiguous write reads the PDS (PRD §5.4). A retry of the
-// same request repeats it (D6): when the ambiguous write's intended result
-// already holds, it answers with that result and writes nothing. Any other
-// request follows the normal toggle logic on what the PDS holds.
+// A retry after an ambiguous write reads the PDS. A retry of the same request
+// is idempotent: when the ambiguous write's intended result already holds, it
+// answers with that result and writes nothing. Any other request follows the
+// normal toggle logic on what the PDS holds.
 func TestVoteWrites_RetryAfterAnAmbiguousWrite(t *testing.T) {
 	t.Parallel()
 	indexedDisplay := map[string]votes.ViewerVote{testSubject: {Direction: "up", URI: indexedUpVoteURI}}

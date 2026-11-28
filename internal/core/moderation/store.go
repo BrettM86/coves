@@ -121,10 +121,10 @@ type ContentSnapshot struct {
 }
 
 // SubjectAccess says whether the public log may name an action's subject.
-// Removals are public by default, whatever the subject's community admission
-// status (decided 2026-10-03): a subject is public while its own post or
-// comment row is indexed, soft-deleted or not. One whose row is gone, as after
-// account erasure, is restricted.
+// Removals are public by default regardless of the subject's community
+// admission status: a subject is public while its own post or comment row is
+// indexed (soft-deleted or not), and restricted once its row is gone (as after
+// account erasure).
 type SubjectAccess string
 
 const (

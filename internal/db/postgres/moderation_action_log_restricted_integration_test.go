@@ -70,9 +70,10 @@ func restrictedLogIDs(page *moderation.ActionPage) []string {
 	return ids
 }
 
-// Removals are public by default (decided 2026-10-03): the public log names a
-// subject while its own post or comment row is indexed, whatever its community
-// admission status and even after its author soft-deleted it. Only a subject whose row is gone, as after account erasure,
+// Removals are public by default: the public log names a subject while its own
+// post or comment row is indexed, regardless of community admission status and
+// even after its author soft-deleted it. Only a subject whose row is gone, as
+// after account erasure,
 // is restricted: listed without its subject, and excluded whenever a subject,
 // collection or community filter could tie it to its target. Access is decided
 // when the log is read, so a subject indexed again shows normally.
@@ -146,7 +147,7 @@ func TestModerationActionLogRestrictsOnlyUnindexedSubjects(t *testing.T) {
 	// Account erasure hard-deletes rows; an author's delete only sets
 	// deleted_at, so the row stays and the entry stays public. A comment whose
 	// root post is gone keeps its own row, so it stays public too, without its
-	// rootUri, which only the admin log carries (decided 2026-10-13).
+	// rootUri, which only the admin log carries.
 	for _, statement := range []struct{ sql, uri string }{
 		{`UPDATE posts SET deleted_at = NOW() WHERE uri = $1`, softDeletedPost.URI},
 		{`UPDATE comments SET deleted_at = NOW() WHERE uri = $1`, softDeletedComment.URI},

@@ -190,19 +190,10 @@ type UserServiceOption func(*userService)
 //
 // # THE NIL FALLBACK GOES THROUGH THE GATE, NOT AROUND IT
 //
-// It used to be `&http.Client{Timeout: 10 * time.Second}` — a second way for
-// this service to acquire a backfill client, and the only one that never met
-// NewProfileBackfillClient. That mattered because the nil branch is not a call
-// site anyone reviews; it is what a call site DEGRADES TO, so the failure mode
-// was "someone wired this the way the doc comment suggested" rather than
-// "someone wired this wrongly". A guard whose default is unguarded is not a
-// guard.
-//
-// The hatch is deliberately unreachable from here: false is hardcoded because
-// the argument this option takes is a whole client, so a caller that wants the
-// dev hatch has NewProfileBackfillClient(true) to pass — which cmd/server
-// already does, from cfg.IsDevEnv. Falling back is for callers that expressed no
-// opinion, and what those get has to be the safe value.
+// A nil client falls back to NewProfileBackfillClient(false) rather than a bare
+// http.Client so the default is always SSRF-guarded. The dev hatch is
+// deliberately unreachable from here: callers that want it pass
+// NewProfileBackfillClient(true) explicitly (as cmd/server does from cfg.IsDevEnv).
 func WithProfileBackfill(client *http.Client) UserServiceOption {
 	return func(s *userService) {
 		if client == nil {

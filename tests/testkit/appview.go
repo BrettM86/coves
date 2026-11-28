@@ -492,9 +492,9 @@ func newStatusError(nsid string, resp *http.Response) *StatusError {
 
 // AppView is an XRPC client pointed at the running AppView container.
 //
-// It is thin on purpose. The pipeline tier's semantics — which endpoint proves
-// which contract, what a consumer-health snapshot should say when a wait times
-// out — land in phase 4; this is the transport those tests will be written on.
+// It is thin on purpose: pipeline-tier semantics (which endpoint proves which
+// contract, what a consumer-health snapshot reports on timeout) live in the
+// e2e contract tests built on top of this transport.
 type AppView struct {
 	*XRPCClient
 }

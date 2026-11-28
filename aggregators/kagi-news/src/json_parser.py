@@ -18,8 +18,7 @@ logger = logging.getLogger(__name__)
 # A hierarchical scheme without `//` parses as an *opaque* URI, so it survives
 # uri_sanitizer untouched and publishes as an unclickable string. These are the
 # same records whose `domain` comes back empty, because Kagi's own extractor
-# choked on the malformed URL too. Observed on 2026-08-01 across all four live
-# feeds: 15 of 1768 articles, every one of them bluewin.ch.
+# choked on the malformed URL too.
 _MALFORMED_SCHEME_RE = re.compile(r'^(https?):/(?!/)', re.IGNORECASE)
 
 
@@ -146,10 +145,9 @@ class KagiJSONParser:
     def _extract_perspectives(self, cluster: dict) -> List[Perspective]:
         results = []
         for p in self._expect_list(cluster, "perspectives"):
-            # Kagi emits a null entry inside `perspectives` on some clusters
-            # (10 of 48 live clusters on 2026-08-01). Skip it rather than let an
-            # AttributeError escape and cost the whole story -- one missing
-            # viewpoint is not worth losing the post over.
+            # Kagi emits a null entry inside `perspectives` on some clusters.
+            # Skip it rather than let an AttributeError escape and cost the
+            # whole story -- one missing viewpoint is not worth losing the post.
             if not isinstance(p, dict):
                 logger.warning(
                     f"Kagi JSON type drift: expected dict in 'perspectives', got "
@@ -212,9 +210,9 @@ class KagiJSONParser:
             # article stays in place, correctly positioned and simply uncitable.
             #
             # Deriving the domain from the URL is deliberately NOT done: Kagi uses the
-            # registrable domain, not the URL host. On 2026-08-01, 127 of 1753 articles
-            # disagreed (english.elpais.com -> elpais.com, news.sky.com -> sky.com), so
-            # a derived value would invent a bucket key the markers never use.
+            # registrable domain, not the URL host (e.g. english.elpais.com -> elpais.com,
+            # news.sky.com -> sky.com), so a derived value would invent a bucket key
+            # that the citation markers never use.
             if not domain:
                 logger.debug(
                     "Kagi article at index %d has no 'domain' (%s); keeping it in "

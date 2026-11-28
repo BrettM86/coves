@@ -11,10 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Where a write finds "the existing vote" (PRD §5.3): the votes index, through
-// the same resolver as the read path. The PDS is scanned only after an
-// ambiguous write, and a database failure fails the write before anything
-// reaches the PDS.
+// Where a write finds "the existing vote": the votes index, through the same
+// resolver as the read path. The PDS is scanned only after an ambiguous write,
+// and a database failure fails the write before anything reaches the PDS.
 
 // indexVoteWithRecord indexes the viewer's vote on testSubject and puts its
 // record on the viewer's PDS, where it was written.

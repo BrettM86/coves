@@ -62,9 +62,7 @@ var errorMapper = xrpc.NewMapper("comments",
 	xrpc.Sentinel(comments.ErrInvalidCursor, http.StatusBadRequest,
 		"InvalidRequest", "Invalid or mismatched pagination cursor"),
 
-	// A concurrent edit lost the optimistic-locking race on PutRecord. This
-	// used to be absent, on the theory that the PDS never surfaced a conflict —
-	// it does, and the omission turned every lost race into a 500.
+	// A concurrent edit lost the optimistic-locking race on PutRecord.
 	xrpc.Sentinel(comments.ErrConcurrentModification, http.StatusConflict,
 		"ConcurrentModification", "The comment was modified by another request. Fetch it again and retry."),
 

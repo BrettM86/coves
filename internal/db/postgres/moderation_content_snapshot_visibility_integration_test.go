@@ -18,7 +18,7 @@ import (
 
 // Once its author deletes a removed comment, the comment's snapshot stays out
 // of the public log, even after a new record re-creates the comment's URI; the
-// admin log keeps it (decided 2026-10-13).
+// admin log keeps it.
 func TestModerationContentSnapshotWithheldAfterAuthorDeletedCommentIsRecreated(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
@@ -77,7 +77,7 @@ func TestModerationContentSnapshotWithheldAfterAuthorDeletedCommentIsRecreated(t
 
 // The public log omits a comment's rootUri when the root post has a doxing or
 // illegal-content action or is no longer indexed; the admin log carries it in
-// privateSubject (decided 2026-10-13).
+// privateSubject.
 func TestModerationContentSnapshotRootURIWithheldForHiddenOrUnindexedRoot(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)

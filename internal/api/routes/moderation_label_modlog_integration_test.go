@@ -68,9 +68,9 @@ func (f *modlogFixture) retractLabel(t *testing.T, subject moderation.StrongRef,
 	return modlogID(t, action)
 }
 
-// TestModerationLabelModlogPublicLogOmitsLabelActions pins the 2026-09-30
-// decision: NSFW label applies and retractions are left out of the public
-// modlog under every filter and cursor page; the admin log keeps them.
+// TestModerationLabelModlogPublicLogOmitsLabelActions verifies that NSFW label
+// applies and retractions are omitted from the public modlog under every filter
+// and cursor page, while the admin log keeps them.
 func TestModerationLabelModlogPublicLogOmitsLabelActions(t *testing.T) {
 	f := newModlogFixture(t)
 	firstURI, firstCID := f.comment(t)

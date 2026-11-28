@@ -108,9 +108,8 @@ announce_host "the federated PDS" "${PDS2_URL#http://}"
 # BigSky caps each host at 50 events/s, 2,500/hour and 20,000/day, and when a
 # cap is hit it holds the host's events silently: every consumer stays
 # connected and nothing arrives. One make ci run writes about 2,500 events to
-# the AppView's PDS, so the suite stalled mid-e2e once it grew past the hourly
-# cap (2026-11-09; /admin/pds/list showed EventsSeenSinceStartup=2500). Raise
-# the caps far above anything a run produces. The host row exists once
+# the AppView's PDS, so the suite stalls mid-e2e if left at the default hourly
+# cap. Raise the caps far above anything a run produces. The host row exists once
 # requestCrawl has returned, so this has to come after the announcements.
 raise_host_limits() {
     local hostport=$1 code

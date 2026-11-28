@@ -15,10 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The two queries behind a viewer's vote state (PRD §5.2): the index query
-// for a viewer's active votes on a set of subjects, and the confirmation
-// query that reports whether each recently written vote URI is indexed and
-// whether it has been soft-deleted.
+// The two queries behind a viewer's vote state: the index query for a viewer's
+// active votes on a set of subjects, and the confirmation query that reports
+// whether each recently written vote URI is indexed and whether it has been
+// soft-deleted.
 
 const (
 	viewerStateVoterDID      = "did:plc:viewerstatevoteraaaaaaaa"

@@ -465,12 +465,10 @@ type Rematerializer struct {
 	// Required.
 	InstanceDID string
 
-	// credentials caches ONE resolution per distinct author DID for the lifetime
+	// credentials caches one resolution per distinct author DID for the lifetime
 	// of this Rematerializer. Each resolution is a refresh-token rotation against
-	// the PDS; an aggregator with 5,000 posts would otherwise rotate 5,000 times
-	// in a single run, which is both minutes of avoidable load and thousands of
-	// extra chances to hit the transient failure that used to be recorded as a
-	// terminal verdict.
+	// the PDS; caching avoids rotating thousands of times for a single
+	// aggregator in one run and reduces exposure to transient PDS failures.
 	credentialsMu sync.Mutex
 	repoCache     map[string]AuthorRepo
 	repoErrCache  map[string]error
@@ -1593,11 +1591,10 @@ func newRematerializeBlobClient(client *http.Client, maxBytes int) *httpRemateri
 
 // Fetch downloads a blob's bytes via com.atproto.sync.getBlob.
 //
-// IT READS ONE BYTE PAST THE CAP ON PURPOSE. io.ReadAll over a LimitReader
-// cannot tell "the body ended" from "the limit was reached", so a blob larger
-// than the cap used to be uploaded TRUNCATED — under a different CID, referenced
-// by a postv2 that would then be verified against the wrong bytes. Over-reading
-// by one byte makes the overrun observable, and it is an error.
+// Reads one byte past the cap on purpose: io.ReadAll over a LimitReader cannot
+// distinguish "the body ended" from "the limit was reached", which would
+// silently truncate oversized blobs and produce a mismatched CID. Over-reading
+// by one byte makes any overrun observable and returns an error.
 func (c *httpRematerializeBlobClient) Fetch(ctx context.Context, host, did, cid string) ([]byte, error) {
 	resp, err := c.get(ctx, host, did, cid)
 	if err != nil {

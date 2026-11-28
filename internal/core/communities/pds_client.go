@@ -128,8 +128,8 @@ func PrivateHostOptions(allowPrivate bool) []PDSClientOption {
 // final), otel instrumentation and a 30s total ceiling. Replacing it with a bare
 // guarded client would fix the SSRF hole and silently delete the retries, so one
 // transient 5xx would fail a community's provisioning or its token refresh. This
-// reproduces RobustHTTPClient exactly, with the ONE substitution that is the
-// point: the SSRF-safe transport where cleanhttp's pooled transport used to be.
+// reproduces RobustHTTPClient with one substitution: the SSRF-safe transport
+// in place of cleanhttp's pooled transport.
 //
 // LAYER ORDER MATTERS AND IS INDIGO'S. otel wraps the transport that dials, so
 // a refused dial is still a recorded span; retryablehttp sits outside the client

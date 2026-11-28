@@ -777,28 +777,17 @@ func postV2From(record PostRecord) PostV2Record {
 // against a live network: Bluesky URL conversion and unfurl enrichment with its
 // blob uploads.
 //
-// IT CANNOT FAIL, AND THE SIGNATURE SAYS SO. It used to return an error for the
-// four thumb-validation exits it owned; those moved into the shared content gate
-// (validateExternalThumb), which runs before admission — a client mistake is
-// answerable with a 400 without costing a ledger reservation to discover. What
-// is left is pure enhancement, and enhancement must not fail a post: an unfurl
-// that times out, a thumbnail that will not fetch and a Bluesky URL that will
-// not resolve are all logged and stepped over, because the author asked to
-// publish a post, not to publish a preview. Unfurled text is fitted to the
-// external lexicon here for the same reason; the lexicon check that follows
-// (CreatePost step 8) is a backstop, and output it refuses is a bug in this
-// function, logged at error level.
+// Infallible by design: thumbnail validation runs earlier in
+// validateExternalThumb before admission, and preview enrichment (unfurl
+// timeouts, thumbnail fetch failures, Bluesky URL resolution failures) is
+// logged and skipped so it never blocks publishing a post. Unfurled text is
+// fitted to the external lexicon here; the lexicon check that follows
+// (CreatePost step 8) is a backstop, and output it refuses is logged at error
+// level.
 //
-// It kept the error return for a while afterwards, with the caller holding a
-// `releaseOnFailure()` branch for it, and both were dead. They are gone rather
-// than kept as a seam, because an untestable branch is not a safety net — no
-// fixture can make this function fail, so nothing could ever prove the branch
-// worked. THE INVARIANT IT GUARDED IS STILL WRITTEN DOWN, at the call site and
-// in CreatePost's own doc comment: this runs with a submission reservation on
-// the ledger, so anything added here that CAN fail must return that error and
-// the caller must release the reservation before returning it. Re-introducing
-// the error return is the change that forces the caller to be edited, which is
-// the point.
+// Invariant: this runs while holding a submission reservation on the ledger,
+// so anything added here that can fail must introduce an error return and have
+// the caller release the reservation on failure.
 //
 // trusted marks a trusted aggregator, which supplies its own metadata and is
 // unfurled only for a thumbnail it did not provide.
@@ -1535,18 +1524,13 @@ func hasRemovedMarker(markers map[string]string, uri string) bool {
 // returned map is the removed signal; the value is the code (possibly empty).
 //
 // It is a no-op when the admissions store is not wired (minimal setups and unit
-// tests), leaving every absent URI a plain notFound — the pre-task-7 behavior.
-// That is a CONFIGURATION fact, known before any lookup runs, and it is the only
-// thing that silently degrades to notFound.
+// tests), leaving every absent URI a plain notFound. That is a configuration
+// fact, known before any lookup runs, and it is the only thing that silently
+// degrades to notFound.
 //
-// A LOOKUP FAILURE IS AN ERROR, NOT A NOTFOUND. The lookups used to be
-// best-effort: a database blip turned a standing removal into notFoundPost, so
-// the same request answered with a different union member depending on the
-// health of the database, and a client (or a moderator checking their own
-// removal) could not tell "this post was taken down" from "we could not find
-// out". post.get answering 5xx is the honest response to "we do not know";
-// silently downgrading the tombstone is not, and it is unfalsifiable from the
-// wire. Callers propagate the error.
+// A lookup failure is an error, not a notFound: a database blip must return
+// 5xx rather than silently downgrading a standing removal tombstone to
+// notFoundPost. Callers propagate the error.
 func (s *postService) removedMarkers(ctx context.Context, absent []string, postsByURI map[string]*Post) (map[string]string, error) {
 	markers := make(map[string]string)
 	if s.admissions == nil || len(absent) == 0 {

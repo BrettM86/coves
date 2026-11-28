@@ -39,41 +39,23 @@
 // on its author (migrations 014 and 016 both removed/omitted one deliberately,
 // so out-of-order firehose delivery cannot fail a write). What that repo's
 // owner CANNOT do is become a row in `users`, and two independent things
-// compose to make it so:
-//
-//  1. The user consumer indexes profile events only for DIDs it has already
-//     seen, with exactly one exception — an identity whose resolved PDS host is
-//     in TRUSTED_BRIDGE_PDS_HOSTS (user_consumer.go's handleProfileCommit). That
-//     list is EMPTY in .env.ci, so a pds2 profile is default-denied and silently
-//     ignored. TestFederatedIdentityIsNotIndexed asserts exactly that.
-//  2. (Historical.) Until 2026-08-30 the identity could not have been indexed
-//     even if trusted: a `.pds2.test` handle could not verify on an
-//     egress-blocked network, indigo returned `handle.invalid`, and
-//     users.CreateUser rejected it — the defect filed as
-//     2026-07-22-bridged-author-handle-invalid-dead-letter. That half is gone:
-//     .env.ci's HANDLE_WELL_KNOWN_HOSTS completes the well-known leg in-stack
-//     and pds2 handles verify. Only (1) keeps the identity out of `users` now.
+// The user consumer indexes profile events only for DIDs it has already seen,
+// with one exception: an identity whose resolved PDS host is in
+// TRUSTED_BRIDGE_PDS_HOSTS (user_consumer.go's handleProfileCommit). That list
+// is empty in .env.ci, so a pds2 profile is default-denied and silently
+// ignored. TestFederatedIdentityIsNotIndexed asserts this.
 //
 // So a federated comment is served with its author's handle rendered as the
-// DID, which is the honest, observable consequence and is asserted below rather
-// than worked around.
-//
-// The environment half of (2) is now GONE: .env.ci's HANDLE_WELL_KNOWN_HOSTS
-// maps .pds2.test to pds2, so the AppView's resolver completes the well-known
-// leg in-stack and pds2 handles DO verify. (1) alone keeps the identity out of
-// `users`, and TestFederatedIdentityIsNotIndexed is what asserts it.
+// DID, which is asserted below rather than worked around.
 //
 // # THE FEDERATED COMMUNITY PROFILES' handle FIELD IS INERT
 //
 // The consumer always resolves a community's handle from its DID and stores
-// only the verified result (identity.VerifiedHandle); the record's
-// handle is at most a warning when it disagrees. Verification of a .pds2.test
-// handle completes in this stack through HANDLE_WELL_KNOWN_HOSTS, so these
-// communities are indexed under their REAL, verified handle with their real
-// pds_url — the two symptoms of 2026-07-29-community-handle-invalid-silently-
-// dropped are both fixed on this topology, and the contracts below observe the
-// fix rather than a workaround. The field stays in the fixture because
-// production's service.go still writes it (removal is a filed follow-up).
+// only the verified result (identity.VerifiedHandle); the record's handle is
+// at most a warning when it disagrees. Verification of a .pds2.test handle
+// completes in this stack through HANDLE_WELL_KNOWN_HOSTS, so these
+// communities are indexed under their verified handle and pds_url. The field
+// stays in the fixture because production's service.go still writes it.
 //
 // (Separated from the package clause by a blank line on purpose: the package
 // doc lives in contracts_test.go, and a second one here would compete with it.)
@@ -585,11 +567,8 @@ func requireBlobAbsentLocally(t *testing.T, p *pipeline, did, cid string) {
 // indexing every profile on the network. It is worth a contract anyway, for
 // two reasons. It is the precondition every other test in this file depends on
 // — the comment contract's DID-shaped handle assertion is only meaningful while
-// this holds — and it is the boundary that a change to the trust configuration
-// would move, which is exactly the change that turns a silent no-op into the
-// dead-letter loop of
-// 2026-07-22-bridged-author-handle-invalid-dead-letter (measured on this
-// topology; see the issue).
+// this holds — and it pins the trust boundary that prevents unverified remote
+// profiles from being indexed or dead-lettered.
 //
 // # HOW THE NEGATIVE IS BOUNDED
 //

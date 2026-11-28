@@ -13,7 +13,7 @@ var (
 
 // BlueskyPostResult represents the resolved data from a Bluesky post.
 // This includes the post text, author information, engagement metrics,
-// and media indicators (Phase 1 does not render media, only indicates presence).
+// and media presence indicators (media itself is not rendered).
 type BlueskyPostResult struct {
 	// CreatedAt is when the post was created
 	CreatedAt time.Time `json:"createdAt"`
@@ -22,7 +22,7 @@ type BlueskyPostResult struct {
 	Author *Author `json:"author,omitempty"`
 
 	// QuotedPost is a nested Bluesky post if this post quotes another post
-	// Limited to 1 level of nesting in Phase 1
+	// (limited to 1 level of nesting).
 	QuotedPost *BlueskyPostResult `json:"quotedPost,omitempty"`
 
 	// URI is the AT-URI of the post (e.g., at://did:plc:xxx/app.bsky.feed.post/abc123)
@@ -46,10 +46,10 @@ type BlueskyPostResult struct {
 	// LikeCount is the number of likes on this post
 	LikeCount int `json:"likeCount"`
 
-	// MediaCount is the number of images/videos in the post (Phase 1: count only, no rendering)
+	// MediaCount is the number of images/videos in the post (count only, no rendering).
 	MediaCount int `json:"mediaCount"`
 
-	// HasMedia indicates if the post contains images or videos (Phase 1: indicator only)
+	// HasMedia indicates whether the post contains images or videos.
 	HasMedia bool `json:"hasMedia"`
 
 	// Unavailable indicates the post could not be resolved (deleted, private, blocked, etc.)

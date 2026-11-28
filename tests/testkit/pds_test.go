@@ -495,8 +495,8 @@ func TestPDS_RejectsAMalformedSessionResponse(t *testing.T) {
 
 // fakeClient stands in for internal/atproto/pds.Client, which testkit may not
 // import. The real assignability — that PasswordAuthFactory's return type
-// satisfies votes.PDSClientFactory and its four siblings — is exercised at the
-// call sites in phase 3, where importing a domain package is legal.
+// satisfies votes.PDSClientFactory and its four siblings — is exercised at
+// callers that can legally import domain packages.
 type fakeClient struct {
 	host, did, token string
 	opts             []fakeOption

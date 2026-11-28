@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// NSFW label applies and retractions are left out of the public modlog
-// (user decision, 2026-09-30). The admin log keeps them.
+// NSFW label applies and retractions are omitted from the public modlog; the
+// admin log keeps them.
 
 func TestModlogPublicRejectsLabelActionFilters(t *testing.T) {
 	for _, action := range []string{moderation.ActionLabel, moderation.ActionRetractLabel} {

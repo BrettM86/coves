@@ -101,7 +101,7 @@ func voteRecordsBySubject(t *testing.T, account *testkit.Account) map[string][]p
 }
 
 // TestViewerVoteStateContract is the end-to-end contract for a signed-in
-// viewer's own vote state (docs/PRD_VOTE_STATE_FROM_INDEX.md §7, "End-to-end").
+// viewer's own vote state.
 // It carries NO ingestion marker: TestVoteIngestion owns social.coves.feed.vote.
 //
 // For a post and for a comment, one signed-in viewer votes through the
@@ -115,7 +115,7 @@ func voteRecordsBySubject(t *testing.T, account *testkit.Account) map[string][]p
 //
 // After every AppView write the subject is read back at once, with no wait, and
 // viewer.vote / viewer.voteUri must already name the vote the write produced
-// (PRD §2: "a vote cast through this AppView shows as cast on the next read").
+// (a vote cast through this AppView must show as cast on the next read).
 // Usually Jetstream has not indexed the write by then, but nothing here depends
 // on that; the expected state is the same whether or not it has.
 //

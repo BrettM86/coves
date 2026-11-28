@@ -17,10 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Acceptance for PRD §5.1-§5.3 against the real votes table: a viewer's votes
-// on one subject through like, unlike, replace and re-like, with Jetstream's
-// indexing of each write arriving before, between or after the writes that
-// follow it.
+// Viewer vote resolution against the real votes table: a viewer's votes on one
+// subject through like, unlike, replace and re-like, with Jetstream's indexing
+// of each write arriving before, between or after the writes that follow it.
 //
 // The test plays Jetstream. After each AppView write it indexes and
 // soft-deletes rows itself, through the Postgres repository, in a controlled

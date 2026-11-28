@@ -59,12 +59,6 @@ const (
 	// net for a PLC directory that accepts connections but never answers.
 	identityHTTPTimeout = 10 * time.Second
 
-	// (The profile backfill's timeout used to be declared here as well. It now
-	// lives with the client that carries it, in users.NewProfileBackfillClient,
-	// because that client also has to re-apply it over the shared SSRF client's
-	// own ceiling — and a deadline stated in two packages is one that can be
-	// changed in one of them.)
-
 	// unfurlTimeout bounds fetching and parsing a link preview target.
 	unfurlTimeout = 10 * time.Second
 
@@ -402,22 +396,15 @@ func (a *application) Close() {
 	})
 }
 
-// allowPrivateHosts is THE ONE CONVERSION from configuration to SSRF policy in
-// this binary. Every hatch-bearing call site below calls this rather than
-// reading a.cfg.IsDevEnv, so there is exactly one expression whose polarity has
-// to be right, and exactly one place a test has to reach.
+// allowPrivateHosts is the single conversion from configuration to SSRF policy
+// in this binary. Every hatch-bearing call site below calls this rather than
+// reading a.cfg.IsDevEnv, so there is one expression whose polarity has to be
+// right and one place tested for the production branch
+// (TestApplication_AllowPrivateHosts_IsOffUnderAProductionConfig).
 //
-// It exists because the polarity was previously spelled out thirteen times in
-// this package and no test anywhere evaluated any of them. `.env.ci:140` sets
-// IS_DEV_ENV=true, so `make ci` — the hermetic merge gate — takes the PERMISSIVE
-// branch at every one of those sites; inverting any single spelling left the
-// whole gate green. Collapsed here, the production branch is evaluated by
-// TestApplication_AllowPrivateHosts_IsOffUnderAProductionConfig, which is the
-// only place in the repository that ever runs it.
-//
-// It deliberately does NOT read the environment. cfg.IsDevEnv is parsed once at
+// It deliberately does not read the environment: cfg.IsDevEnv is parsed once at
 // boot, and an ambient read here would open every construction in this process
-// at once — including productionPLCResolver, which has to stay guarded in dev.
+// at once — including productionPLCResolver, which must stay guarded in dev.
 //
 // NOT every a.cfg.IsDevEnv read belongs here. buildAuth's OAuthConfig.DevMode is
 // an AUTHENTICATION gate (cookie Secure flags, redirect-URI validation) that

@@ -17,11 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Comment classification through the comment consumer and the worker
-// (docs/PRD_CONTENT_CLASSIFICATION.md, chunk 03): a comment indexed through
-// the consumer gets a job in the indexing transaction, the worker defers it
-// until its root post is admitted, and the request carries the comment body
-// alone.
+// Comment classification through the comment consumer and the worker:
+// a comment indexed through the consumer gets a job in the indexing
+// transaction, the worker defers it until its root post is admitted, and the
+// request carries the comment body alone.
 
 const (
 	clsCommenter       = accPrefix + "commenter"

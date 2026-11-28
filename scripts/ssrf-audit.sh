@@ -47,12 +47,10 @@
 # WHAT THE MARKER ACTUALLY REQUIRES, stated because each of these was once looser
 # than the paragraph above implied:
 #
-#   * IT MUST BE IN A COMMENT, quote-aware. A marker inside a string literal used
-#     to silence the rule, which is what happens when a log message or an error
-#     string quotes the convention while explaining it.
-#   * IT MUST CARRY A NON-EMPTY REASON. The bare token used to be enough. A
-#     reason nobody has to write is a reason nobody writes, and the reason is the
-#     only part of an entry a reviewer can disagree with.
+#   * IT MUST BE IN A COMMENT, quote-aware, so a log message or error string
+#     quoting the convention cannot accidentally silence the rule.
+#   * IT MUST CARRY A NON-EMPTY REASON, because the reason is the only part of
+#     an exemption a reviewer can evaluate.
 #   * IT APPLIES ON ITS OWN LINE OR THE LINE BELOW, and only to its own category:
 #     a justification about a bare client cannot license a resolver override.
 #   * IT MUST STILL HAVE SOMETHING TO EXEMPT. An exemption outliving its

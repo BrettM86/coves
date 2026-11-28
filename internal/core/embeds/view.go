@@ -133,10 +133,8 @@ func HydrateView(embed map[string]interface{}, ownerDID, ownerPDSURL string) {
 	var projected bool
 
 	// Every path that leaves projected false falls through to the warning
-	// below. These used to return early and silently — an embed whose owning
-	// repository is unknown, or whose union member arrived in a shape the view
-	// cannot declare, produced exactly the same missing image as the logged
-	// cases with nothing anywhere to explain it.
+	// below so embeds with an unknown owner or unprojectable union shape are
+	// always logged rather than silently disappearing.
 	if ownerDID != "" {
 		switch embedType {
 		case TypeExternal:

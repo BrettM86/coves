@@ -27,8 +27,7 @@ type GetCommentsHandler struct {
 	communities moderation.CommunityViewer
 }
 
-// Service defines the interface for comment business logic
-// This will be implemented by the comments service layer in Phase 2
+// Service defines the interface for comment business logic.
 type Service interface {
 	GetComments(r *http.Request, req *GetCommentsRequest) (*comments.GetCommentsResponse, error)
 }

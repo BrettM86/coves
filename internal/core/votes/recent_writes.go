@@ -8,8 +8,8 @@ import (
 
 const (
 	// recentWriteRetention bounds how long this AppView's own write overrides
-	// the index while Jetstream catches up (PRD §5.1). It has to cover
-	// Jetstream lag; after it, the index is authoritative.
+	// the index while Jetstream catches up. It has to cover Jetstream lag;
+	// after it, the index is authoritative.
 	recentWriteRetention = 24 * time.Hour
 
 	// recentWritePruneLimit is how many expired entries each write removes.
@@ -33,7 +33,7 @@ const (
 	// recentWriteRemoved: a vote was deleted; the index may still show it.
 	recentWriteRemoved
 	// recentWriteUnverified: the last write's outcome is unknown, so the next
-	// write for the key reads the PDS (PRD §5.4).
+	// write for the key reads the PDS.
 	recentWriteUnverified
 )
 
@@ -70,8 +70,8 @@ const (
 )
 
 // ambiguousRequest describes a write whose outcome is unknown, so a retry of
-// the same request can return its result once the PDS shows it holds (D6),
-// and a create can reuse the record key a plain create attempted (PRD §5.4).
+// the same request can return its result once the PDS shows it holds, and a
+// create can reuse the record key a plain create attempted.
 type ambiguousRequest struct {
 	operation ambiguousOperation
 	// direction is the CreateVote direction (cast and toggle-off).

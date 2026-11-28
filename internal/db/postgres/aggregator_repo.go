@@ -131,12 +131,11 @@ func (r *postgresAggregatorRepo) GetAggregator(ctx context.Context, did string) 
 
 // GetAggregatorsByDIDs retrieves multiple aggregators by DIDs in a single query (avoids N+1)
 //
-// KNOWN DEFECT (issue 2026-07-31-repo-minor-pins-batch.md, item 6; cosmetic, but it is one function
-// answering the same question two ways):
-// an empty request short-circuits to a non-nil empty slice, while a request that matches
-// nothing falls through the scan loop and returns nil. The two emptinesses marshal as []
-// and null respectively. ListAggregators (below) has the nil half of the same problem.
-// (see TestAggregatorRepo_GetAggregatorsByDIDs, TestAggregatorRepo_ListAggregators)
+// KNOWN DEFECT: an empty request short-circuits to a non-nil empty slice, while
+// a request that matches nothing falls through the scan loop and returns nil.
+// The two marshal as [] and null respectively. ListAggregators (below) has the
+// nil half of the same issue
+// (see TestAggregatorRepo_GetAggregatorsByDIDs, TestAggregatorRepo_ListAggregators).
 func (r *postgresAggregatorRepo) GetAggregatorsByDIDs(ctx context.Context, dids []string) ([]*aggregators.Aggregator, error) {
 	if len(dids) == 0 {
 		return []*aggregators.Aggregator{}, nil
@@ -566,12 +565,12 @@ func (r *postgresAggregatorRepo) GetAuthorizationByURI(ctx context.Context, reco
 
 // UpdateAuthorization updates an existing authorization
 //
-// KNOWN DEFECT (issue 2026-07-31-update-authorization-rejects-rows-create-accepted.md): created_by is written through nullString here but verbatim in
-// CreateAuthorization, and the column is NOT NULL. An authorization with an empty
-// CreatedBy therefore inserts happily and can then never be updated — the update dies on
-// a raw not-null violation that the handler can only map to a 500, rather than on a
-// validation error. Write it verbatim here too, or reject it before the SQL.
-// (see TestAggregatorRepo_UpdateAuthorization)
+// KNOWN DEFECT: created_by is written through nullString here but verbatim in
+// CreateAuthorization, and the column is NOT NULL. An authorization with an
+// empty CreatedBy therefore inserts and can never be updated — the update fails
+// on a raw not-null violation (mapped to 500) rather than a validation error.
+// Write it verbatim here too, or reject it before SQL
+// (see TestAggregatorRepo_UpdateAuthorization).
 func (r *postgresAggregatorRepo) UpdateAuthorization(ctx context.Context, auth *aggregators.Authorization) error {
 	query := `
 		UPDATE aggregator_authorizations SET
@@ -1037,10 +1036,10 @@ func (r *postgresAggregatorRepo) UpdateAPIKeyLastUsed(ctx context.Context, did s
 // RevokeAPIKey marks an API key as revoked (sets api_key_revoked_at)
 // After revocation, the aggregator must complete OAuth flow again to get a new key
 //
-// KNOWN DEFECT (issue 2026-07-31-revoke-api-key-rewrites-revocation-timestamp.md): a repeated revocation overwrites api_key_revoked_at with a fresh NOW(),
-// losing the record of when the credential was actually withdrawn. The WHERE clause needs
-// `AND api_key_revoked_at IS NULL` for the timestamp to mean what the audit trail reads it
-// as. (see TestAggregatorRepo_RevokeAPIKey)
+// KNOWN DEFECT: a repeated revocation overwrites api_key_revoked_at with a
+// fresh NOW(), losing when the credential was originally withdrawn. The WHERE
+// clause needs `AND api_key_revoked_at IS NULL` to preserve the audit trail
+// (see TestAggregatorRepo_RevokeAPIKey).
 func (r *postgresAggregatorRepo) RevokeAPIKey(ctx context.Context, did string) error {
 	query := `
 		UPDATE aggregators SET

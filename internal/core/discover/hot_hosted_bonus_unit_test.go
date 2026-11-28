@@ -125,13 +125,11 @@ func TestHostedCommunityBonusIsStableAcrossCalls(t *testing.T) {
 		"one secret and one URI must produce the identical value within a process, not merely a close one")
 }
 
-// preBonusDiscoverHotRank is the ranking function as it stood before the bonus
-// parameter existed, copied from 0b1c178^:internal/core/discover/hot_ranking.go
-// with its minimumAdjustment constant written as the literal 0.5 and its decay
-// exponent updated from 1.5 to 0.8 (approved 2026-11-06). A bonus of
-// zero, and any bonus on a negative score, must reproduce it bit for bit: a
-// rank that drifted even in the last digit would reshuffle the ties that
-// decide feed order.
+// preBonusDiscoverHotRank is the baseline hot-ranking formula without the
+// hosted-community bonus (minimumAdjustment = 0.5, decay exponent = 0.8). A
+// bonus of zero, and any bonus on a negative score, must reproduce it bit for
+// bit: a rank that drifted even in the last digit would reshuffle the ties
+// that decide feed order.
 //
 // It is restated rather than frozen as printed literals because math.Pow is
 // built on Exp and Log, which have per-architecture assembly (and

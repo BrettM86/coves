@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The classification worker suite (docs/PRD_CONTENT_CLASSIFICATION.md R2-R5):
-// the worker, the Postgres queue and the real Workers AI client, with the
-// provider answered in-process by the recording transport.
+// The classification worker suite: the worker, the Postgres queue and the real
+// Workers AI client, with the provider answered in-process by the recording
+// transport.
 
 // classificationInstanceDID is the instance authority whose removals and
 // account bans hide a subject from the worker.

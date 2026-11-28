@@ -184,17 +184,10 @@ func (s *commentService) listReplies(
 //
 // This is a security requirement expressed in the type system. The thread header
 // getComments serves is a posts read path — full title, content and admission
-// context of the viewed post — so it has to run the same admission predicate as
-// post.get and the feeds. That gate used to be reached through an OPTIONAL type
-// assertion, with a miss silently degrading to the pre-admission header builder;
-// production happened to satisfy it, so nothing leaked, but the property rested
-// on convention. Any decorator that wrapped the repository for metrics, caching
-// or tracing and forwarded only posts.Repository would have turned the gate off
-// with no build error, no test failure and no log line.
-//
-// Making it the dependency's TYPE moves that failure to compile time: a
-// repository without VisibleHeaderView cannot be handed to the constructors at
-// all, so there is no runtime path left that can serve an ungated header.
+// context of the viewed post — so it must run the same admission predicate as
+// post.get and the feeds. Requiring VisibleHeaderView directly on PostReader
+// ensures any repository or decorator without it fails to compile rather than
+// silently serving an ungated header.
 type PostReader interface {
 	posts.Repository
 
@@ -320,13 +313,13 @@ func (s *commentService) GetComments(ctx context.Context, req *GetCommentsReques
 
 	// 2a. Resolve the thread header through the read-path visibility predicate
 	// (docs/POSTS.md §6.2). GetByURI is admission-blind and serves soft-deleted
-	// rows (the 2026-07-29 defect), so without this the thread endpoint hands a
-	// non-author the full header — title, content, author — of a post the feeds
-	// correctly hide. The header answers as post.get does: a soft-deleted post is
-	// gone, and a post its community has not admitted (a pending/removed/rejected
-	// row on ANY collection, or a failed-seed postv2) is root-not-found to everyone
-	// but its own author. The resolved view is the admission-hydrated one, so its
-	// status/acceptanceUri survive onto the served header.
+	// rows, so without this the thread endpoint would hand a non-author the full
+	// header — title, content, author — of a post the feeds hide. The header
+	// answers as post.get does: a soft-deleted post is gone, and a post its
+	// community has not admitted (a pending/removed/rejected row on any
+	// collection, or a failed-seed postv2) is root-not-found to everyone but its
+	// own author. The resolved view is admission-hydrated, preserving
+	// status/acceptanceUri on the served header.
 	postView, err := s.resolveVisibleHeader(ctx, post, req.ViewerDID)
 	if err != nil {
 		return nil, err
@@ -374,12 +367,8 @@ func (s *commentService) GetComments(ctx context.Context, req *GetCommentsReques
 // header carries status/acceptanceUri instead of a second view rebuilt from the
 // raw Post (which dropped them).
 //
-// THERE IS NO FALLBACK, deliberately. The lookup used to be reached through an
-// optional type assertion whose miss served the pre-admission header, so a
-// repository that merely FORGOT the capability disabled the gate silently. The
-// requirement now lives in the PostReader dependency type, so a type without it
-// cannot be wired at all — the compiler refuses the wiring instead of this
-// function refusing the request, and every path through here is gated.
+// There is deliberately no fallback: VisibleHeaderView is required by the
+// PostReader interface so every path through here is gated at compile time.
 func (s *commentService) resolveVisibleHeader(ctx context.Context, post *posts.Post, viewerDID *string) (*posts.PostView, error) {
 	viewer := ""
 	if viewerDID != nil {
@@ -739,8 +728,8 @@ func hydrateAuthorProfile(view *posts.AuthorView, user *users.User) {
 // buildCommentView converts a Comment entity to a CommentView with full metadata
 // Constructs author view, stats, and references to parent post/comment
 // usersByDID map contains pre-loaded user data for batch author hydration.
-// The view carries no viewer state: the comment handlers fill the viewer's
-// vote (docs/PRD_VOTE_STATE_FROM_INDEX.md §4).
+// The view carries no viewer state: the comment handlers populate the viewer's
+// vote from the votes index.
 func (s *commentService) buildCommentView(
 	comment *Comment,
 	usersByDID map[string]*users.User,
@@ -1460,8 +1449,7 @@ func (s *commentService) buildPostView(ctx context.Context, post *posts.Post, vi
 	// Build viewer state if authenticated
 	var viewer *posts.ViewerState
 	if viewerDID != nil {
-		// TODO(2026-10-07-comment-service-unused-post-view-builder): Query
-		// viewer's vote state
+		// TODO: Query viewer's vote state.
 		viewer = &posts.ViewerState{
 			Vote:    nil,
 			VoteURI: nil,
@@ -1508,8 +1496,7 @@ func (s *commentService) buildPostView(ctx context.Context, post *posts.Post, vi
 // queries), so the two paths can no longer disagree about what a post record
 // looks like.
 //
-// TODO(2026-10-07-comment-service-unused-post-view-builder): Unmarshal JSON
-// fields (embed, facets, labels) for complete record
+// TODO: Unmarshal JSON fields (embed, facets, labels) for complete record.
 func (s *commentService) buildPostRecord(post *posts.Post) map[string]interface{} {
 	collection := posts.CollectionOfPostURI(post.URI)
 	if !posts.IsPostCollection(collection) {
@@ -1536,12 +1523,10 @@ func (s *commentService) buildPostRecord(post *posts.Post) map[string]interface{
 		record["content"] = *post.Content
 	}
 
-	// TODO(2026-10-07-comment-service-unused-post-view-builder): Parse JSON
-	// fields from database for complete record:
+	// TODO: Parse JSON fields from database for complete record:
 	// - Unmarshal post.Embed (*string) → record["embed"]
 	// - Unmarshal post.ContentFacets (*string) → record["facets"]
 	// - Unmarshal post.ContentLabels (*string) → record["labels"]
-	// These fields are stored as JSONB in the database and need proper deserialization
 
 	return record
 }

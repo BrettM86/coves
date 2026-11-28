@@ -772,11 +772,8 @@ func TestCommentAPIContract(t *testing.T) {
 		// to 500 (internal/api/handlers/comments/errors.go's catch-alls match
 		// sentinels, and this is not one).
 		//
-		// The correct answer is 400 InvalidRequest. Asserting that here would fail
-		// this suite over a bug this task is not fixing, and asserting nothing
-		// would let the fix land unnoticed — so the current behaviour is pinned
-		// with a message that says what it should be. Filed as
-		// 2026-07-29-getcomments-malformed-uri-returns-500.
+		// The correct answer is 400 InvalidRequest. The current 500 behaviour
+		// is pinned here so a fix cannot land unnoticed.
 		//
 		// THIS IS THE PIN THAT FIRES ON FIX. Its sibling at T0
 		// (TestGetComments_UnmappedValidationErrorIs500) drives a fake service

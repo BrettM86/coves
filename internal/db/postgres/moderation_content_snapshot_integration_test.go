@@ -205,7 +205,7 @@ func TestModerationContentSnapshotCapture(t *testing.T) {
 }
 
 // Once its author deletes the subject, the public log still names it but no
-// longer shows its snapshot; the admin log keeps it (decided 2026-10-13). A
+// longer shows its snapshot; the admin log keeps it. A
 // post already deleted by its author can still be removed, and its snapshot is
 // kept for admins. A comment already deleted by its author has lost its text,
 // so its removal keeps no snapshot.
@@ -290,7 +290,7 @@ func TestModerationContentSnapshotWithheldAfterAuthorDeletion(t *testing.T) {
 }
 
 // A doxing or illegal-content removal deletes every earlier snapshot of its
-// subject, for admins too (decided 2026-10-13): a subject first removed as spam,
+// subject, for admins too: a subject first removed as spam,
 // restored and removed again for doxing no longer shows the spam removal's
 // text. The doxing removal keeps its own admin-only snapshot.
 func TestModerationContentSnapshotHiddenRemovalDeletesEarlierSnapshots(t *testing.T) {

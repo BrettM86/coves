@@ -599,9 +599,7 @@ func TestVisibility_CollectionAwareFailClosed(t *testing.T) {
 			"the author of a postv2 with no admission row cannot see their own post in the community feed; a missing "+
 				"seed must fail closed for OTHERS, never for the author")
 
-		// post.get honors the same branch. It used to be the one surface that did
-		// not — GetViewsByURIs took no viewer — so an author following a permalink
-		// to a post their own profile had just listed was told it did not exist.
+		// post.get honors the same author self-view branch via viewer-aware GetViewsByURIs.
 		authorViews, err := postRepo.GetViewsByURIs(ctx, []string{postv2}, author)
 		require.NoError(t, err)
 		assert.Containsf(t, authorViews, postv2,
@@ -611,17 +609,13 @@ func TestVisibility_CollectionAwareFailClosed(t *testing.T) {
 	})
 }
 
-// TestGetCommentsVisibility_HeaderIsAdmissionAndDeleteAware closes the read-path
-// hole getComments has carried since 2026-07-29. GetComments hydrates its thread
-// header through postRepo.GetByURI, which has NO admission gate and NO
-// `deleted_at IS NULL` filter — so the comment thread endpoint serves the full
-// header (title, content, author) of a post the feeds correctly hide: a pending
-// postv2, and a soft-deleted post. The header must go through the same
-// admission+deleted-aware fetch the feeds use.
+// TestGetCommentsVisibility_HeaderIsAdmissionAndDeleteAware verifies that
+// GetComments hydrates its thread header through the same admission- and
+// delete-aware lookup the feeds use, rather than admission-blind GetByURI, so
+// pending postv2 rows and soft-deleted posts are never leaked to non-authors.
 //
-// Driven through the comment SERVICE rather than a bare repo call, because the
-// defect is in which fetch GetComments chooses — a repo-only test could not see
-// it pick the leaky one.
+// Driven through the comment service rather than a bare repo call, because this
+// pins which fetch GetComments chooses.
 func TestGetCommentsVisibility_HeaderIsAdmissionAndDeleteAware(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
@@ -650,10 +644,9 @@ func TestGetCommentsVisibility_HeaderIsAdmissionAndDeleteAware(t *testing.T) {
 	removedLegacy := seedFilterablePost(t, db, community, author, "gcrleg", base.Add(3*time.Hour))
 	seedVisibilityAdmission(t, db, community, removedLegacy, posts.AdmissionStatusRemoved, "", "rule-violation")
 
-	// A LEGACY community.post that has been SOFT-DELETED, with no admission row.
-	// This is the REAL 2026-07-29 case: nothing but deleted_at hides it (a legacy
-	// post with no admission is otherwise visible), so it isolates the deleted_at
-	// gate that GetByURI omits.
+	// A legacy community.post that has been soft-deleted, with no admission row.
+	// Nothing but deleted_at hides it (a legacy post with no admission is
+	// otherwise visible), so it isolates the deleted_at gate that GetByURI omits.
 	deletedLegacy := seedFilterablePost(t, db, community, author, "gcdleg", base.Add(2*time.Hour))
 	_, err := db.ExecContext(ctx, `UPDATE posts SET deleted_at = NOW() WHERE uri = $1`, deletedLegacy)
 	require.NoError(t, err)

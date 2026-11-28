@@ -14,9 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The classifier metrics read (docs/PRD_CONTENT_CLASSIFICATION.md, chunk 07
-// Q3): job counts, usage, worker lag and undelivered operator messages,
-// derived from the tables.
+// The classifier metrics read: job counts, usage, worker lag and undelivered
+// operator messages, derived from the tables.
 
 // classificationMetricsNow is the injected read time.
 var classificationMetricsNow = time.Date(2026, 11, 12, 18, 0, 0, 0, time.UTC)

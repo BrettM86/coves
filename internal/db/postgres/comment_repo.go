@@ -197,13 +197,12 @@ func (r *postgresCommentRepo) GetByURI(ctx context.Context, uri string) (*commen
 // Idempotent: Returns success if comment already deleted
 // Deprecated: Use SoftDeleteWithReason for new code to preserve thread structure
 //
-// KNOWN DEFECT (issue 2026-07-31-repo-minor-pins-batch.md, item 1): this sets deleted_at and blanks nothing,
-// while every thread-shaped
-// read below deliberately serves rows with deleted_at set. A comment removed through
-// here keeps serving its full text, facets and embed to anonymous callers forever.
-// No production caller remains (the consumer uses SoftDeleteWithReasonTx), but the
-// method is still on the exported Repository interface.
-// (see TestCommentRepo_DeleteLeavesTheTextReadable)
+// KNOWN DEFECT: this sets deleted_at and blanks nothing, while every
+// thread-shaped read below deliberately serves rows with deleted_at set. A
+// comment removed through here keeps serving its full text, facets and embed
+// to anonymous callers. No production caller remains (the consumer uses
+// SoftDeleteWithReasonTx), but the method is still on the exported Repository
+// interface (see TestCommentRepo_DeleteLeavesTheTextReadable).
 func (r *postgresCommentRepo) Delete(ctx context.Context, uri string) error {
 	query := `
 		UPDATE comments
@@ -659,11 +658,10 @@ func (r *postgresCommentRepo) ListByCommenterWithCursor(ctx context.Context, req
 // $1=commenterDID, $2=limit+1, $3=createdAt, $4=uri, then community DID if present.
 // If you modify the parameter order in the caller, you must update the filter here.
 //
-// KNOWN DEFECT (issue 2026-07-31-repo-minor-pins-batch.md, item 3): unlike parseCommentCursor below, none of
-// these failures is wrapped in
-// comments.ErrInvalidCursor, so a malformed cursor reaches
-// actor/get_comments.go:handleCommentServiceError unclassifiable and answers 500
-// instead of 400. (see TestCommentRepo_CommenterCursorErrorsAreNotClassifiable)
+// KNOWN DEFECT: unlike parseCommentCursor below, none of these failures is
+// wrapped in comments.ErrInvalidCursor, so a malformed cursor reaches
+// actor/get_comments.go:handleCommentServiceError unclassifiable and answers
+// 500 instead of 400 (see TestCommentRepo_CommenterCursorErrorsAreNotClassifiable).
 func (r *postgresCommentRepo) parseCommenterCursor(cursor *string) (string, []interface{}, error) {
 	if cursor == nil || *cursor == "" {
 		return "", nil, nil
@@ -750,15 +748,12 @@ func (r *postgresCommentRepo) buildCommentSortClause(sort, timeframe string) (st
 	default:
 		// Default to hot
 		//
-		// KNOWN DEFECT (issue 2026-07-31-comment-repo-unrecognised-sort-trio.md):
-		// parentPageQuery in feedgen_comments.go sets rankColumn to the hot rank only when
-		// sort == "hot", so for any other unrecognised value this leading key is NULL for
-		// every row and the order falls back to score DESC, the "top" order.
-		// parentsBatchQuery's default arm in feedgen_comments.go does compute the rank, so
-		// the two halves of one thread view disagree.
-		// REACHABILITY: masked today, because CommentSortGenerator is only built for hot,
-		// top and new. Adding a fourth sort without updating this arm and
-		// parentsBatchQuery's default arm makes it live. No test pins this arm.
+		// KNOWN DEFECT: parentPageQuery in feedgen_comments.go sets rankColumn
+		// to the hot rank only when sort == "hot", so for any other unrecognised
+		// value this leading key is NULL for every row and the order falls back
+		// to score DESC ("top" order), while parentsBatchQuery's default arm
+		// does compute the rank. Masked because CommentSortGenerator is only
+		// built for hot, top, and new; update both arms if adding a fourth sort.
 		orderBy = `hot_rank DESC, c.score DESC, c.created_at DESC, c.uri DESC`
 	}
 
@@ -940,14 +935,12 @@ func (r *postgresCommentRepo) parseCommentCursor(cursor *string, sort string) (s
 		return filter, []interface{}{rankedAt, int(score), createdAt, uri}, nil
 
 	default:
-		// KNOWN DEFECT (issue 2026-07-31-comment-repo-unrecognised-sort-trio.md): an
-		// unrecognised sort discards the cursor with no error, while buildCommentSortClause
-		// happily produces an ORDER BY for the same value. Page two is therefore page one,
-		// forever.
-		// REACHABILITY: masked today, because CommentSortGenerator is only built for hot,
-		// top and new. Adding a fourth sort without updating both parseCommentCursor and
-		// buildCommentCursor makes it live.
-		// (see TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded)
+		// KNOWN DEFECT: an unrecognised sort discards the cursor with no error,
+		// while buildCommentSortClause still produces an ORDER BY for the same
+		// value (so page two repeats page one). Masked because
+		// CommentSortGenerator is only built for hot, top, and new; update both
+		// parseCommentCursor and buildCommentCursor if adding a fourth sort
+		// (see TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded).
 		return "", nil, nil
 	}
 }
@@ -1199,11 +1192,10 @@ func (r *postgresCommentRepo) GetByURIsBatch(ctx context.Context, uris []string)
 		}
 
 		comment.Langs = langs
-		// KNOWN DEFECT (issue 2026-07-31-repo-minor-pins-batch.md, item 2): author_handle is scanned and then dropped
-		// — GetByRootAndRkey and
-		// HydrateComments both assign it to comment.CommenterHandle here. Callers of this
-		// method get the empty string and the LEFT JOIN is paid for nothing.
-		// (see TestCommentRepo_GetByURIsBatchDropsTheAuthorHandle)
+		// KNOWN DEFECT: author_handle is scanned and then dropped —
+		// GetByRootAndRkey and HydrateComments both assign it to
+		// comment.CommenterHandle. Callers of this method get an empty string
+		// (see TestCommentRepo_GetByURIsBatchDropsTheAuthorHandle).
 		result[comment.URI] = &comment
 	}
 

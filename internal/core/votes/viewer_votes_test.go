@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The viewer's own votes as the read path resolves them (PRD §5.1, §5.2): the
-// votes index, overlaid by this AppView's own recent writes until the index
-// shows positive evidence that it has caught up with each one.
+// The viewer's own votes as the read path resolves them: the votes index,
+// overlaid by this AppView's own recent writes until the index shows positive
+// evidence that it has caught up with each one.
 //
 // "Indexed" means the test wrote or soft-deleted the row in the fake index
 // itself; no consumer runs. Overlay entries come only from real CreateVote

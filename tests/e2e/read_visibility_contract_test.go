@@ -188,11 +188,9 @@ func TestReadVisibilityContract(t *testing.T) {
 			"post.get served a PENDING post to an anonymous caller. A pending post must be a notFoundPost to the public, "+
 				"or every feed gate is worthless against a direct permalink")
 
-		// getComments hydrates its post header through the post read path, and on
-		// this branch that path is admission-blind and serves soft-deleted posts
-		// too (the 2026-07-29 defect). The header of a pending post must not reach
-		// the public — whether GREEN answers with a not-found error or a hidden
-		// header, the pending title must never appear.
+		// getComments must gate its post header through the same visibility
+		// rules as post.get: the header of a pending post must never reach an
+		// anonymous caller.
 		thread, err := p.Thread(context.Background(), pendingURI, nil)
 		if err == nil {
 			assert.NotEqualf(t, pendingTitle, thread.Post.Record["title"],

@@ -11,10 +11,10 @@ type resolvedVote struct {
 	vote *existingVote
 	// unverified means this AppView's last write for the subject had an
 	// unknown outcome; vote is then the index value, and a write must read
-	// the PDS instead (PRD §5.4).
+	// the PDS instead.
 	unverified bool
 	// request is the ambiguous write (unverified only). A retry of the same
-	// request returns its result if the PDS shows it holds (D6), and a
+	// request returns its result if the PDS shows it holds, and a
 	// create that finds no vote reuses its createRKey, so a late commit of
 	// the first create collides instead of leaving a second record.
 	request ambiguousRequest
@@ -37,7 +37,7 @@ func (s *voteService) ViewerVotes(ctx context.Context, viewerDID string, subject
 }
 
 // resolveViewerVotes resolves the viewer's votes on the subjects from the
-// votes index, overlaid by this AppView's own recent writes (PRD §5.2).
+// votes index, overlaid by this AppView's own recent writes.
 //
 // The confirmation query runs before the index query, so the index result is
 // at least as new as any confirmation paired with it. If either query fails,

@@ -374,8 +374,6 @@ func TestCommentRepo_ParseCommentCursor(t *testing.T) {
 // relationship, and the defect goes live the moment a fourth sort is added to
 // the service's allow-list without both repository arms learning it — which is
 // exactly the change someone will make when they add "controversial".
-//
-// Issue: 2026-07-31-comment-repo-unrecognised-sort-trio.md
 func TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded(t *testing.T) {
 	t.Parallel()
 	env := commentEnvFor(t)
@@ -385,7 +383,7 @@ func TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded(t *testing.T) {
 	assert.NoError(t, err,
 		"an unknown sort should reject the cursor with comments.ErrInvalidCursor, or default to the "+
 			"hot parser the way buildCommentSortClause defaults to the hot ORDER BY. "+
-			"IF THIS FAILED (issue 2026-07-31-comment-repo-unrecognised-sort-trio.md) the defect is FIXED — delete this pin")
+			"If this fails, the defect is fixed — delete this pin")
 	assert.Empty(t, filter, "the cursor was discarded, so the next page starts at the top again")
 	assert.Empty(t, values)
 
@@ -639,8 +637,6 @@ func TestCommentRepo_ThreadCursorPagination(t *testing.T) {
 // TestCommentRepo_HotPaginationReachesEveryReplyOnAMonthsOldThread guards hot
 // pagination, the default sort for a thread, on an old thread.
 //
-// Issue: 2026-07-31-hot-comment-cursor-truncated-to-six-decimals.md
-//
 // The hot rank is log10(greatest(2, score+2)) / (age_in_hours+2)^1.8, so it
 // shrinks as a thread ages. At score 0 it drops below 5e-7 at about 67.6 days,
 // which is where six decimal places print it as 0.000000. A cursor that carries
@@ -700,11 +696,8 @@ func TestCommentRepo_HotPaginationReachesEveryReplyOnAMonthsOldThread(t *testing
 
 // TestCommentRepo_HotPaginationSurvivesSixDecimalRounding guards hot
 // pagination, the default sort for a thread, on a fresh thread whose replies
-// rank less than a millionth apart.
-//
-// Issue: 2026-07-31-hot-comment-cursor-truncated-to-six-decimals.md. This is the
-// partial-loss half of the issue. The total loss on a months-old thread is
-// TestCommentRepo_HotPaginationReachesEveryReplyOnAMonthsOldThread.
+// rank less than a millionth apart (complements
+// TestCommentRepo_HotPaginationReachesEveryReplyOnAMonthsOldThread).
 //
 // A page boundary whose rank is kept to six decimal places is rounded to the
 // nearest millionth, and the next page asks for replies ranked strictly below
@@ -910,17 +903,11 @@ func TestCommentRepo_HotPaginationSurvivesSixDecimalRounding(t *testing.T) {
 }
 
 // TestCommentRepo_HotCursorRejectsNonNumericAndRankBearingFields guards the hot
-// cursor parser against the forged and stale values it used to accept.
+// cursor parser against malformed, non-numeric, and rank-bearing values.
 //
-// Issue 2026-07-31-repo-minor-pins-batch.md, item 4. The hot cursor's first
-// field was a rank read with fmt.Sscanf("%f"), which takes "NaN" and "Inf" as
-// floats and reads a numeric prefix while ignoring trailing garbage; the score
-// was read with Sscanf("%d") the same way, so "30zzz" was 30. A NaN rank made
-// the filter admit the whole thread, serving the reader a page they had already
-// read. The first field is now the instant page one was ranked at, so every
-// value that was a rank — NaN, Inf, a decimal, a cursor minted before the change
-// — is a timestamp that does not parse and must be refused, and the score must
-// be a whole integer.
+// The first field is the timestamp at which page one was ranked, so any value
+// that is not a valid timestamp (NaN, Inf, a decimal rank, or trailing
+// garbage) must be refused, and the score must be a whole integer.
 //
 // A cursor must also carry nothing the query cannot compute with. A score of
 // 2147483646 or 2147483647 is an SQL integer, but the rank's score + 2
@@ -1125,14 +1112,10 @@ func commentRankedAtOf(t *testing.T, cursor string) string {
 // TestCommentRepo_HotPaginationVisitsFreshTiesExactlyOnce guards hot pagination
 // over replies tied on rank while their rank decays between requests.
 //
-// Issue: 2026-08-30-comment-hot-cursor-moving-now.md. When each page of a hot
-// walk was ranked at its own request time, every rank had decayed a little by
-// the next request, so every reply ranked strictly below the rank the cursor
-// carried, the replies already served included; only the reply that ended the
-// previous page was held back. Replies tied on rank then came back in a loop:
-// the first, the second, the first again, forever. Ranking every page of a walk
-// as of the instant page one was ranked at keeps a tie a tie for the whole
-// walk, so the tiebreak decides and each reply is served once.
+// Ranking every page of a walk at the instant page one was ranked at keeps a
+// tie a tie for the whole walk so the tiebreak decides and each reply is served
+// once (otherwise decaying ranks cause already-served replies to rank below the
+// cursor and repeat in a loop).
 //
 // Why these fixtures: the replies were created a minute ago, so their rank is
 // large and falls measurably between two requests. A reply dated in the future
@@ -1202,8 +1185,6 @@ func TestCommentRepo_HotPaginationVisitsFreshTiesExactlyOnce(t *testing.T) {
 // cursor pins: every page after the first is ranked, in its ORDER BY and in its
 // boundary filter alike, as of the cursor's rankedAt, and the cursor it hands
 // out carries the same rankedAt forward unchanged.
-//
-// Issue: 2026-08-30-comment-hot-cursor-moving-now.md.
 //
 // Why this fixture: two replies swap places between a past instant T and now.
 // "older" is five days old with 1000 points, "younger" four days old with none.

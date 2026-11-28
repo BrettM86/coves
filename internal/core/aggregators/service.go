@@ -144,9 +144,8 @@ func (s *aggregatorService) EnableAggregator(ctx context.Context, req EnableAggr
 		return nil, ErrAlreadyAuthorized
 	}
 
-	// TODO(2026-10-06-aggregator-enable-disable-updateconfig-unbuilt): Write-forward
-	// to PDS
-	// For now, return placeholder response
+	// TODO: Write-forward to PDS.
+	// For now, return placeholder response.
 	// The actual implementation will:
 	// 1. Create authorization record in community's repository on PDS
 	// 2. Wait for Jetstream to index it
@@ -185,9 +184,7 @@ func (s *aggregatorService) DisableAggregator(ctx context.Context, req DisableAg
 		return auth, nil
 	}
 
-	// TODO(2026-10-06-aggregator-enable-disable-updateconfig-unbuilt): Write-forward
-	// to PDS
-	// Update the authorization record with enabled=false
+	// TODO: Write-forward to PDS (update the authorization record with enabled=false).
 	return nil, ErrNotImplemented
 }
 
@@ -218,9 +215,7 @@ func (s *aggregatorService) UpdateAggregatorConfig(ctx context.Context, req Upda
 		}
 	}
 
-	// TODO(2026-10-06-aggregator-enable-disable-updateconfig-unbuilt): Write-forward
-	// to PDS
-	// Update the authorization record with new config
+	// TODO: Write-forward to PDS (update the authorization record with new config).
 	return auth, ErrNotImplemented
 }
 

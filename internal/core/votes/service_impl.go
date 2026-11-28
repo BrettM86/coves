@@ -524,12 +524,12 @@ type existingVote struct {
 	Direction string
 }
 
-// findExistingVote finds the viewer's vote on the key's subject for a write
-// (PRD §5.3). It resolves through the index and overlay, and scans the PDS
-// only when the key's last write had an unknown outcome (§5.4). Any error
-// fails the write; it never falls back to "no vote". After an ambiguous write
-// it also returns that write's request, for a retry to repeat (D6) and a
-// create to reuse its record key; otherwise the zero request.
+// findExistingVote finds the viewer's vote on the key's subject for a write.
+// It resolves through the index and overlay, and scans the PDS only when the
+// key's last write had an unknown outcome. Any error fails the write; it never
+// falls back to "no vote". After an ambiguous write it also returns that
+// write's request so a retry can return its result and a create can reuse its
+// record key; otherwise the zero request.
 func (s *voteService) findExistingVote(ctx context.Context, pdsClient pds.Client, key viewerSubjectKey) (*existingVote, ambiguousRequest, error) {
 	resolved, err := s.resolveViewerVotes(ctx, key.viewerDID, []string{key.subjectURI})
 	if err != nil {
