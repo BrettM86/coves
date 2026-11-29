@@ -73,6 +73,10 @@ func (m *mockUserService) UpdateHandle(ctx context.Context, did, newHandle strin
 	return nil, nil
 }
 
+func (m *mockUserService) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*users.User, error) {
+	return nil, nil
+}
+
 func (m *mockUserService) ResolveHandleToDID(ctx context.Context, handle string) (string, error) {
 	if m.resolveHandleToDIDFunc != nil {
 		return m.resolveHandleToDIDFunc(ctx, handle)

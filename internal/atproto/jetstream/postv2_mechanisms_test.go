@@ -60,9 +60,18 @@ func pv2RecordWithBridgedStats(communityDID, title, content string, stats map[st
 
 func newPostV2BridgedFixture(t *testing.T, db *sql.DB, authorPDS, communityPDS string) pv2Fixture {
 	t.Helper()
+	return newPostV2BridgedFixtureWithAuthorHandle(t, db, "pv2author.bridge.test", authorPDS, communityPDS)
+}
+
+// newPostV2BridgedFixtureWithAuthorHandle is newPostV2BridgedFixture with the
+// author's handle chosen by the caller; the users row and the mock user service
+// carry the same handle and PDS.
+func newPostV2BridgedFixtureWithAuthorHandle(t *testing.T, db *sql.DB, authorHandle, authorPDS, communityPDS string) pv2Fixture {
+	t.Helper()
 	f := newPV2Fixture(t, db)
-	insertBridgedUserOnPDS(t, db, pv2Author, "pv2author.test", authorPDS)
+	insertBridgedUserOnPDS(t, db, pv2Author, authorHandle, authorPDS)
 	insertBridgedCommunityOnPDS(t, db, pv2Community, "pv2community.test", pv2Author, communityPDS)
+	f.users.users[pv2Author].Handle = authorHandle
 	f.users.users[pv2Author].PDSURL = authorPDS
 	f.consumer = NewPostEventConsumer(
 		postgres.NewPostRepository(db),
@@ -585,4 +594,70 @@ func TestPostV2Mechanisms_BridgedStats_NativeVotesStack(t *testing.T) {
 	assert.Equal(t, 31, view.Stats.Upvotes)
 	assert.Equal(t, 2, view.Stats.Downvotes)
 	assert.Equal(t, 29, view.Stats.Score)
+}
+
+// A pds_url on the bridge host is self-asserted by the DID controller, so an
+// author-repo post's bridgedStats are trusted only when the author's stored
+// handle is also under the bridge's domain. The update rows first index the post
+// with an on-domain handle, then move the author's handle before the update.
+func TestPostV2Mechanisms_BridgedStats_TrustRequiresOnDomainAuthorHandle(t *testing.T) {
+	const (
+		onDomainHandle  = "pv2author.bridge.test"
+		offDomainHandle = "pv2author.evil.example"
+	)
+	for _, tc := range []struct {
+		name         string
+		createHandle string
+		updateHandle string // empty: no update event
+		wantUp       int
+		wantDown     int
+		wantScore    int
+		wantAsOf     string
+	}{
+		{
+			name: "off-domain handle create applies no counts", createHandle: offDomainHandle,
+			wantUp: 0, wantDown: 0, wantScore: 0, wantAsOf: "",
+		},
+		{
+			name: "on-domain handle create applies counts", createHandle: onDomainHandle,
+			wantUp: 10, wantDown: 3, wantScore: 7, wantAsOf: asOfEarly,
+		},
+		{
+			name: "off-domain handle update leaves stored counts", createHandle: onDomainHandle, updateHandle: offDomainHandle,
+			wantUp: 10, wantDown: 3, wantScore: 7, wantAsOf: asOfEarly,
+		},
+		{
+			name: "on-domain handle update applies counts", createHandle: onDomainHandle, updateHandle: onDomainHandle,
+			wantUp: 20, wantDown: 4, wantScore: 16, wantAsOf: asOfLate,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			f := newPostV2BridgedFixtureWithAuthorHandle(t, db, tc.createHandle, bridgedTestPDS, bridgedTestNativePDS)
+			ctx := context.Background()
+			base := time.Now().UnixMicro()
+			revs := increasingTIDs(t, 2)
+			const rkey = "pv2mechactortrust"
+			uri := pv2URI(pv2Author, rkey)
+
+			require.NoError(t, f.consumer.HandleEvent(ctx, pv2Event(
+				pv2Author, "create", rkey, revs[0], "bafyreipv2mechactortrust1", base,
+				pv2RecordWithBridgedStats(pv2Community, "actor trust", "content", bridgedStatsRecord(10, 3, asOfEarly)),
+			)))
+			if tc.updateHandle != "" {
+				insertBridgedUserOnPDS(t, db, pv2Author, tc.updateHandle, bridgedTestPDS)
+				f.users.users[pv2Author].Handle = tc.updateHandle
+				require.NoError(t, f.consumer.HandleEvent(ctx, pv2Event(
+					pv2Author, "update", rkey, revs[1], "bafyreipv2mechactortrust2", base+1_000_000,
+					pv2RecordWithBridgedStats(pv2Community, "actor trust edited", "content", bridgedStatsRecord(20, 4, asOfLate)),
+				)))
+			}
+
+			row := readPostV2MechanismRow(t, db, uri)
+			assert.Zero(t, row.Upvotes)
+			assert.Zero(t, row.Downvotes)
+			assertPostV2BridgedStats(t, row, tc.wantUp, tc.wantDown, tc.wantScore, tc.wantAsOf)
+		})
+	}
 }

@@ -6,18 +6,25 @@
 # request-body limits: the frontend catch-all accepts large POST bodies only on
 # the image-upload and profile-update proxy routes, rejects oversized bodies
 # everywhere else with 413 before a complete body reaches the frontend, and the
-# AppView's own /xrpc route is not capped by the frontend limit.
+# AppView's own /xrpc route is not capped by the frontend limit. Finally it
+# checks that img.coves.social forwards the client IP Caddy derives: a peer in
+# a Cloudflare range has its CF-Connecting-IP trusted, any other peer keeps its
+# own address whatever headers it forges.
 #
-# The real TLS issuers (ACME over Cloudflare DNS) are swapped for Caddy's
-# internal CA after adapting, so the test needs no tokens and no network.
+# The real Caddyfile is first validated as written (dummy token and email). The
+# real TLS issuers (ACME over Cloudflare DNS) are then swapped for Caddy's
+# internal CA after adapting, so the test needs no real tokens and no network
+# beyond the image builds and pulls.
 #
-# Usage: scripts/caddy-edge-test.sh   (builds docker/caddy if needed)
+# Usage: scripts/caddy-edge-test.sh   (always rebuilds docker/caddy)
 #        CADDYFILE=/path/to/copy scripts/caddy-edge-test.sh   (test another file)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-IMAGE="${CADDY_TEST_IMAGE:-coves/caddy:edge-test}"
+IMAGE=coves/caddy:edge-test
+# Client for the client-IP cases: curl and iproute2, run in Caddy's netns.
+CLIENT_IMAGE=nicolaka/netshoot:v0.13
 CADDYFILE="$(realpath "${CADDYFILE:-Caddyfile}")" # override to test a mutated copy
 NAME="coves-caddy-edge-test-$$"
 NETWORK="$NAME"
@@ -32,12 +39,26 @@ trap cleanup EXIT
 
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
 
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-	docker build -q -t "$IMAGE" docker/caddy >/dev/null
+# Always rebuild, so a stale tag can never stand in for the pinned Caddy.
+docker build -q -t "$IMAGE" docker/caddy >/dev/null
+
+# caddy-dns/cloudflare v0.2.4 rejects a token outside 35-50 characters at
+# provision time, so validate gets a well-formed dummy.
+CADDY_ENV=(-e ACME_EMAIL=edge-test@example.invalid
+	-e CLOUDFLARE_API_TOKEN=edgeTestDummyToken_0123456789abcdefghij-)
+
+# Validate the real Caddyfile as written, before any issuer swap.
+if ! validate_out="$(docker run --rm "${CADDY_ENV[@]}" \
+	-v "$CADDYFILE:/etc/caddy/Caddyfile:ro" "$IMAGE" \
+	caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
+	echo "FAIL validate:  caddy validate rejected $CADDYFILE" >&2
+	echo "$validate_out" | tail -20 >&2
+	exit 1
 fi
+echo "ok   validate:  caddy validate"
 
 # Adapt the real Caddyfile, then point every TLS policy at the internal CA.
-docker run --rm -e ACME_EMAIL=edge-test@example.invalid \
+docker run --rm "${CADDY_ENV[@]}" \
 	-v "$CADDYFILE:/etc/caddy/Caddyfile:ro" "$IMAGE" \
 	caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile |
 	jq '.apps.tls.automation.policies |= map(.issuers = [{"module": "internal"}])' \
@@ -49,7 +70,8 @@ docker run --rm -e ACME_EMAIL=edge-test@example.invalid \
 # counts the bytes it actually read (a peer that disconnects mid-body yields a
 # short count; Content-Length is never echoed), replies
 # "upstream <path> port=<port> bytes=<n>", and logs one line per request to
-# stdout keyed by the X-Edge-Test-Id request header.
+# stdout keyed by the X-Edge-Test-Id request header, ending with the
+# X-Real-IP and X-Forwarded-For it received ([-] when absent).
 cat >"$WORKDIR/stub.py" <<'EOF'
 import sys
 import threading
@@ -105,7 +127,9 @@ class Handler(BaseHTTPRequestHandler):
         request_id = self.headers.get("X-Edge-Test-Id", "-")
         print(
             f"request id={request_id} port={port} method={self.command} "
-            f"path={self.path} bytes={count} complete={'yes' if complete else 'no'}",
+            f"path={self.path} bytes={count} complete={'yes' if complete else 'no'} "
+            f"x_real_ip=[{self.headers.get('X-Real-IP', '-')}] "
+            f"x_forwarded_for=[{self.headers.get('X-Forwarded-For', '-')}]",
             flush=True,
         )
         if not complete:
@@ -320,6 +344,55 @@ for body_case in "${BODY_CASES[@]}"; do
 		fi
 	fi
 done
+
+# ── img.coves.social client IP ──────────────────────────────────────────
+# Both clients share Caddy's network namespace. The trusted one sends from a
+# Cloudflare address added to that namespace's lo (never a Docker network on a
+# Cloudflare subnet: Docker would route the host's real traffic for that range
+# into it). The untrusted one sends from 127.0.0.1, so 127.0.0.1 is the peer
+# address Caddy sees.
+CF_PEER=173.245.48.10
+docker pull -q "$CLIENT_IMAGE" >/dev/null
+docker run --rm --network "container:$NAME-caddy" --cap-add NET_ADMIN "$CLIENT_IMAGE" \
+	ip addr add "$CF_PEER/32" dev lo
+
+# Sends GET https://img.coves.social/img/... from source to source:443 inside
+# Caddy's netns, retrying (bounded) until TLS is up; prints the HTTP status.
+netns_get() { # id source header...
+	local id="$1" source="$2"
+	shift 2
+	local args=(-sk --max-time 5 --interface "$source"
+		--resolve "img.coves.social:443:$source"
+		-H "X-Edge-Test-Id: $id" -o /dev/null -w '%{http_code}')
+	for header in "$@"; do
+		args+=(-H "$header")
+	done
+	docker run --rm --network "container:$NAME-caddy" "$CLIENT_IMAGE" \
+		sh -c 'for _ in $(seq 1 25); do if out="$(curl "$@" "https://img.coves.social/img/edge-client-ip")"; then echo "$out"; exit 0; fi; sleep 0.2; done; exit 1' \
+		sh "${args[@]}" || true
+}
+
+expect_client_ip() { # label id source want-ip header...
+	local label="$1" id="$2" source="$3" want="$4" status records
+	shift 4
+	status="$(netns_get "$id" "$source" "$@")"
+	records="$(upstream_records "$id")"
+	if [[ "$status" != 200 ]]; then
+		echo "FAIL client-ip: $label -> status ${status:-none}"
+		failures=$((failures + 1))
+	elif ! grep -qE "port=8080 .* x_real_ip=\[${want//./\\.}\] x_forwarded_for=\[${want//./\\.}\]\$" <<<"$records"; then
+		echo "FAIL client-ip: $label -> want X-Real-IP and X-Forwarded-For $want, upstream logged: ${records:-nothing}"
+		failures=$((failures + 1))
+	else
+		echo "ok   client-ip: $label -> $want"
+	fi
+}
+
+expect_client_ip "B6 trusted peer $CF_PEER with CF-Connecting-IP" "edge-cf-trusted-$$" \
+	"$CF_PEER" 203.0.113.7 'CF-Connecting-IP: 203.0.113.7'
+expect_client_ip "B7 untrusted peer 127.0.0.1 forging CF-Connecting-IP, X-Real-IP, X-Forwarded-For" \
+	"edge-cf-untrusted-$$" 127.0.0.1 127.0.0.1 'CF-Connecting-IP: 203.0.113.7' \
+	'X-Real-IP: 198.51.100.9' 'X-Forwarded-For: 198.51.100.9'
 
 if ((failures > 0)); then
 	echo "$failures check(s) failed"

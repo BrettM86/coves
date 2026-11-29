@@ -352,6 +352,15 @@ func (m *mockUserRepo) UpdateHandle(ctx context.Context, did, newHandle string) 
 	return nil, errors.New("user not found")
 }
 
+func (m *mockUserRepo) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*users.User, error) {
+	if u, ok := m.users[did]; ok {
+		u.Handle = handle
+		u.PDSURL = pdsURL
+		return u, nil
+	}
+	return nil, errors.New("user not found")
+}
+
 func (m *mockUserRepo) GetByDIDs(ctx context.Context, dids []string) (map[string]*users.User, error) {
 	result := make(map[string]*users.User, len(dids))
 	for _, did := range dids {

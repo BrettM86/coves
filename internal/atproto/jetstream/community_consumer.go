@@ -1761,9 +1761,11 @@ func (c *CommunityEventConsumer) admitRecordOrigin(ctx context.Context, did stri
 // whoever writes the record, an unconstrained value would let any repo claim to
 // be !nba@coves.social. So:
 //
-//   - A repo hosted on a trusted bridge PDS (BridgeTrust, the same gate that
-//     decides bridgedStats provenance) may assert any well-formed origin.
-//   - Any other repo may assert only its OWN domain: the origin must be the
+//   - A repo hosted on a trusted bridge PDS whose handle is under that
+//     bridge's domain (BridgeTrust.TrustsActor, the same gate that decides
+//     bridgedStats provenance) may assert any well-formed origin.
+//   - Any other repo, including one on a trusted bridge PDS with an off-domain
+//     handle, may assert only its OWN domain: the origin must be the
 //     registrable domain (eTLD+1) of its verified handle
 //     (c-nba.coves.social → coves.social) or a parent domain of the handle that
 //     sits UNDER that registrable domain (c-nba.dev.coves.social →
@@ -1778,7 +1780,7 @@ func (c *CommunityEventConsumer) admitRecordOrigin(ctx context.Context, did stri
 //
 // pdsURL and handle are the repo's provenance as admitRecordOrigin established
 // it (a fresh resolution when one is available). Empty pdsURL is default-deny,
-// exactly as BridgeTrust.TrustsPDS treats it.
+// exactly as BridgeTrust.TrustsActor treats it.
 func admitCommunityOrigin(bt *BridgeTrust, did, pdsURL, handle, origin string) string {
 	if origin == "" {
 		return ""
@@ -1790,7 +1792,7 @@ func admitCommunityOrigin(bt *BridgeTrust, did, pdsURL, handle, origin string) s
 		return ""
 	}
 
-	if bt.TrustsPDS(pdsURL) {
+	if bt.TrustsActor(handle, pdsURL) {
 		return normalized
 	}
 

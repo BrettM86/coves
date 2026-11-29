@@ -541,6 +541,72 @@ func TestUserRepo_UpdateHandle(t *testing.T) {
 	assert.Equal(t, newHandle, retrieved.Handle)
 }
 
+// UpdateVerifiedIdentity writes handle and pds_url together, with UpdateHandle's
+// error mapping; a failed write leaves both stored columns as they were.
+func TestUserRepo_UpdateVerifiedIdentity(t *testing.T) {
+	t.Parallel()
+
+	const (
+		did         = "did:plc:verifiedidentity"
+		otherDID    = "did:plc:verifiedidentityother"
+		oldHandle   = "verifiedidentity.test"
+		oldPDS      = "https://old.pds.test"
+		takenHandle = "takenidentity.test"
+	)
+	for _, tc := range []struct {
+		name       string
+		did        string
+		handle     string
+		pdsURL     string
+		wantErr    error
+		wantHandle string
+		wantPDS    string
+	}{
+		{
+			name: "sets handle and PDS URL", did: did, handle: "renamedidentity.test", pdsURL: "https://new.pds.test",
+			wantHandle: "renamedidentity.test", wantPDS: "https://new.pds.test",
+		},
+		{
+			name: "same handle with a new PDS URL", did: did, handle: oldHandle, pdsURL: "https://new.pds.test",
+			wantHandle: oldHandle, wantPDS: "https://new.pds.test",
+		},
+		{
+			name: "taken handle writes neither column", did: did, handle: takenHandle, pdsURL: "https://new.pds.test",
+			wantErr: users.ErrHandleAlreadyTaken, wantHandle: oldHandle, wantPDS: oldPDS,
+		},
+		{
+			name: "unknown DID", did: "did:plc:verifiedidentitymissing", handle: "missingidentity.test", pdsURL: "https://new.pds.test",
+			wantErr: users.ErrUserNotFound, wantHandle: oldHandle, wantPDS: oldPDS,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			repo := NewUserRepository(db)
+			ctx := context.Background()
+			_, err := repo.Create(ctx, &users.User{DID: did, Handle: oldHandle, PDSURL: oldPDS})
+			require.NoError(t, err)
+			_, err = repo.Create(ctx, &users.User{DID: otherDID, Handle: takenHandle, PDSURL: oldPDS})
+			require.NoError(t, err)
+
+			updated, err := repo.UpdateVerifiedIdentity(ctx, tc.did, tc.handle, tc.pdsURL)
+			if tc.wantErr != nil {
+				assert.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, updated)
+				assert.Equal(t, tc.wantHandle, updated.Handle)
+				assert.Equal(t, tc.wantPDS, updated.PDSURL)
+			}
+
+			stored, err := repo.GetByDID(ctx, did)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantHandle, stored.Handle)
+			assert.Equal(t, tc.wantPDS, stored.PDSURL)
+		})
+	}
+}
+
 func TestUserRepo_GetProfileStats(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)

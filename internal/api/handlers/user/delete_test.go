@@ -53,6 +53,14 @@ func (m *MockUserService) UpdateHandle(ctx context.Context, did, newHandle strin
 	return args.Get(0).(*users.User), args.Error(1)
 }
 
+func (m *MockUserService) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*users.User, error) {
+	args := m.Called(ctx, did, handle, pdsURL)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*users.User), args.Error(1)
+}
+
 func (m *MockUserService) ResolveHandleToDID(ctx context.Context, handle string) (string, error) {
 	args := m.Called(ctx, handle)
 	return args.String(0), args.Error(1)

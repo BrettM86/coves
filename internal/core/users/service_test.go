@@ -85,6 +85,14 @@ func (m *MockUserRepository) UpdateHandle(ctx context.Context, did, newHandle st
 	return args.Get(0).(*User), args.Error(1)
 }
 
+func (m *MockUserRepository) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*User, error) {
+	args := m.Called(ctx, did, handle, pdsURL)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*User), args.Error(1)
+}
+
 func (m *MockUserRepository) GetDIDByOriginUsername(ctx context.Context, username, origin string) (string, error) {
 	args := m.Called(ctx, username, origin)
 	return args.String(0), args.Error(1)
@@ -1210,4 +1218,38 @@ func (m *MockUserRepository) SetBlueskyProfileImportDismissed(ctx context.Contex
 
 func (m *MockUserRepository) GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error) {
 	return nil, nil
+}
+
+// UpdateVerifiedIdentity applies UpdateHandle's handle normalization and
+// validation before the single repository write; an invalid handle writes
+// nothing.
+func TestUserService_UpdateVerifiedIdentity(t *testing.T) {
+	const (
+		did    = "did:plc:verifiedidentity"
+		pdsURL = "https://new.tdpl.io"
+	)
+
+	t.Run("normalized handle and PDS URL are written together", func(t *testing.T) {
+		mockRepo := new(MockUserRepository)
+		written := &User{DID: did, Handle: "alice.tdpl.io", PDSURL: pdsURL}
+		mockRepo.On("UpdateVerifiedIdentity", mock.Anything, did, "alice.tdpl.io", pdsURL).Return(written, nil)
+		service := NewUserService(mockRepo, nil, "https://default.pds", nil, "")
+
+		updated, err := service.UpdateVerifiedIdentity(context.Background(), did, " Alice.TDPL.io ", pdsURL)
+
+		require.NoError(t, err)
+		assert.Equal(t, written, updated)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("invalid handle is refused without a write", func(t *testing.T) {
+		mockRepo := new(MockUserRepository)
+		service := NewUserService(mockRepo, nil, "https://default.pds", nil, "")
+
+		_, err := service.UpdateVerifiedIdentity(context.Background(), did, "bad_handle.tdpl.io", pdsURL)
+
+		var invalidHandle *InvalidHandleError
+		require.ErrorAs(t, err, &invalidHandle)
+		mockRepo.AssertNotCalled(t, "UpdateVerifiedIdentity", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
 }

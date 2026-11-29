@@ -18,12 +18,14 @@ const maxBridgedCount = bridgedvotes.MaxBridgedCount
 // Because posts live in community repos and comments live in user repos, ANY native
 // repo could otherwise self-assert bridgedStats{upvotes: 10^9} and inflate its own
 // ranking at zero cost. BridgeTrust default-denies that: bridgedStats are honoured
-// only when the repo that carried them is hosted on a configured trusted bridge PDS.
+// only when the record's author (TrustsActor) has a stored PDS URL that is a
+// configured trusted bridge PDS host and a stored verified handle under that host's
+// registrable domain. TrustsCommunity applies the same rule to a community.
 //
 // Why PDS-host allowlist (and not a DID allowlist or live resolution):
-//   - Coves already resolves and persists each repo's PDS host at index time
-//     (users.pds_url for a commenter, communities.pds_url for a post's community),
-//     derived from identity resolution. The gate reuses that stored value, so it needs
+//   - Coves already resolves and persists each author's handle and PDS host at index
+//     time (users.handle and users.pds_url for a post author or commenter), derived
+//     from identity resolution. The gate reuses those stored values, so it needs
 //     NO new live PLC/identity lookups on the hot Jetstream path.
 //   - A host allowlist is O(number of bridge instances) config, not O(number of
 //     bridged actors) — the bridge mints a new DID per federated community/user, so a
@@ -32,12 +34,15 @@ const maxBridgedCount = bridgedvotes.MaxBridgedCount
 //   - The set is operator config (TRUSTED_BRIDGE_PDS_HOSTS), a comma-separated env
 //     var like the MODERATION_ADMINS allowlist.
 //
-// Trade-off / trust assumption (documented deliberately): this trusts that the stored
-// pds_url faithfully reflects where the repo is hosted. A hostile actor who could get
-// their repo hosted on (or spoof) the bridge PDS host would be trusted — but that
-// requires compromising the operator's own bridge infrastructure, which is outside the
-// self-assertion threat this gate closes. An empty allowlist (no bridge configured)
-// means bridgedStats are universally ignored, which is the safe default.
+// Trade-off / trust assumption (documented deliberately): a trusted PDS host alone
+// is not enough to trust an actor, because users.pds_url and a DID document's
+// service endpoint are self-asserted: any repo can name the bridge's PDS. Actor
+// trust (TrustsActor, TrustsCommunity) therefore also requires the actor's verified
+// handle to sit under the bridge PDS's registrable domain, which only the bridge
+// operator can grant. An #identity refresh writes the verified PDS URL to
+// users.pds_url whenever it differs from the stored one, so it follows a repo
+// that moves. An empty allowlist (no bridge configured) means bridgedStats are
+// universally ignored, which is the safe default.
 type BridgeTrust struct {
 	// hosts holds normalized (scheme+host, lowercased) trusted PDS host keys.
 	hosts map[string]struct{}
@@ -84,6 +89,16 @@ func (b *BridgeTrust) TrustsPDS(pdsURL string) bool {
 // provisioned itself without that check; that is safe only because the
 // instance's own PDS must never be listed in TRUSTED_BRIDGE_PDS_HOSTS.
 func (b *BridgeTrust) TrustsCommunity(handle, pdsURL string) bool {
+	return b.TrustsActor(handle, pdsURL)
+}
+
+// TrustsActor reports whether an actor (user or community) with this handle and
+// PDS is a trusted bridge's actor: the PDS is a trusted bridge host and the
+// handle is under that PDS's registrable domain. A trusted PDS URL with an
+// off-domain handle is not trusted, because the PDS URL is self-asserted. The
+// caller supplies a handle that was verified bidirectionally, either fresh or
+// as stored by the indexer. A nil gate trusts nothing.
+func (b *BridgeTrust) TrustsActor(handle, pdsURL string) bool {
 	return b.TrustsPDS(pdsURL) && handleUnderPDSRegistrableDomain(handle, pdsURL)
 }
 

@@ -33,12 +33,13 @@ func insertBridgedUser(t *testing.T, db *sql.DB, did, handle string) {
 	insertBridgedUserOnPDS(t, db, did, handle, bridgedTestPDS)
 }
 
-// insertBridgedUserOnPDS inserts a user with an explicit pds_url, used to exercise the
-// provenance gate (a non-bridge pds_url must cause bridgedStats to be ignored).
+// insertBridgedUserOnPDS inserts (or overwrites) a user with an explicit handle and
+// pds_url, used to exercise the provenance gate: bridgedStats are trusted only for a
+// bridge-PDS user whose handle is under the bridge's domain.
 func insertBridgedUserOnPDS(t *testing.T, db *sql.DB, did, handle, pdsURL string) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO users (did, handle, pds_url, created_at) VALUES ($1, $2, $3, NOW())
-		ON CONFLICT (did) DO UPDATE SET pds_url = EXCLUDED.pds_url`,
+		ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle, pds_url = EXCLUDED.pds_url`,
 		did, handle, pdsURL)
 	require.NoError(t, err)
 }
@@ -93,7 +94,7 @@ func readCommentRow(t *testing.T, db *sql.DB, uri string) (up, down, bridgedUp, 
 func setupCommentThread(t *testing.T, db *sql.DB) (postURI, postCID string) {
 	t.Helper()
 	insertBridgedUser(t, db, bridgedTestAuthor, "brauthor.test")
-	insertBridgedUser(t, db, bridgedTestCommenter, "brcommenter.test")
+	insertBridgedUser(t, db, bridgedTestCommenter, "brcommenter.bridge.test")
 	insertBridgedCommunity(t, db, bridgedTestCommunity, "brcommunity.test", bridgedTestAuthor)
 
 	pc := NewPostEventConsumer(
@@ -305,4 +306,72 @@ func TestCommentConsumer_Resurrection_ScoreIncludesSurvivingNativeVotes(t *testi
 	assert.Equal(t, 4, bUp2)
 	assert.Equal(t, 1, bDown2)
 	assert.Equal(t, 5, score2, "score = (2+4)-(0+1) includes surviving native votes")
+}
+
+// A comment repo's pds_url on the bridge host is self-asserted, so its
+// bridgedStats are trusted only when the commenter's stored handle is also under
+// the bridge's domain. The update rows first index the comment with an on-domain
+// handle, then move the commenter's handle before the update.
+func TestCommentConsumer_BridgedStats_TrustRequiresOnDomainCommenterHandle(t *testing.T) {
+	const (
+		onDomainHandle  = "brcommenter.bridge.test"
+		offDomainHandle = "brcommenter.evil.example"
+	)
+	for _, tc := range []struct {
+		name         string
+		createHandle string
+		updateHandle string // empty: no update event
+		wantUp       int
+		wantDown     int
+		wantScore    int
+		wantAsOf     string // RFC 3339; empty: NULL
+	}{
+		{
+			name: "off-domain handle create applies no counts", createHandle: offDomainHandle,
+			wantUp: 0, wantDown: 0, wantScore: 0, wantAsOf: "",
+		},
+		{
+			name: "on-domain handle create applies counts", createHandle: onDomainHandle,
+			wantUp: 5, wantDown: 1, wantScore: 4, wantAsOf: asOfEarly,
+		},
+		{
+			name: "off-domain handle update leaves stored counts", createHandle: onDomainHandle, updateHandle: offDomainHandle,
+			wantUp: 5, wantDown: 1, wantScore: 4, wantAsOf: asOfEarly,
+		},
+		{
+			name: "on-domain handle update applies counts", createHandle: onDomainHandle, updateHandle: onDomainHandle,
+			wantUp: 12, wantDown: 3, wantScore: 9, wantAsOf: asOfLate,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			postURI, postCID := setupCommentThread(t, db)
+			insertBridgedUserOnPDS(t, db, bridgedTestCommenter, tc.createHandle, bridgedTestPDS)
+			cc := newCommentConsumer(db)
+			ctx := context.Background()
+			uri := "at://" + bridgedTestCommenter + "/social.coves.community.comment/actortrust"
+
+			require.NoError(t, cc.HandleEvent(ctx, commentCommitEvent("create", "actortrust", "bafcactortrust1",
+				commentRecord("hi", postURI, postCID, postURI, postCID, bridgedStatsRecord(5, 1, asOfEarly)))))
+			if tc.updateHandle != "" {
+				insertBridgedUserOnPDS(t, db, bridgedTestCommenter, tc.updateHandle, bridgedTestPDS)
+				require.NoError(t, cc.HandleEvent(ctx, commentCommitEvent("update", "actortrust", "bafcactortrust2",
+					commentRecord("edited", postURI, postCID, postURI, postCID, bridgedStatsRecord(12, 3, asOfLate)))))
+			}
+
+			up, down, bridgedUp, bridgedDown, score, asOf := readCommentRow(t, db, uri)
+			assert.Equal(t, 0, up)
+			assert.Equal(t, 0, down)
+			assert.Equal(t, tc.wantUp, bridgedUp)
+			assert.Equal(t, tc.wantDown, bridgedDown)
+			assert.Equal(t, tc.wantScore, score)
+			if tc.wantAsOf == "" {
+				assert.Nil(t, asOf)
+				return
+			}
+			require.NotNil(t, asOf)
+			assert.Equal(t, tc.wantAsOf, asOf.UTC().Format(time.RFC3339))
+		})
+	}
 }

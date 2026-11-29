@@ -265,9 +265,10 @@ func NewCommentEventConsumer(
 func (c *CommentEventConsumer) RevGated() bool { return true }
 
 // bridgeStatsAllowedForRepo reports whether the given comment repo (a user DID) is a
-// trusted bridge, i.e. whether its records may assert bridgedStats. It resolves the
-// repo's PDS host from the already-indexed users row (users.pds_url, populated from
-// identity resolution at user creation) and checks it against the trust allowlist.
+// trusted bridge, i.e. whether its records may assert bridgedStats. It reads the
+// repo's handle and PDS host from the already-indexed users row (users.handle and
+// users.pds_url, populated from identity resolution and refreshed on #identity)
+// and checks them with BridgeTrust.TrustsActor.
 // Default-deny: any lookup failure — including the user not being indexed yet — means
 // "not trusted", so bridgedStats are ignored. The accepted consequence: a bridged
 // comment that arrives before its (bridge) author is indexed has its bridgedStats
@@ -276,8 +277,8 @@ func (c *CommentEventConsumer) bridgeStatsAllowedForRepo(ctx context.Context, re
 	if c.bridgeTrust == nil {
 		return false
 	}
-	var pdsURL string
-	err := c.db.QueryRowContext(ctx, `SELECT pds_url FROM users WHERE did = $1`, repoDID).Scan(&pdsURL)
+	var handle, pdsURL string
+	err := c.db.QueryRowContext(ctx, `SELECT handle, pds_url FROM users WHERE did = $1`, repoDID).Scan(&handle, &pdsURL)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			log.Printf("debug: ignoring bridgedStats from repo %s (user not indexed; provenance unverifiable)", repoDID)
@@ -286,7 +287,7 @@ func (c *CommentEventConsumer) bridgeStatsAllowedForRepo(ctx context.Context, re
 		}
 		return false
 	}
-	return c.bridgeTrust.TrustsPDS(pdsURL)
+	return c.bridgeTrust.TrustsActor(handle, pdsURL)
 }
 
 // HandleEvent processes a Jetstream event for comment records

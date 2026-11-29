@@ -162,7 +162,8 @@ type IdentityHandleRefresh struct {
 	// VerifiedHandle is the handle verification established for the DID, also
 	// when a later step failed. Empty when verification did not complete.
 	VerifiedHandle string
-	// Changed is true only after the verified handle was written.
+	// Changed is true only after a verified handle that differs from
+	// StoredHandle was written.
 	Changed bool
 }
 
@@ -188,6 +189,46 @@ func RefreshIdentityHandle(
 	readStoredHandle func(context.Context) (string, error),
 	writeHandle func(context.Context, string) error,
 ) (verifiedHandle string, changed bool, err error) {
+	return refreshIdentity(ctx, did, lock, cachingResolver, uncachedResolver, failureDebounce, readStoredHandle,
+		func(ctx context.Context, handle, _ string) error { return writeHandle(ctx, handle) }, false)
+}
+
+// RefreshVerifiedIdentity is RefreshIdentityHandle for a row that also stores
+// the PDS URL: writeIdentity receives the verified handle and the PDS URL of
+// the same fresh resolution, and runs on every successful verification, also
+// when the handle is unchanged, so the stored PDS URL can follow the identity.
+// The callback must compare against the stored values itself and skip the
+// write when neither the handle nor the PDS URL changed.
+// When the resolution has no PDS URL, it runs only on a handle change and
+// receives an empty pdsURL, which the caller must not store.
+// changed still reports a handle change only, and the stored handle's cached
+// answer is purged only then.
+func RefreshVerifiedIdentity(
+	ctx context.Context,
+	did string,
+	lock IdentityRefreshLock,
+	cachingResolver, uncachedResolver identity.Resolver,
+	failureDebounce *identityRefreshFailureDebounce,
+	readStoredHandle func(context.Context) (string, error),
+	writeIdentity func(ctx context.Context, handle, pdsURL string) error,
+) (verifiedHandle string, changed bool, err error) {
+	return refreshIdentity(ctx, did, lock, cachingResolver, uncachedResolver, failureDebounce, readStoredHandle,
+		writeIdentity, true)
+}
+
+// refreshIdentity checks the wiring and runs refreshIdentityHandleLocked inside
+// the DID's refresh lock. writeUnchangedHandle selects RefreshVerifiedIdentity's
+// write-on-every-verification behavior.
+func refreshIdentity(
+	ctx context.Context,
+	did string,
+	lock IdentityRefreshLock,
+	cachingResolver, uncachedResolver identity.Resolver,
+	failureDebounce *identityRefreshFailureDebounce,
+	readStoredHandle func(context.Context) (string, error),
+	writeIdentity func(ctx context.Context, handle, pdsURL string) error,
+	writeUnchangedHandle bool,
+) (verifiedHandle string, changed bool, err error) {
 	if lock == nil {
 		return "", false, fmt.Errorf("identity refresh lock is not configured for %s", did)
 	}
@@ -203,7 +244,7 @@ func RefreshIdentityHandle(
 	err = lock.WithDIDLock(ctx, did, func(ctx context.Context) error {
 		var refreshErr error
 		verifiedHandle, changed, refreshErr = refreshIdentityHandleLocked(ctx, did, cachingResolver, uncachedResolver,
-			failureDebounce, readStoredHandle, writeHandle)
+			failureDebounce, readStoredHandle, writeIdentity, writeUnchangedHandle)
 		return refreshErr
 	})
 	if err != nil {
@@ -212,15 +253,20 @@ func RefreshIdentityHandle(
 	return verifiedHandle, changed, nil
 }
 
-// refreshIdentityHandleLocked is RefreshIdentityHandle's body; the caller holds
-// the DID's refresh lock.
+// refreshIdentityHandleLocked is refreshIdentity's body; the caller holds the
+// DID's refresh lock. writeIdentity receives the verified handle and the
+// resolution's PDS URL; it runs when the handle changed, or on every
+// successful verification with a non-empty PDS URL when writeUnchangedHandle
+// is set. changed reports a
+// written handle change.
 func refreshIdentityHandleLocked(
 	ctx context.Context,
 	did string,
 	cachingResolver, uncachedResolver identity.Resolver,
 	failureDebounce *identityRefreshFailureDebounce,
 	readStoredHandle func(context.Context) (string, error),
-	writeHandle func(context.Context, string) error,
+	writeIdentity func(ctx context.Context, handle, pdsURL string) error,
+	writeUnchangedHandle bool,
 ) (verifiedHandle string, changed bool, err error) {
 	if err := cachingResolver.Purge(ctx, did); err != nil {
 		return "", false, fmt.Errorf("purge cached DID %s: %w", did, err)
@@ -266,14 +312,19 @@ func refreshIdentityHandleLocked(
 	if err != nil {
 		return verifiedHandle, false, fmt.Errorf("read stored handle for %s: %w", did, err)
 	}
-	if storedHandle == verifiedHandle {
+	handleChanged := storedHandle != verifiedHandle
+	// A resolution with no PDS URL (a DID document without a PDS service
+	// entry) has nothing to refresh beyond the handle.
+	if !handleChanged && (!writeUnchangedHandle || resolved.PDSURL == "") {
 		return verifiedHandle, false, nil
 	}
-	if err := cachingResolver.Purge(ctx, storedHandle); err != nil {
-		return verifiedHandle, false, fmt.Errorf("purge cached handle %s: %w", storedHandle, err)
+	if handleChanged {
+		if err := cachingResolver.Purge(ctx, storedHandle); err != nil {
+			return verifiedHandle, false, fmt.Errorf("purge cached handle %s: %w", storedHandle, err)
+		}
 	}
-	if err := writeHandle(ctx, verifiedHandle); err != nil {
+	if err := writeIdentity(ctx, verifiedHandle, resolved.PDSURL); err != nil {
 		return verifiedHandle, false, fmt.Errorf("update handle for %s: %w", did, err)
 	}
-	return verifiedHandle, true, nil
+	return verifiedHandle, handleChanged, nil
 }

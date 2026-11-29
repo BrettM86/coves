@@ -95,6 +95,14 @@ if ! docker run --rm \
 fi
 ok "lint clean"
 
+# On the host: it runs its own Caddy containers, and the runner has no Docker socket.
+step "Caddy edge script check"
+if ! scripts/caddy-edge-test.sh; then
+    fail "scripts/caddy-edge-test.sh failed"
+    exit 1
+fi
+ok "Caddy edge checks passed"
+
 stack_start
 
 # ---------------------------------------------------------------------------

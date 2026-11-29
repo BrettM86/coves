@@ -72,6 +72,16 @@ func (m *mockUserService) UpdateHandle(ctx context.Context, did, newHandle strin
 	return nil, nil
 }
 
+// UpdateVerifiedIdentity shares UpdateHandle's scripted error and handle log, so
+// identity-refresh tests see the same outcome through either write.
+func (m *mockUserService) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*users.User, error) {
+	if m.updateHandleError != nil {
+		return nil, m.updateHandleError
+	}
+	m.updatedHandles = append(m.updatedHandles, handle)
+	return nil, nil
+}
+
 func (m *mockUserService) ResolveHandleToDID(ctx context.Context, handle string) (string, error) {
 	return "", nil
 }
@@ -1081,6 +1091,25 @@ func TestUserConsumer_IdentityEvent_SyncsSessionHandles(t *testing.T) {
 
 		require.NoError(t, consumer.HandleEvent(context.Background(), identityEvent("same.example.com")))
 		assert.Empty(t, updater.calls)
+	})
+
+	t.Run("same handle, new PDS URL does not touch sessions", func(t *testing.T) {
+		// A PDS migration keeps the handle: the users row takes the new PDS
+		// URL, but the session rows already hold the right handle.
+		service := newMockUserService()
+		service.users[did] = &users.User{DID: did, Handle: "same.example.com", PDSURL: "https://pds-old.example"}
+		updater := &fakeSessionHandleUpdater{}
+		consumer := NewUserEventConsumer(service, &mockIdentityResolverForUser{},
+			WithUserUncachedIdentityResolver(&mockIdentityResolverForUser{identities: map[string]*identity.Identity{
+				did: {DID: did, Handle: "same.example.com", PDSURL: "https://pds-new.example"},
+			}}),
+			WithUserIdentityRefreshLock(&passThroughIdentityRefreshLock{}),
+			WithSessionHandleUpdater(updater))
+
+		require.NoError(t, consumer.HandleEvent(context.Background(), identityEvent("same.example.com")))
+		assert.Equal(t, []string{"same.example.com"}, service.updatedHandles,
+			"the new PDS URL is written with the unchanged handle")
+		assert.Empty(t, updater.calls, "a PDS-only move must not rewrite the OAuth session handles")
 	})
 
 	t.Run("an unknown user does not touch the sessions", func(t *testing.T) {

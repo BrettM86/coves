@@ -348,25 +348,43 @@ func (s *userService) GetUserByHandle(ctx context.Context, handle string) (*User
 
 // UpdateHandle updates the handle for a user with the given DID
 func (s *userService) UpdateHandle(ctx context.Context, did, newHandle string) (*User, error) {
+	did, newHandle, err := s.normalizeHandleUpdate(did, newHandle)
+	if err != nil {
+		return nil, err
+	}
+	return s.userRepo.UpdateHandle(ctx, did, newHandle)
+}
+
+// UpdateVerifiedIdentity writes a verified handle and PDS URL for the user with
+// the given DID in one update. The handle gets UpdateHandle's normalization and
+// validation; pdsURL is the verified resolution's PDS URL, written as given.
+func (s *userService) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*User, error) {
+	did, handle, err := s.normalizeHandleUpdate(did, handle)
+	if err != nil {
+		return nil, err
+	}
+	return s.userRepo.UpdateVerifiedIdentity(ctx, did, handle, pdsURL)
+}
+
+// normalizeHandleUpdate trims the DID, lowercases and trims the handle, and
+// validates the handle's format and local namespace.
+func (s *userService) normalizeHandleUpdate(did, handle string) (string, string, error) {
 	did = strings.TrimSpace(did)
-	newHandle = strings.TrimSpace(strings.ToLower(newHandle))
+	handle = strings.TrimSpace(strings.ToLower(handle))
 
 	if did == "" {
-		return nil, fmt.Errorf("DID is required")
+		return "", "", fmt.Errorf("DID is required")
 	}
-	if newHandle == "" {
-		return nil, fmt.Errorf("handle is required")
+	if handle == "" {
+		return "", "", fmt.Errorf("handle is required")
 	}
-
-	// Validate new handle format
-	if err := validateHandle(newHandle); err != nil {
-		return nil, err
+	if err := validateHandle(handle); err != nil {
+		return "", "", err
 	}
-	if err := s.validateLocalHandleNamespace(newHandle); err != nil {
-		return nil, err
+	if err := s.validateLocalHandleNamespace(handle); err != nil {
+		return "", "", err
 	}
-
-	return s.userRepo.UpdateHandle(ctx, did, newHandle)
+	return did, handle, nil
 }
 
 // maxOriginUsernameBytes is the longest origin_username ingest stores (the

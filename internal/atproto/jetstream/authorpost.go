@@ -979,7 +979,7 @@ const invalidHandle = identity.InvalidHandle
 // post, or a nil asOf meaning "leave the stored bridged columns alone".
 //
 // Default-deny at every step: no aggregate, no users row for the author, a PDS
-// outside the trusted bridge set, or an aggregate failing input hygiene all
+// outside the trusted bridge set or a handle off that bridge's domain, or an aggregate failing input hygiene all
 // return nothing to apply.
 func (c *PostEventConsumer) trustedBridgedStats(ctx context.Context, authorDID string, stats *BridgedStatsFromJetstream, uri string) (int, int, *time.Time) {
 	if stats == nil {
@@ -991,7 +991,7 @@ func (c *PostEventConsumer) trustedBridgedStats(ctx context.Context, authorDID s
 		log.Printf("debug: ignoring bridgedStats on %s (no indexed author %s to prove provenance)", uri, authorDID)
 		return 0, 0, nil
 	}
-	if !c.bridgeTrust.TrustsPDS(author.PDSURL) {
+	if !c.bridgeTrust.TrustsActor(author.Handle, author.PDSURL) {
 		log.Printf("debug: ignoring bridgedStats on %s from untrusted author repo %s", uri, authorDID)
 		return 0, 0, nil
 	}

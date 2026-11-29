@@ -236,15 +236,34 @@ func (r *postgresUserRepo) queryOriginUsernameDIDs(ctx context.Context, query, u
 
 // UpdateHandle updates the handle for a user with the given DID
 func (r *postgresUserRepo) UpdateHandle(ctx context.Context, did, newHandle string) (*users.User, error) {
-	user := &users.User{}
-	query := `
+	return r.updateReturningUser(ctx, `
 		UPDATE users
 		SET handle = $2, updated_at = NOW()
 		WHERE did = $1
-		RETURNING did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source`
+		RETURNING `+userUpdateReturnColumns, did, newHandle)
+}
 
+// UpdateVerifiedIdentity sets the handle and PDS URL for a user with the given
+// DID in one UPDATE, with UpdateHandle's ErrUserNotFound and
+// ErrHandleAlreadyTaken mapping.
+func (r *postgresUserRepo) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*users.User, error) {
+	return r.updateReturningUser(ctx, `
+		UPDATE users
+		SET handle = $2, pds_url = $3, updated_at = NOW()
+		WHERE did = $1
+		RETURNING `+userUpdateReturnColumns, did, handle, pdsURL)
+}
+
+// userUpdateReturnColumns is the RETURNING list updateReturningUser scans.
+const userUpdateReturnColumns = `did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source`
+
+// updateReturningUser runs a single-row users UPDATE that returns
+// userUpdateReturnColumns. No row is ErrUserNotFound; a users_handle_key
+// violation is ErrHandleAlreadyTaken.
+func (r *postgresUserRepo) updateReturningUser(ctx context.Context, query string, args ...any) (*users.User, error) {
+	user := &users.User{}
 	var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware sql.NullString
-	err := r.db.QueryRowContext(ctx, query, did, newHandle).
+	err := r.db.QueryRowContext(ctx, query, args...).
 		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
 			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource)
 

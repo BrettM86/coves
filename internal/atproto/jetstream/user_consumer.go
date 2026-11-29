@@ -219,8 +219,12 @@ func (c *UserEventConsumer) handleIdentityEvent(ctx context.Context, event *Jets
 }
 
 // RefreshUserHandle runs the locked handle refresh an identity event runs for
-// an indexed user: RefreshIdentityHandle with the stored handle re-read inside
-// the lock and written through the user service, then, on a change, the new
+// an indexed user: RefreshVerifiedIdentity with the stored handle re-read
+// inside the lock and the verified handle and PDS URL written together through
+// the user service when either differs from the stored row (a resolution with
+// no PDS URL writes only a changed handle and keeps the stored PDS URL; a
+// refresh matching the stored row writes nothing, so updated_at and the
+// profile recency guard are untouched), then, on a handle change, the new
 // handle carried into the user's OAuth sessions. A failed session update is
 // logged and does not fail the refresh. The error chain keeps its cause:
 // ErrIdentityResolveFailed, identity.ErrHandleUnverified,
@@ -229,7 +233,8 @@ func (c *UserEventConsumer) handleIdentityEvent(ctx context.Context, event *Jets
 // connector class the identity-event path uses.
 func (c *UserEventConsumer) RefreshUserHandle(ctx context.Context, did string) (IdentityHandleRefresh, error) {
 	var refresh IdentityHandleRefresh
-	verifiedHandle, changed, err := RefreshIdentityHandle(ctx, did, c.identityRefreshLock,
+	var storedPDSURL string
+	verifiedHandle, changed, err := RefreshVerifiedIdentity(ctx, did, c.identityRefreshLock,
 		c.identityResolver, c.uncachedIdentityResolver, c.identityRefreshFailures,
 		func(ctx context.Context) (string, error) {
 			user, readErr := c.userService.GetUserByDID(ctx, did)
@@ -237,10 +242,20 @@ func (c *UserEventConsumer) RefreshUserHandle(ctx context.Context, did string) (
 				return "", fmt.Errorf("failed to read stored user: %w", readErr)
 			}
 			refresh.StoredHandle = user.Handle
+			storedPDSURL = user.PDSURL
 			return user.Handle, nil
 		},
-		func(ctx context.Context, handle string) error {
-			_, updateErr := c.userService.UpdateHandle(ctx, did, handle)
+		func(ctx context.Context, handle, pdsURL string) error {
+			if handle == refresh.StoredHandle && pdsURL == storedPDSURL {
+				return nil
+			}
+			var updateErr error
+			if pdsURL == "" {
+				// No PDS URL in the resolution: keep the stored one.
+				_, updateErr = c.userService.UpdateHandle(ctx, did, handle)
+			} else {
+				_, updateErr = c.userService.UpdateVerifiedIdentity(ctx, did, handle, pdsURL)
+			}
 			if updateErr != nil {
 				var invalidHandle *users.InvalidHandleError
 				switch {
@@ -317,7 +332,8 @@ func (c *UserEventConsumer) handleCommitEvent(ctx context.Context, event *Jetstr
 
 // handleProfileCommit processes profile commit events. Native profiles still update
 // only existing users. A previously unknown identity may be indexed when DID
-// resolution proves it is hosted by an explicitly trusted bridge PDS; this is how
+// resolution proves it is hosted by an explicitly trusted bridge PDS with a
+// verified handle under that bridge's domain; this is how
 // virtual bridge users enter the AppView without opening the door to indexing every
 // profile on the network.
 func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *JetstreamEvent) error {
@@ -358,10 +374,14 @@ func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *Jets
 				}
 				return fmt.Errorf("%w: failed to resolve unknown profile identity %s: %w", ErrUnresolvedReference, event.Did, resolveErr)
 			}
-			if resolved == nil || resolved.DID != event.Did || !c.bridgeTrust.TrustsPDS(resolved.PDSURL) {
+			// Only a verified handle under the trusted bridge's domain proves
+			// bridge provenance; the resolved PDS URL alone is self-asserted.
+			// Every rejection is a policy outcome and writes no dead letter.
+			verifiedHandle, verifyErr := identity.VerifiedHandle(resolved, event.Did)
+			if verifyErr != nil || !c.bridgeTrust.TrustsActor(verifiedHandle, resolved.PDSURL) {
 				return nil
 			}
-			if indexErr := c.userService.IndexUser(ctx, resolved.DID, resolved.Handle, resolved.PDSURL); indexErr != nil {
+			if indexErr := c.userService.IndexUser(ctx, event.Did, verifiedHandle, resolved.PDSURL); indexErr != nil {
 				return fmt.Errorf("failed to index trusted bridge profile identity %s: %w", event.Did, indexErr)
 			}
 			discoveredIdentity = resolved

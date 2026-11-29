@@ -73,6 +73,60 @@ func TestBridgeTrust_TrustsCommunity(t *testing.T) {
 	}
 }
 
+// An actor (user or community repo) is a trusted bridge's actor only when its
+// PDS is a trusted bridge host AND its handle is under that PDS's registrable
+// domain: the DID controller writes the PDS endpoint, so the PDS alone proves
+// nothing.
+func TestBridgeTrust_TrustsActor(t *testing.T) {
+	t.Parallel()
+
+	tdpl := NewBridgeTrust([]string{"https://tdpl.io"})
+	for _, test := range []struct {
+		name   string
+		trust  *BridgeTrust
+		handle string
+		pdsURL string
+		want   bool
+	}{
+		{"trusted PDS and handle under its registrable domain", tdpl, "alice.tdpl.io", "https://tdpl.io", true},
+		{"trusted PDS and handle outside the bridge domain", tdpl, "alice.evil.example", "https://tdpl.io", false},
+		{"untrusted PDS and handle under the bridge domain", tdpl, "alice.tdpl.io", "https://pds.example", false},
+		{"empty handle", tdpl, "", "https://tdpl.io", false},
+		{"unparseable PDS URL", tdpl, "alice.tdpl.io", "::not a url", false},
+		{"nil bridge trust", nil, "alice.tdpl.io", "https://tdpl.io", false},
+		{"empty allowlist", NewBridgeTrust(nil), "alice.tdpl.io", "https://tdpl.io", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, test.want, test.trust.TrustsActor(test.handle, test.pdsURL))
+		})
+	}
+}
+
+// A trusted bridge PDS admits an arbitrary origin only for a community whose
+// handle is under the bridge's domain; an off-domain handle on the bridge PDS
+// falls back to the handle-match rule every other repo gets.
+func TestAdmitCommunityOrigin_TrustedBridgeRequiresOnDomainHandle(t *testing.T) {
+	t.Parallel()
+
+	tdpl := NewBridgeTrust([]string{"https://tdpl.io"})
+	for _, tc := range []struct {
+		name   string
+		handle string
+		origin string
+		want   string
+	}{
+		{"on-domain handle keeps a foreign origin", "c-x.tdpl.io", "lemmy.world", "lemmy.world"},
+		{"off-domain handle drops a foreign origin", "c-x.evil.example", "lemmy.world", ""},
+		{"off-domain handle keeps an origin matching its own handle", "c-x.evil.example", "evil.example", "evil.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, admitCommunityOrigin(tdpl, "did:plc:origintest", "https://tdpl.io", tc.handle, tc.origin))
+		})
+	}
+}
+
 func TestAdmitCommunityOrigin(t *testing.T) {
 	t.Parallel()
 
