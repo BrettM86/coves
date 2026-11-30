@@ -40,6 +40,7 @@ func (h *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Failed:           metrics.Jobs.Failed,
 			ClosedSuperseded: metrics.Jobs.ClosedSuperseded,
 			ClosedNotVisible: metrics.Jobs.ClosedNotVisible,
+			ClosedTooOld:     metrics.Jobs.ClosedTooOld,
 		},
 		Usage:                  make([]usageDayView, 0, len(metrics.Usage)),
 		WorkerLagSeconds:       int64(metrics.WorkerLag.Seconds()),
@@ -65,6 +66,7 @@ type jobCountsView struct {
 	Failed           int64 `json:"failed"`
 	ClosedSuperseded int64 `json:"closedSuperseded"`
 	ClosedNotVisible int64 `json:"closedNotVisible"`
+	ClosedTooOld     int64 `json:"closedTooOld"`
 }
 
 type usageDayView struct {

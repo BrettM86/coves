@@ -15,6 +15,9 @@ type JobCounts struct {
 	Failed           int64
 	ClosedSuperseded int64
 	ClosedNotVisible int64
+	// ClosedTooOld counts jobs recorded closed because their subject was past
+	// the enqueue age limit.
+	ClosedTooOld int64
 }
 
 // UsageDay is one model's usage on one UTC day.

@@ -778,7 +778,8 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 	if found {
 		applied, err = c.applyPostContentUpdate(ctx, postContentUpdate{
 			uri: uri, authorDID: authorDID, storedID: stored.id, rev: commit.Rev, cid: commit.CID,
-			title: record.Title, content: record.Content,
+			createdAt: incomingCreatedAt(record.CreatedAt),
+			title:     record.Title, content: record.Content,
 			facets: facetsJSON, embed: embedJSON, labels: labelsJSON,
 			bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf,
 			storedAsOf: stored.bridgedAsOf, storedDeletedAt: stored.deletedAt,

@@ -180,3 +180,25 @@ func TestClassificationMetricsWithoutEvaluationCoversEveryEvaluation(t *testing.
 	assert.Equal(t, classification.JobCounts{Queued: 2, Retrying: 1}, metrics.Jobs)
 	assert.Equal(t, time.Hour, metrics.WorkerLag)
 }
+
+// TestClassificationMetricsCountsClosedTooOld: jobs closed as too old for the
+// age limit count under ClosedTooOld across every evaluation, like the other
+// terminal counts, and apart from the superseded and not-visible closes (A5).
+func TestClassificationMetricsCountsClosedTooOld(t *testing.T) {
+	db := testkit.DB(t)
+	due := time.Date(2026, 11, 12, 15, 0, 0, 0, time.UTC)
+	insertMetricsJob(t, db, "tooold1", "closed", "too_old", due)
+	insertMetricsJob(t, db, "tooold2", "closed", "too_old", due)
+	insertMetricsJobUnder(t, db, classificationMetricsOlderEvaluation, "toooldolder", "closed", "too_old", due)
+	insertMetricsJob(t, db, "superseded", "closed", "superseded", due)
+	insertMetricsJob(t, db, "notvisible", "closed", "not_visible", due)
+
+	metrics, err := NewClassificationMetricsRepository(db).ReadMetrics(t.Context(), &classificationMetricsEvaluation, classificationMetricsNow)
+	require.NoError(t, err)
+
+	assert.Equal(t, classification.JobCounts{
+		ClosedSuperseded: 1,
+		ClosedNotVisible: 1,
+		ClosedTooOld:     3,
+	}, metrics.Jobs)
+}

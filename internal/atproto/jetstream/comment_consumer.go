@@ -669,7 +669,7 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 			return err
 		}
 	}
-	if err := c.enqueueCommentClassificationTx(ctx, tx, uri, commit.CID, repoDID, storedRootURI, classifiedFieldsChanged); err != nil {
+	if err := c.enqueueCommentClassificationTx(ctx, tx, uri, commit.CID, repoDID, storedRootURI, incomingCreatedAt(commentRecord.CreatedAt), embedJSON, classifiedFieldsChanged); err != nil {
 		return err
 	}
 
@@ -1018,7 +1018,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 						}
 					}
 				}
-				if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, classifiedFieldsChanged); err != nil {
+				if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, comment.CreatedAt, comment.Embed, classifiedFieldsChanged); err != nil {
 					return err
 				}
 				// Parent unchanged and the row was never decounted, so parent counts
@@ -1183,7 +1183,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 		}
 	}
 	// A resurrection or a fresh insert is a new record: classify it.
-	if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, true); err != nil {
+	if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, comment.CreatedAt, comment.Embed, true); err != nil {
 		return err
 	}
 

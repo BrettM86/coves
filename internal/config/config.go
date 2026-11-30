@@ -186,6 +186,11 @@ type Config struct {
 
 // ClassifierConfig holds the content classifier settings.
 type ClassifierConfig struct {
+	// TextMaxAgeDays and ImageMaxAgeDays are CLASSIFIER_TEXT_MAX_AGE_DAYS and
+	// CLASSIFIER_IMAGE_MAX_AGE_DAYS: a subject created more than this many days
+	// before it is indexed is not classified. 0 means no limit.
+	TextMaxAgeDays  int
+	ImageMaxAgeDays int
 	Enabled         bool
 	AccountID       string
 	APIToken        string `json:"-"`
@@ -1379,6 +1384,12 @@ func (c *Config) loadClassifier() error {
 		return err
 	}
 	if classifier.ScoreAlertSweepInterval, err = durationVar("CLASSIFIER_SCORE_ALERT_SWEEP_INTERVAL", 5*time.Minute); err != nil {
+		return err
+	}
+	if classifier.TextMaxAgeDays, err = intVar("CLASSIFIER_TEXT_MAX_AGE_DAYS", 7); err != nil {
+		return err
+	}
+	if classifier.ImageMaxAgeDays, err = intVar("CLASSIFIER_IMAGE_MAX_AGE_DAYS", 0); err != nil {
 		return err
 	}
 

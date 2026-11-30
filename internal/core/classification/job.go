@@ -44,6 +44,8 @@ type NewJob struct {
 	AuthorDID    string
 	CommunityDID string
 	Evaluation   Evaluation
+	CreatedAt    time.Time
+	HasImages    bool
 }
 
 // ClaimedJob is a due job the worker claimed. NextAttemptAt is the job's

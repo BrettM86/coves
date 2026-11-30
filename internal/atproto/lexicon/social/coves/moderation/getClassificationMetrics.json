@@ -78,7 +78,8 @@
         "sent",
         "failed",
         "closedSuperseded",
-        "closedNotVisible"
+        "closedNotVisible",
+        "closedTooOld"
       ],
       "properties": {
         "queued": {
@@ -114,6 +115,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "Jobs closed because the subject was no longer visible"
+        },
+        "closedTooOld": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Jobs recorded closed because the subject was created longer ago than the classifier's age limit for its kind"
         }
       }
     },

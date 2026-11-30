@@ -89,7 +89,11 @@ func (a *application) buildClassifier() error {
 			WebBaseURL:     a.cfg.OAuth.PublicURL,
 		}, time.Now, slog.Default())
 
-	a.classificationRepo = postgresRepo.NewClassificationRepository(a.db, a.cfg.Instance.DID)
+	a.classificationRepo = postgresRepo.NewClassificationRepository(a.db, a.cfg.Instance.DID).
+		WithAgeLimits(classification.AgeLimits{
+			TextMaxAgeDays:  cfg.TextMaxAgeDays,
+			ImageMaxAgeDays: cfg.ImageMaxAgeDays,
+		}, time.Now)
 	a.classificationEvaluation = evaluation
 	a.classificationScoreAlerts = scoreAlerts
 	a.classificationScoreAlertService = scoreAlertService

@@ -324,6 +324,8 @@ type postContentUpdate struct {
 	storedID  int64
 	rev       string
 	cid       string
+	// createdAt is the incoming record's, for the classification age limit.
+	createdAt time.Time
 
 	title   *string
 	content *string
@@ -518,7 +520,7 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 		return false, fmt.Errorf("failed to update post: %w", err)
 	}
 	if !erased {
-		if err := c.enqueuePostClassificationTx(ctx, tx, in.uri, in.cid, in.authorDID, communityDID, classifiedFieldsChanged); err != nil {
+		if err := c.enqueuePostClassificationTx(ctx, tx, in.uri, in.cid, in.authorDID, communityDID, in.createdAt, nullableString(in.embed), classifiedFieldsChanged); err != nil {
 			return false, err
 		}
 	}
@@ -715,7 +717,7 @@ func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.
 	}
 
 	if !erased {
-		if err := c.enqueuePostClassificationTx(ctx, tx, post.URI, post.CID, post.AuthorDID, post.CommunityDID, true); err != nil {
+		if err := c.enqueuePostClassificationTx(ctx, tx, post.URI, post.CID, post.AuthorDID, post.CommunityDID, post.CreatedAt, post.Embed, true); err != nil {
 			return false, err
 		}
 	}

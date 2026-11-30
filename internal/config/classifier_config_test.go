@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func classifierEnv(t *testing.T, values map[string]string) {
 		"CLASSIFIER_WORKER_INTERVAL", "CLASSIFIER_CONCURRENCY", "CLASSIFIER_TEXT_CHAR_LIMIT",
 		"CLASSIFIER_ATTEMPT_LIMIT", "CLASSIFIER_RETRY_BASE_DELAY", "CLASSIFIER_PENDING_DEFERRAL",
 		"CLASSIFIER_SCORE_ALERTS", "CLASSIFIER_SCORE_ALERT_ATTEMPT_LIMIT", "CLASSIFIER_SCORE_ALERT_RETRY_BASE_DELAY",
-		"CLASSIFIER_SCORE_ALERT_SWEEP_INTERVAL",
+		"CLASSIFIER_SCORE_ALERT_SWEEP_INTERVAL", "CLASSIFIER_TEXT_MAX_AGE_DAYS", "CLASSIFIER_IMAGE_MAX_AGE_DAYS",
 	} {
 		t.Setenv(name, "")
 	}
@@ -89,6 +90,9 @@ func TestLoadClassifierConfig(t *testing.T) {
 			ScoreAlertAttemptLimit:   8,
 			ScoreAlertRetryBaseDelay: time.Minute,
 			ScoreAlertSweepInterval:  5 * time.Minute,
+
+			TextMaxAgeDays:  7,
+			ImageMaxAgeDays: 0,
 		}, cfg.Classifier)
 
 		assert.NotContains(t, fmt.Sprintf("%v", cfg), classifierTestToken)
@@ -116,5 +120,70 @@ func TestLoadClassifierConfig(t *testing.T) {
 			assert.ErrorContains(t, err, key+" must be greater than 0")
 			assert.NotContains(t, err.Error(), classifierTestToken)
 		})
+	}
+}
+
+// classifierEnabledEnv is the enabled classifier with credentials plus values.
+func classifierEnabledEnv(t *testing.T, values map[string]string) {
+	t.Helper()
+	enabled := map[string]string{
+		"CLASSIFIER_ENABLED":              "true",
+		"CLOUDFLARE_ACCOUNT_ID":           "acct-123",
+		"CLOUDFLARE_WORKERS_AI_API_TOKEN": classifierTestToken,
+	}
+	for name, value := range values {
+		enabled[name] = value
+	}
+	classifierEnv(t, enabled)
+}
+
+// TestLoadClassifierAgeLimits pins the enqueue age limits: the text-only limit
+// defaults to 7 days and the image limit to 0 (no limit); explicit values,
+// including 0 to disable, load with the classifier enabled; a negative value
+// fails naming the variable (A2).
+func TestLoadClassifierAgeLimits(t *testing.T) {
+	cases := []struct {
+		name      string
+		values    map[string]string
+		wantText  int
+		wantImage int
+	}{
+		{"unset loads the defaults", nil, 7, 0},
+		{"explicit zeros disable both", map[string]string{
+			"CLASSIFIER_TEXT_MAX_AGE_DAYS": "0", "CLASSIFIER_IMAGE_MAX_AGE_DAYS": "0",
+		}, 0, 0},
+		{"explicit values", map[string]string{
+			"CLASSIFIER_TEXT_MAX_AGE_DAYS": "14", "CLASSIFIER_IMAGE_MAX_AGE_DAYS": "30",
+		}, 14, 30},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classifierEnabledEnv(t, tc.values)
+			cfg, err := Load()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantText, cfg.Classifier.TextMaxAgeDays)
+			assert.Equal(t, tc.wantImage, cfg.Classifier.ImageMaxAgeDays)
+		})
+	}
+
+	for _, key := range []string{"CLASSIFIER_TEXT_MAX_AGE_DAYS", "CLASSIFIER_IMAGE_MAX_AGE_DAYS"} {
+		t.Run(key+" negative names the key", func(t *testing.T) {
+			classifierEnabledEnv(t, map[string]string{key: "-1"})
+			_, err := Load()
+			require.Error(t, err)
+			assert.ErrorContains(t, err, key)
+			assert.NotContains(t, err.Error(), classifierTestToken)
+		})
+	}
+}
+
+func TestClearEnvForTestClearsClassifierAgeLimits(t *testing.T) {
+	names := []string{"CLASSIFIER_TEXT_MAX_AGE_DAYS", "CLASSIFIER_IMAGE_MAX_AGE_DAYS"}
+	for _, name := range names {
+		t.Setenv(name, "3")
+	}
+	ClearEnvForTest(t)
+	for _, name := range names {
+		assert.Empty(t, os.Getenv(name), "%s must be in loadedEnvVars", name)
 	}
 }

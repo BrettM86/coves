@@ -94,13 +94,24 @@ func newClsFixtureWithoutErasurePreCheck(t *testing.T) *clsFixture {
 
 func newClsFixtureWith(t *testing.T, newConsumerFixture func(*testing.T, *sql.DB, ...PostEventConsumerOption) accFixture) *clsFixture {
 	t.Helper()
+	return newClsFixtureOn(t, newConsumerFixture, func(repo *postgres.ClassificationRepository) *postgres.ClassificationRepository {
+		return repo
+	})
+}
+
+// newClsFixtureOn builds the fixture with the classification repository
+// configure returns, so a test can set the repository's options.
+func newClsFixtureOn(t *testing.T, newConsumerFixture func(*testing.T, *sql.DB, ...PostEventConsumerOption) accFixture,
+	configure func(*postgres.ClassificationRepository) *postgres.ClassificationRepository,
+) *clsFixture {
+	t.Helper()
 	db := testkit.DB(t)
 	evaluation := classification.Evaluation{
 		PolicyVersion: "v1",
 		TextModelID:   "@cf/cloudflare/clef-flash",
 		ImageModelID:  "@cf/cloudflare/clef",
 	}
-	repo := postgres.NewClassificationRepository(db, clsInstanceDID)
+	repo := configure(postgres.NewClassificationRepository(db, clsInstanceDID))
 	acc := newConsumerFixture(t, db, WithClassificationEnqueuer(repo, evaluation))
 
 	policy, err := classification.LoadPolicy()

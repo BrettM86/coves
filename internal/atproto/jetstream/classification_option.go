@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"Coves/internal/core/classification"
 )
@@ -28,11 +29,13 @@ func WithClassificationEnqueuer(e ClassificationEnqueuer, evaluation classificat
 }
 
 // enqueuePostClassificationTx enqueues a post classification job in the
-// indexing transaction tx. Without an enqueuer it does nothing.
-func (c *PostEventConsumer) enqueuePostClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, authorDID, communityDID string, classifiedFieldsChanged bool) error {
+// indexing transaction tx. createdAt and embedJSON are the incoming record's,
+// for the enqueue age limit. Without an enqueuer it does nothing.
+func (c *PostEventConsumer) enqueuePostClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, authorDID, communityDID string, createdAt time.Time, embedJSON *string, classifiedFieldsChanged bool) error {
 	if c.classificationEnqueuer == nil {
 		return nil
 	}
+	images, _ := classification.PostImages(authorDID, stringOrEmpty(embedJSON))
 	err := c.classificationEnqueuer.EnqueueInTx(ctx, tx, classification.NewJob{
 		SubjectURI:   uri,
 		SubjectKind:  classification.SubjectKindPost,
@@ -40,6 +43,8 @@ func (c *PostEventConsumer) enqueuePostClassificationTx(ctx context.Context, tx 
 		AuthorDID:    authorDID,
 		CommunityDID: communityDID,
 		Evaluation:   c.classificationEvaluation,
+		CreatedAt:    createdAt,
+		HasImages:    len(images) > 0,
 	}, classifiedFieldsChanged)
 	if err != nil {
 		return fmt.Errorf("enqueue classification for post %s: %w", uri, err)
@@ -74,8 +79,10 @@ func WithCommentClassificationEnqueuer(e ClassificationEnqueuer, evaluation clas
 
 // enqueueCommentClassificationTx enqueues a comment classification job in the
 // indexing transaction tx. The job's community is the root post's community,
-// empty while the root post is not indexed. Without an enqueuer it does nothing.
-func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, commenterDID, rootURI string, classifiedFieldsChanged bool) error {
+// empty while the root post is not indexed. createdAt and embedJSON are the
+// incoming record's, for the enqueue age limit. Without an enqueuer it does
+// nothing.
+func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, commenterDID, rootURI string, createdAt time.Time, embedJSON *string, classifiedFieldsChanged bool) error {
 	if c.classificationEnqueuer == nil {
 		return nil
 	}
@@ -84,6 +91,7 @@ func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Contex
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read root post community for comment %s classification: %w", uri, err)
 	}
+	images, _ := classification.CommentImages(commenterDID, stringOrEmpty(embedJSON))
 	err = c.classificationEnqueuer.EnqueueInTx(ctx, tx, classification.NewJob{
 		SubjectURI:   uri,
 		SubjectKind:  classification.SubjectKindComment,
@@ -91,9 +99,29 @@ func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Contex
 		AuthorDID:    commenterDID,
 		CommunityDID: communityDID,
 		Evaluation:   c.classificationEvaluation,
+		CreatedAt:    createdAt,
+		HasImages:    len(images) > 0,
 	}, classifiedFieldsChanged)
 	if err != nil {
 		return fmt.Errorf("enqueue classification for comment %s: %w", uri, err)
 	}
 	return nil
+}
+
+// incomingCreatedAt parses an incoming record's createdAt for the enqueue age
+// limit. An unparseable value is zero, which no age limit skips.
+func incomingCreatedAt(raw string) time.Time {
+	createdAt, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return createdAt
+}
+
+// stringOrEmpty is *s, or "" for nil.
+func stringOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

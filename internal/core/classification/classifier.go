@@ -12,6 +12,7 @@ const (
 	CloseReasonSuperseded = "superseded"
 	// CloseReasonNotVisible means the subject is missing or hidden.
 	CloseReasonNotVisible = "not_visible"
+	CloseReasonTooOld     = "too_old"
 )
 
 // Provider error codes, carried by ProviderError and stored in a job's

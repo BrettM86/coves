@@ -10,6 +10,10 @@ import (
 
 	"Coves/internal/api/handlers/classificationadmin"
 	"Coves/internal/core/classification"
+	"Coves/internal/validation"
+
+	"github.com/bluesky-social/indigo/atproto/atdata"
+	"github.com/bluesky-social/indigo/atproto/lexicon"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +43,7 @@ type wireJobCounts struct {
 	Failed           int64 `json:"failed"`
 	ClosedSuperseded int64 `json:"closedSuperseded"`
 	ClosedNotVisible int64 `json:"closedNotVisible"`
+	ClosedTooOld     int64 `json:"closedTooOld"`
 }
 
 type wireUsageDay struct {
@@ -64,6 +69,7 @@ func TestMetricsHandlerOutput(t *testing.T) {
 	service := &metricsServiceFake{metrics: classification.Metrics{
 		Jobs: classification.JobCounts{
 			Queued: 1, Deferred: 2, Retrying: 3, Sent: 4, Failed: 5, ClosedSuperseded: 6, ClosedNotVisible: 7,
+			ClosedTooOld: 8,
 		},
 		Usage: []classification.UsageDay{
 			{ModelID: "@cf/cloudflare/clef-flash", Day: "2026-11-12", Requests: 10, InputTokens: 1000},
@@ -80,7 +86,7 @@ func TestMetricsHandlerOutput(t *testing.T) {
 	var output wireMetrics
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &output), "body: %q", response.Body.String())
 	assert.Equal(t, wireMetrics{
-		Jobs: wireJobCounts{Queued: 1, Deferred: 2, Retrying: 3, Sent: 4, Failed: 5, ClosedSuperseded: 6, ClosedNotVisible: 7},
+		Jobs: wireJobCounts{Queued: 1, Deferred: 2, Retrying: 3, Sent: 4, Failed: 5, ClosedSuperseded: 6, ClosedNotVisible: 7, ClosedTooOld: 8},
 		Usage: []wireUsageDay{
 			{ModelID: "@cf/cloudflare/clef-flash", Day: "2026-11-12", Requests: 10, InputTokens: 1000},
 			{ModelID: "@cf/cloudflare/clef", Day: "2026-11-11", Requests: 3, InputTokens: 300},
@@ -91,6 +97,26 @@ func TestMetricsHandlerOutput(t *testing.T) {
 	}, output)
 
 	requireLexiconOutput(t, response, metricsNSID)
+}
+
+// TestMetricsLexiconRequiresClosedTooOld: the lexicon's job counts require
+// closedTooOld, so an output without it does not validate (A5).
+func TestMetricsLexiconRequiresClosedTooOld(t *testing.T) {
+	catalog := lexicon.NewBaseCatalog()
+	require.NoError(t, catalog.LoadDirectory("../../../atproto/lexicon"))
+	body := func(jobs string) map[string]any {
+		decoded, err := atdata.UnmarshalJSON([]byte(`{"jobs":` + jobs + `,"usage":[],"workerLagSeconds":0,` +
+			`"undeliveredFlagEvents":0,"undeliveredScoreAlerts":0}`))
+		require.NoError(t, err)
+		return decoded
+	}
+
+	assert.NoError(t, validation.ValidateData(catalog, body(`{"queued":0,"deferred":0,"retrying":0,"sent":0,`+
+		`"failed":0,"closedSuperseded":0,"closedNotVisible":0,"closedTooOld":3}`), metricsNSID+"#output", 0),
+		"an output with closedTooOld validates")
+	assert.Error(t, validation.ValidateData(catalog, body(`{"queued":0,"deferred":0,"retrying":0,"sent":0,`+
+		`"failed":0,"closedSuperseded":0,"closedNotVisible":0}`), metricsNSID+"#output", 0),
+		"an output without closedTooOld must not validate")
 }
 
 // TestMetricsHandlerReportsTheProviderAuthPause answers authPausedUntil as a

@@ -56,6 +56,7 @@ func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evalu
 		    COUNT(*) FILTER (WHERE status = 'failed'),
 		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'superseded'),
 		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'not_visible'),
+		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'too_old'),
 		    COALESCE(FLOOR(EXTRACT(EPOCH FROM ($1::timestamptz - MIN(next_attempt_at)
 		        FILTER (WHERE status IN ('queued', 'deferred', 'retrying') AND active AND next_attempt_at <= $1)))), 0)::BIGINT,
 		    (SELECT COUNT(*) FROM community_nsfw_flag_events WHERE delivered_at IS NULL),
@@ -69,6 +70,7 @@ func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evalu
 		&metrics.Jobs.Failed,
 		&metrics.Jobs.ClosedSuperseded,
 		&metrics.Jobs.ClosedNotVisible,
+		&metrics.Jobs.ClosedTooOld,
 		&lagSeconds,
 		&metrics.UndeliveredFlagEvents,
 		&metrics.UndeliveredScoreAlerts,

@@ -24,9 +24,22 @@ var classificationNonTerminalSQL = fmt.Sprintf(`('%s', '%s', '%s')`,
 type ClassificationRepository struct {
 	db          *sql.DB
 	instanceDID string
+	ageLimits   classification.AgeLimits
+	now         func() time.Time
 }
 
 var _ classification.Repository = (*ClassificationRepository)(nil)
+
+// WithAgeLimits makes EnqueueInTx apply limits, judging a subject's age
+// against now (time.Now when nil), and returns the repository.
+func (r *ClassificationRepository) WithAgeLimits(limits classification.AgeLimits, now func() time.Time) *ClassificationRepository {
+	if now == nil {
+		now = time.Now
+	}
+	r.ageLimits = limits
+	r.now = now
+	return r
+}
 
 // NewClassificationRepository returns the classification queue repository.
 // instanceDID is the authority whose removals and account bans hide subjects.
@@ -45,8 +58,63 @@ func NewClassificationRepository(db *sql.DB, instanceDID string) *Classification
 // new CID already exists, the subject's other non-terminal jobs are closed
 // as superseded and that job, if closed, is reopened queued with its counts
 // reset; otherwise it is left as it is. No other terminal job is changed.
+//
+// The repository's age limits apply only to a post or comment never queued
+// under this evaluation: one with no job other than closed too_old. Such a
+// subject past its kind's limit is not queued: a create or classified-field
+// change records its job closed too_old, any other update does nothing, and
+// its too_old jobs are left as they are. A subject with any other job, and
+// every community, is enqueued as if no limit were set.
 func (r *ClassificationRepository) EnqueueInTx(ctx context.Context, tx *sql.Tx, job classification.NewJob, classifiedFieldsChanged bool) error {
+	if r.now != nil && job.SubjectKind != classification.SubjectKindCommunity &&
+		r.ageLimits.TooOld(job.CreatedAt, job.HasImages, r.now()) {
+		seen, err := classificationSubjectSeenTx(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if !seen {
+			if !classifiedFieldsChanged {
+				return nil
+			}
+			return insertTooOldClassificationJobTx(ctx, tx, job)
+		}
+	}
 	return enqueueClassificationJobTx(ctx, tx, job, classifiedFieldsChanged)
+}
+
+// classificationSubjectSeenTx reports whether job's subject has a job under
+// its evaluation other than one closed too_old.
+func classificationSubjectSeenTx(ctx context.Context, tx *sql.Tx, job classification.NewJob) (bool, error) {
+	evaluation := job.Evaluation
+	var seen bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM classification_jobs
+		    WHERE subject_uri = $1 AND policy_version = $2 AND text_model_id = $3 AND image_model_id = $4
+		      AND NOT (status = '`+classification.StatusClosed+`' AND close_reason IS NOT DISTINCT FROM '`+classification.CloseReasonTooOld+`')
+		)
+	`, job.SubjectURI, evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID).Scan(&seen); err != nil {
+		return false, fmt.Errorf("checking classification jobs of %s: %w", job.SubjectURI, err)
+	}
+	return seen, nil
+}
+
+// insertTooOldClassificationJobTx records job closed too_old, unless a job
+// for its CID already exists.
+func insertTooOldClassificationJobTx(ctx context.Context, tx *sql.Tx, job classification.NewJob) error {
+	evaluation := job.Evaluation
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO classification_jobs
+		    (subject_uri, subject_kind, record_cid, policy_version, text_model_id, image_model_id,
+		     status, close_reason, next_attempt_at, author_did, community_did)
+		VALUES ($1, $2, $3, $4, $5, $6, '`+classification.StatusClosed+`', '`+classification.CloseReasonTooOld+`', NOW(), $7, $8)
+		ON CONFLICT (subject_uri, record_cid, policy_version, text_model_id, image_model_id) DO NOTHING
+	`, job.SubjectURI, string(job.SubjectKind), job.RecordCID,
+		evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID,
+		job.AuthorDID, job.CommunityDID); err != nil {
+		return fmt.Errorf("recording too-old classification job: %w", err)
+	}
+	return nil
 }
 
 // enqueueClassificationJobTx is EnqueueInTx for writers that hold no
