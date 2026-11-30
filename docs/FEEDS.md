@@ -26,7 +26,9 @@ An alias accepts only `sort` `hot`, `new` or `top` (absent is `hot`); any other 
 
 Built-in generator at-uris are `at://<SERVER_DID>/social.coves.feed.generator/<rkey>`, built from the configured `SERVER_DID` without a PDS login. At startup the AppView logs into the server's own PDS account (`SERVER_HANDLE` / `SERVER_REPO_PASSWORD`, not the PDS admin) and writes each built-in `social.coves.feed.generator` record into that account's repo: a missing record is created, a changed one is rewritten with its original `createdAt`, an unchanged one is left alone. A missing credential, failed login or failed record write logs an ERROR and boot continues; getFeed serves regardless and the records sync on the next restart. This login replaced the earlier instance credential check, whose token nothing used.
 
-Feed pickers use two public queries that take no auth. `social.coves.feed.describeFeedGenerator` returns `did` (the configured `SERVER_DID`) and `feeds`, the at-uris of the registered built-ins in registration order. `social.coves.feed.getFeedGenerators` takes up to 25 repeated `feeds` at-uris and returns a `generatorView` (`uri`, `did`, `displayName`, `description`, `kind`, `scopes`, `acceptsInteractions`, which is `false` for every built-in) for each registered one, in request order; unknown at-uris are omitted. A missing `feeds`, more than 25, or a value that is not an at-uri returns 400 `InvalidRequest`.
+Feed pickers use two public queries that take no auth. `social.coves.feed.describeFeedGenerator` returns `did` (the configured `SERVER_DID`) and `feeds`, the at-uris of the registered built-ins in registration order. `social.coves.feed.getFeedGenerators` takes up to 25 repeated `feeds` at-uris and returns a `generatorView` (`uri`, `did`, `displayName`, `description`, `kind`, `scopes`, `acceptsInteractions`, which is `true` for `hot`, `new`, `top` and `discover-hot` and `false` for the comment built-ins) for each registered one, in request order; unknown at-uris are omitted. A missing `feeds`, more than 25, or a value that is not an at-uri returns 400 `InvalidRequest`.
+
+`social.coves.feed.sendInteractions` (POST, `RequireAuth`, body limit 1 MiB) takes a generator at-uri in `feed` and up to 100 `interactions`. A missing `feed` or one that is not an at-uri, a feed whose `acceptsInteractions` is `false`, a missing `interactions`, or more than 100 interactions returns 400 `InvalidRequest`; an unregistered feed returns 400 `UnknownFeed`. The response is `{}`. Only events `social.coves.feed.defs#interactionSeen` and `social.coves.feed.defs#clickthroughItem` are stored, and only when `item` is at most 512 bytes and is a post at-uri (`postv2` or legacy `post`) with a DID authority. Every other interaction is accepted and dropped. Stored items go into `feed_seen_posts` for the viewer, only for posts the AppView has indexed; a post already stored keeps its `first_seen_at`. The write takes the shared erasure lock and writes nothing for an erased account. Seen rows are never returned by any API, and no log line puts a post URI next to a viewer DID.
 
 The getFeed cursor is described under [Cursors](#cursors).
 
@@ -109,7 +111,7 @@ The numerator is log-damped because bridged and federated communities import vot
 
 `hotRankSQL` in `internal/db/postgres/feed_repo_base.go` is the only builder of this expression. The live `ORDER BY` and the cursor comparison both call it so they cannot drift. Timeline Hot and community Hot use it. Discover Hot ranks in Go and must equal this formula at neutral settings. Do not change the shared formula to tune Discover.
 
-Timeline Hot and community Hot rank only the newest 5,000 visible posts in scope, and the feed ends after them. New, Top with timeframe `all`, and search reach older posts. Discover Hot has the same bound on its candidates. Posts the viewer cannot see or has blocked do not count toward the 5,000. Timeline and community Hot recompute the bound on every page, ignoring the cursor, so posts added or removed during a scroll move it and the feed can end earlier or later. A page can come back empty after a cursor. Discover Hot fixes its candidates in the snapshot.
+Timeline Hot and community Hot rank only the newest 5,000 visible posts in scope, and the feed ends after them. New, Top with timeframe `all`, and search reach older posts. Discover Hot has the same bound on its candidates. Posts the viewer cannot see or has blocked do not count toward the 5,000. Posts a signed-in viewer has already seen do count toward Discover Hot's 5,000 and are then removed from the snapshot. Timeline and community Hot recompute the bound on every page, ignoring the cursor, so posts added or removed during a scroll move it and the feed can end earlier or later. A page can come back empty after a cursor. Discover Hot fixes its candidates in the snapshot.
 
 ## Sorts and parameters
 
@@ -131,7 +133,7 @@ A search cursor is a signed `search::<scope hash>::<position>` envelope. The sco
 
 ## Rate limits
 
-A global limiter allows 100 requests per minute per client IP on every route. Timeline, Discover and the community feed have no route limiter of their own. searchPosts adds a named `postSearch` limiter of 30 per minute per IP, registered in `internal/api/routes/communityFeed.go`. Discover Hot also has its own build budget, below.
+A global limiter allows 100 requests per minute per client IP on every route. Timeline, Discover and the community feed have no route limiter of their own. searchPosts adds a named `postSearch` limiter of 30 per minute per IP, registered in `internal/api/routes/communityFeed.go`. sendInteractions adds a named `sendInteractions` limiter of 30 per minute per viewer DID, registered in `internal/api/routes/feed.go` after `RequireAuth`; the budget follows the DID across IPs. Discover Hot also has its own build budget, below.
 
 ## Discover Hot
 
@@ -143,19 +145,82 @@ The ranking time `T` is captured with the snapshot. The baseline cohort is posts
 
 `G` is the median of per-community means over communities with at least five cohort posts. Each community counts once, so a prolific community cannot pull the reference toward itself. A community's smoothed baseline is `B_c = (sum_c + 20G) / (n_c + 20)`, and its adjustment is `clamp(sqrt(max(G, 1) / max(B_c, 1)), 0.5, 1)`. The adjustment applies only to positive scores: the numerator is `1 + adjustment * ln(1 + score)`. Zero gives 1 and a negative score gives `1 - ln(1 + |score|)`, as in the shared formula. No community gets a multiplier above 1. With no qualifying community, or for a community with no or all-zero history, the adjustment is 1.
 
-The hosted bonus (algorithm version 2, approved 2026-09-18; the current version is 3, which changed the age-decay exponent to 0.8) adds `3.0 * u` to the numerator of posts with score at least 0 in hosted communities. `u` is the first 8 bytes of `HMAC-SHA256(CURSOR_SECRET, "discover-hot-hosted-bonus\0" + URI)`, big-endian, shifted right 11 and divided by 2^53. Hosted posts sit at 0 or 1 votes while bridged posts import hundreds, so fresh hosted posts ranked below much older bridged ones. A flat boost was rejected because it would stack every fresh hosted post at the top. The bonus is keyed because authors choose their rkeys, and an unkeyed digest could be ground offline in about 1,000 tries for a near-maximum bonus. The label prefix separates it from cursor signatures, which use the same secret. It is deterministic, so snapshot rebuilds do not reshuffle the feed. "Hosted" means `pds_refresh_token_encrypted IS NOT NULL` (see [COMMUNITIES.md](COMMUNITIES.md)). The 3.0 maximum came from a production simulation where hosted posts reached about a fifth of the first 50 without lengthening the longest hosted run. That was measured under version 2 (exponent 1.5); a 2026-11-06 re-ranking of a production snapshot at 0.8 kept hosted posts at 7 to 8 of the first 50, about the same as at 1.5.
+The hosted bonus (algorithm version 2, approved 2026-09-18; version 3 changed the age-decay exponent to 0.8; the current version is 4, which added away credit and seen-post removal for signed-in viewers, below) adds `3.0 * u` to the numerator of posts with score at least 0 in hosted communities. `u` is the first 8 bytes of `HMAC-SHA256(CURSOR_SECRET, "discover-hot-hosted-bonus\0" + URI)`, big-endian, shifted right 11 and divided by 2^53. Hosted posts sit at 0 or 1 votes while bridged posts import hundreds, so fresh hosted posts ranked below much older bridged ones. A flat boost was rejected because it would stack every fresh hosted post at the top. The bonus is keyed because authors choose their rkeys, and an unkeyed digest could be ground offline in about 1,000 tries for a near-maximum bonus. The label prefix separates it from cursor signatures, which use the same secret. It is deterministic, so snapshot rebuilds do not reshuffle the feed. "Hosted" means `pds_refresh_token_encrypted IS NOT NULL` (see [COMMUNITIES.md](COMMUNITIES.md)). The 3.0 maximum came from a production simulation where hosted posts reached about a fifth of the first 50 without lengthening the longest hosted run. That was measured under version 2 (exponent 1.5); a 2026-11-06 re-ranking of a production snapshot at 0.8 kept hosted posts at 7 to 8 of the first 50, about the same as at 1.5.
+
+Away credit (version 4) applies only to signed-in viewers. At snapshot build, a post with score at least 0 has its age reduced by the part of its life `[created_at, T]` that overlaps the viewer's away window `[previous_session_end, session_start]` (see Viewer sessions), capped at 20 hours (`DiscoverHotAwayCreditCap`). The effective age is `max(age - credit, 0)`, so the denominator is `(age_eff + 2)^0.8` and the rank stays finite. A first visit has a 20-hour away window ending now, so a post 5 hours old gets 5 hours of credit, not 20. Negative-score posts get no credit, so credit never pushes a downvoted post further down. Only the latest absence counts: a post missed in one absence and not reached in the next session decays normally from then on. The window is fixed for the whole session, so rebuilding a snapshot mid-session does not cancel a catch-up. With no credit (anonymous viewers, or a post outside the window) the rank is exactly version 3's.
 
 Selection is sequential with a repetition penalty. The window is the last 20 emitted posts, not the HTTP page. A candidate's penalty is `1 + 0.5 * count` of its community in the window; a rank at or above 0 is divided by it and a negative rank multiplied, so repetition never helps a downvoted post. Ties break on `created_at DESC, uri DESC`. This is a soft penalty, not a quota, and a single community's supply still fills pages.
 
 The rank is computed in Go (`internal/core/discover/hot_ranking.go`), stored as `double precision`, and reused verbatim on continuation. A nonfinite rank is an error. `discover_hot_rank_sql_equivalence_test.go` pins the Go rank to `hotRankSQL` within 1e-12 at neutral normalization with no bonus.
 
+### Viewer sessions
+
+`discover_hot_viewer_sessions` holds one row per signed-in viewer: `session_start`, `last_request_at` and `previous_session_end` (migration 102, `internal/db/postgres/discover_hot_session.go`). Every successful Discover Hot request from a signed-in viewer counts as activity: getFeed with `discover-hot`, getDiscover with sort `hot` or no sort, first pages and cursor pages alike. The row is written in the page transaction, so a request that fails (400 `InvalidCursor`, 503 `DiscoverUnavailable` or any other error) does not touch it. At request time `now`:
+
+| State | Change |
+| --- | --- |
+| No row (a first visit, and every viewer when version 4 deployed) | `session_start = now`, `last_request_at = now`, `previous_session_end = now - 20 hours` |
+| `now - last_request_at` at most 30 minutes | `last_request_at = now`, at most once a minute |
+| `now - last_request_at` over 30 minutes | `previous_session_end = last_request_at`, `session_start = now`, `last_request_at = now` |
+
+A snapshot build reads the transition the request will make without writing it, ranks with that window, and the page transaction then commits that window. When an overlapping request by the same viewer has already committed a newer session, the stored row keeps the newer one. The writer takes the shared erasure lock and writes nothing for an erased account. Session rows do not expire.
+
 ### Snapshots and checkpoints
 
 A keyset cursor would filter on the last post's rank, but diversity selection defers higher-ranked posts, and advancing that boundary would lose them. Discover Hot instead freezes candidate metadata and ranks in a Postgres snapshot (migration 048). Each page stores an immutable checkpoint of stream positions and the emitted-community window. The cursor (`discover-hot-v1`, signed, at most 500 characters, bound to the viewer) names a snapshot and checkpoint. Snapshots and continuations are keyed by `discoverHotAlgorithmVersion`; bump it for any change to base-rank inputs or checkpoint semantics.
 
-Checkpoints were chosen over a precomputed diversified order because a post hidden before delivery must not influence the diversity of what follows. Every page re-checks current visibility, blocks and deletions, skips excluded candidates and refills. If a selected post fails hydration because it became ineligible, it is marked excluded and selection reruns from the input checkpoint. Identical checkpoints are deduplicated. A GET never advances shared state, so replays and concurrent retries return the same page.
+Checkpoints were chosen over a precomputed diversified order because a post hidden before delivery must not influence the diversity of what follows. Every page re-checks current visibility, blocks and deletions, skips excluded candidates and refills. If a selected post fails hydration because it became ineligible, it is marked excluded and selection reruns from the input checkpoint. Identical checkpoints are deduplicated. A GET never advances shared state except the signed-in viewer's session row, and that row feeds only snapshot builds, never a page served from an existing checkpoint. Seen exclusion on a cursor page is bounded by the input checkpoint (below), so replaying a cursor returns the same page. A first page excludes every seen row, so a first-page retry can drop posts the viewer reported seen in between.
 
 A request with no cursor reuses its scope's snapshot when it is under 30 seconds old. The scope is the anonymous public (shared) or one viewer DID, so author-only candidates never cross viewers. Reuse does not extend the snapshot's one-hour absolute lifetime.
+
+### Seen posts
+
+`feed_seen_posts` holds `(viewer_did, post_uri, first_seen_at)` for posts a signed-in viewer reported through sendInteractions (above). Rows expire 7 days after `first_seen_at`; an hourly job (`cmd/server/seen_posts_retention_job.go`) deletes them in batches of 10,000 until a batch comes back short. Account erasure (`postgresUserRepo.Delete`) deletes the viewer's seen rows and session row. When a post or its author is deleted, other viewers' seen rows for it stay until they expire; they hold no content. Seen data stays in the AppView: it is never written to a repo, never federated, and never returned by any API.
+
+At snapshot build, the candidate query still takes the newest 5,000 visible posts, so seen posts count toward the 5,000. The posts the viewer had seen at build time are then dropped before the candidates are stored, so they take no stored-candidate capacity and never enter checkpoint state. When the unseen candidates run out, the feed ends normally. Every page also excludes seen posts in its exclusion pass. A first page excludes every seen row, including posts seen after a reused snapshot was built. A cursor page excludes only posts first seen before its input checkpoint was created (`first_seen_at < created_at`); posts seen after that do not change the page, so a retry returns the same posts even if the client reported some of them in between. Anonymous viewers have no seen rows.
+
+### Version 4 simulation (2026-11-30)
+
+Method: one read-only production export at 2026-11-30 09:53 UTC, run inside `BEGIN TRANSACTION READ ONLY` with a 10-second statement timeout and rolled back. The export took the newest 5,000 visible candidates (anonymous viewer, so no blocks) and the baseline history. The rows were ranked locally with the branch's own `internal/core/discover` package (rank, community adjustment and diversity selection). The hosted bonus used a stand-in key, not `CURSOR_SECRET`, so which hosted post gets which bonus differs from production; the hosted counts were repeated under 20 other keys and with every hosted post at the 3.0 maximum. A seen viewer was simulated as having seen the top N of the version 3 order, with no away credit. The returning viewer was away 20 hours (`previous_session_end = T - 20 h`, `session_start = T`), the same window as a first visit. The live anonymous first page at the same time shared 48 of its 50 posts with the simulated version 3 first 50.
+
+Candidates: the 5,000 cover 112.4 hours (4.7 days), so the bound is well above the 20-hour credit cap. 196 are hosted (median age 54 hours, median score 0) and 285 have a score below 0.
+
+Hosted posts in the first 50:
+
+| Order | Stand-in key | 20 other keys | Every bonus at 3.0 |
+| --- | --- | --- | --- |
+| Version 3 (anonymous) | 2 | 0 to 2 | 3 |
+| Away 20 hours | 0 | 0 under every key | 0 |
+
+The 7 to 8 hosted posts measured on 2026-11-06 (Ranking, above) no longer hold: the lemmy.world bridge shortened the candidate window from about 34 days to 4.7.
+
+First 50 for each viewer (stand-in key):
+
+| Viewer | Score min / median / max | Age hours min / median / max | Older than 20 hours | Hosted |
+| --- | --- | --- | --- | --- |
+| Version 3 (anonymous) | 0 / 24 / 186 | 1.6 / 4.2 / 9.1 | 0 | 2 |
+| Away 20 hours | 62 / 163.5 / 876 | 4.8 / 17.1 / 20.0 | 1 | 0 |
+| Seen top 100 | 0 / 46 / 562 | 2.1 / 11.0 / 19.0 | 0 | 1 |
+| Seen top 300 | 0 / 52 / 772 | 4.3 / 17.8 / 34.7 | 13 | 1 |
+| Seen top 1,000 | 0 / 35.5 / 1,104 | 4.7 / 41.4 / 70.4 | 40 | 2 |
+
+The away-20-hours first 50 shares 4 posts with the version 3 first 50. Its median applied credit is 17.1 hours.
+
+Tail: the last 50 unseen posts are the same for N = 100, 300 and 1,000. They come from the 285 posts with score below 0, which get no credit: scores -57 to -3 (median -9.5), ages 2.7 to 107.1 hours, 36 older than 20 hours. The last 50 unseen with score at least 0 are all score 0, aged 97 to 112 hours. No stale high-score post sits in the tail.
+
+Credit applied for the away-20-hours viewer (all 5,000 candidates, median 20 hours):
+
+| Credit | Candidates |
+| --- | --- |
+| 0 (score below 0) | 285 |
+| 1 to 2 hours | 28 |
+| 2 to 5 hours | 94 |
+| 5 to 10 hours | 159 |
+| 10 to 15 hours | 199 |
+| 15 to 20 hours | 297 |
+| 20 hours (cap) | 3,938 |
+
+The full post lists and the export scripts are kept outside the repo, with the PRD loop's state, not here.
 
 ### Budgets
 
@@ -185,6 +250,11 @@ The frontend and mobile 1.4.0+11 restart from page one on `InvalidCursor` and ho
 - A community with no mature baseline keeps its full raw engagement during its first day. Immature posts are deliberately not used as a provisional baseline.
 - The baseline uses the current scores of mature posts, not their scores at 24 hours, because historical aggregate votes are not stored.
 - Every post in a hosted community gets the bonus, aggregator posts included. Revisit this as native posting grows.
+- On the day version 4 deployed every signed-in viewer had no session row, so each got a first-visit 20-hour catch-up. The version bump also invalidated every outstanding Discover Hot cursor once.
+- Two overlapping requests by one viewer that straddle the 30-minute session gap can leave one snapshot ranked with the older away window until its next rebuild. The stored row always holds the newest transition.
+- A deduplicated checkpoint keeps its original `created_at`. A page from a cursor that names it can serve a post the viewer first saw between that checkpoint's creation and the later identical page.
+- A fast fling past a post can report it as seen and remove it although the viewer did not read it. Clients are to report a post only after half of its card has been on screen for one second, which limits this.
+- sendInteractions calls share the global 100 per minute per IP budget with feed reads. A client sending one batch every 15 seconds makes 4 calls a minute.
 - The first downvote on a zero-score hosted post removes the whole bonus, dropping the numerator from up to 4.0 to `1 - ln 2` (about 13x), against about 3.3x for a non-hosted post. One account can do this. A taper over the first few negative scores is the fallback if it is abused.
 
 ## Comments

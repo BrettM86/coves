@@ -756,6 +756,14 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 		return fmt.Errorf("failed to delete community report dismissals by did=%s: %w", did, err)
 	}
 
+	// 12b. Delete the posts this account's clients reported as seen in feeds and its Discover Hot session.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM feed_seen_posts WHERE viewer_did = $1`, did); err != nil {
+		return fmt.Errorf("failed to delete feed seen posts for did=%s: %w", did, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM discover_hot_viewer_sessions WHERE viewer_did = $1`, did); err != nil {
+		return fmt.Errorf("failed to delete Discover Hot viewer session for did=%s: %w", did, err)
+	}
+
 	// 13. Delete notification state
 	if _, err := tx.ExecContext(ctx, `DELETE FROM notification_state WHERE did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete notification_state for did=%s: %w", did, err)

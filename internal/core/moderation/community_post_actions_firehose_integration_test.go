@@ -343,6 +343,10 @@ func TestCommunityPostFirehoseDB_BackfilledRemoval(t *testing.T) {
 func (f *communityPostDBFixture) seedBackfilledRemoval(t *testing.T) seededCommunityPost {
 	t.Helper()
 	post := f.seedAcceptedPost(t, postDBAlpha)
+	require.EqualValues(t, 102, testkit.MigrateDownOne(t, f.db, 102),
+		"102 (discover hot viewer sessions) must be rolled back first")
+	require.EqualValues(t, 101, testkit.MigrateDownOne(t, f.db, 101),
+		"101 (feed seen posts) must be rolled back first")
 	require.EqualValues(t, 100, testkit.MigrateDownOne(t, f.db, 100),
 		"100 (classification partial results) must be rolled back first")
 	require.EqualValues(t, 99, testkit.MigrateDownOne(t, f.db, 99),

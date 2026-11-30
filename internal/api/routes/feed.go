@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"time"
+
 	"Coves/internal/api/handlers/feed"
 	"Coves/internal/api/middleware"
 	"Coves/internal/core/blueskypost"
@@ -56,3 +58,19 @@ func RegisterFeedGeneratorRoutes(r chi.Router, registry *feedgen.Registry) {
 	r.Get("/xrpc/social.coves.feed.describeFeedGenerator", handler.HandleDescribeFeedGenerator)
 	r.Get("/xrpc/social.coves.feed.getFeedGenerators", handler.HandleGetFeedGenerators)
 }
+
+// RegisterSendInteractionsRoute registers social.coves.feed.sendInteractions.
+// It requires a signed-in viewer, and each viewer DID may call it
+// sendInteractionsRateLimit times a minute on top of the global per-IP limit.
+func RegisterSendInteractionsRoute(r chi.Router, registry *feedgen.Registry, writer feed.SeenPostWriter, authMiddleware *middleware.OAuthAuthMiddleware) {
+	handler := feed.NewSendInteractionsHandler(registry, writer)
+	// The DID limiter keys on the viewer RequireAuth puts in the context, so
+	// it must run after RequireAuth.
+	limiter := middleware.NewNamedDIDRateLimiter("sendInteractions", sendInteractionsRateLimit, time.Minute)
+	r.With(authMiddleware.RequireAuth, limiter.Middleware).
+		Post("/xrpc/social.coves.feed.sendInteractions", handler.HandleSendInteractions)
+}
+
+// sendInteractionsRateLimit is the per-viewer-DID budget of sendInteractions
+// calls per minute.
+const sendInteractionsRateLimit = 30

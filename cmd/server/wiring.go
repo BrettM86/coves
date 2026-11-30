@@ -127,6 +127,8 @@ type application struct {
 	notificationRepo notifications.Repository
 	// The same repository also performs the hourly retention sweeps.
 	notificationRetentionSweeper notifications.RetentionSweeper
+	// seenPostsRetentionSweeper expires feed_seen_posts rows hourly.
+	seenPostsRetentionSweeper seenPostsRetentionSweeper
 	// blobReferenceRepo is handed to the post consumer, which records the
 	// blobs each indexed post embed serves.
 	blobReferenceRepo blobreferences.Repository
@@ -545,6 +547,7 @@ func (a *application) buildRepositories() {
 	}
 	a.notificationRepo = postgresRepo.NewNotificationRepository(a.db, notificationOptions...)
 	a.notificationRetentionSweeper = a.notificationRepo.(notifications.RetentionSweeper)
+	a.seenPostsRetentionSweeper = postgresRepo.NewFeedSeenRepository(a.db)
 	a.userBlockRepo = postgresRepo.NewUserBlockRepository(a.db)
 	a.aggregatorRepo = postgresRepo.NewAggregatorRepository(a.db, a.credentialCipher)
 	a.admissionRepo = postgresRepo.NewAdmissionRepository(a.db, postgresRepo.WithAccountBanAuthority(a.cfg.Instance.DID))

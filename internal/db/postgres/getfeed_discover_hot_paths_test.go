@@ -133,7 +133,7 @@ func runDiscoverHotHydrationRace(t *testing.T, createdAt time.Time, path string,
 
 	// Built before the gate, so the page reuses it and only the page's
 	// revalidation, after selection, meets the gate.
-	_, _, err := h.discoverRepo.loadOrCreateDiscoverHotSnapshot(ctx, f.viewer)
+	_, _, _, _, err := h.discoverRepo.loadOrBuildDiscoverHotSnapshot(ctx, f.viewer)
 	require.NoError(t, err, "fixture: the viewer's snapshot")
 	gate := installDiscoverHotHydrationGate(t, db, f.a2, lockClass, 1)
 

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	discoverHotAlgorithmVersion                    = 3
+	discoverHotAlgorithmVersion                    = 4
 	discoverHotCursorVersion                       = "discover-hot-v1"
 	discoverHotCursorMaxLength                     = 500
 	discoverHotSnapshotReuse                       = 30 * time.Second
@@ -105,6 +105,14 @@ func (r *postgresDiscoverRepo) discoverHotPage(ctx context.Context, req discover
 		candidates   []discover.DiscoverHotCandidate
 		state        discover.DiscoverHotSelectionState
 		checkpointID int64
+		// checkpointCreatedAt bounds seen exclusion on a cursor page; it is
+		// zero on a first page, which excludes every seen row.
+		checkpointCreatedAt time.Time
+		// buildRankingTime and buildAway are the ranking time and away
+		// window of a snapshot this request built; the page commits that
+		// window. buildRankingTime is zero when no snapshot was built.
+		buildRankingTime time.Time
+		buildAway        discover.DiscoverHotAwayWindow
 	)
 
 	if req.cursor != "" {
@@ -116,7 +124,7 @@ func (r *postgresDiscoverRepo) discoverHotPage(ctx context.Context, req discover
 		checkpointID = parsedCheckpointID
 	} else {
 		var err error
-		snapshotID, candidates, err = r.loadOrCreateDiscoverHotSnapshot(ctx, req.viewerDID)
+		snapshotID, candidates, buildRankingTime, buildAway, err = r.loadOrBuildDiscoverHotSnapshot(ctx, req.viewerDID)
 		if err != nil {
 			return nil, "", err
 		}
@@ -129,7 +137,7 @@ func (r *postgresDiscoverRepo) discoverHotPage(ctx context.Context, req discover
 	defer tx.Rollback()
 
 	if checkpointID != 0 {
-		state, err = loadDiscoverHotCheckpoint(ctx, tx, snapshotID, checkpointID, req.viewerDID)
+		state, checkpointCreatedAt, err = loadDiscoverHotCheckpoint(ctx, tx, snapshotID, checkpointID, req.viewerDID)
 		if err != nil {
 			if errors.Is(err, discover.ErrInvalidCursor) {
 				return nil, "", discover.ErrInvalidCursor
@@ -144,7 +152,7 @@ func (r *postgresDiscoverRepo) discoverHotPage(ctx context.Context, req discover
 		return nil, "", fmt.Errorf("pin Discover Hot snapshot: %w", err)
 	}
 
-	if err := markExcludedDiscoverHotCandidates(ctx, tx, candidates, req.viewerDID, r.authorityDID); err != nil {
+	if err := markExcludedDiscoverHotCandidates(ctx, tx, candidates, req.viewerDID, r.authorityDID, checkpointCreatedAt); err != nil {
 		return nil, "", fmt.Errorf("revalidate Discover Hot candidates: %w", err)
 	}
 	var (
@@ -188,6 +196,15 @@ func (r *postgresDiscoverRepo) discoverHotPage(ctx context.Context, req discover
 		}
 	}
 
+	if buildRankingTime.IsZero() {
+		err = recordDiscoverHotSession(ctx, tx, req.viewerDID, time.Time{})
+	} else {
+		err = recordDiscoverHotBuildSession(ctx, tx, req.viewerDID, buildRankingTime, buildAway)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+
 	lookahead, _ := discover.SelectDiscoverHotCandidates(candidates, 1, nextState)
 	if len(lookahead) == 0 {
 		if err := tx.Commit(); err != nil {
@@ -210,15 +227,18 @@ func (r *postgresDiscoverRepo) discoverHotPage(ctx context.Context, req discover
 	return feedPosts, cursor, nil
 }
 
-func (r *postgresDiscoverRepo) loadOrCreateDiscoverHotSnapshot(ctx context.Context, viewerDID string) (int64, []discover.DiscoverHotCandidate, error) {
+// loadOrBuildDiscoverHotSnapshot returns a reusable snapshot or builds one.
+// rankingTime and away are the ranking time and viewer away window of a
+// snapshot built by this call, and zero when an existing snapshot was reused.
+func (r *postgresDiscoverRepo) loadOrBuildDiscoverHotSnapshot(ctx context.Context, viewerDID string) (snapshotID int64, candidates []discover.DiscoverHotCandidate, rankingTime time.Time, away discover.DiscoverHotAwayWindow, err error) {
 	scope := discoverHotViewerScope(viewerDID)
-	snapshotID, err := findReusableDiscoverHotSnapshot(ctx, r.db, scope)
+	snapshotID, err = findReusableDiscoverHotSnapshot(ctx, r.db, scope)
 	if err == nil {
-		candidates, err := loadDiscoverHotCandidates(ctx, r.db, snapshotID)
-		return snapshotID, candidates, err
+		candidates, err = loadDiscoverHotCandidates(ctx, r.db, snapshotID)
+		return snapshotID, candidates, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, nil, fmt.Errorf("find reusable Discover Hot snapshot: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("find reusable Discover Hot snapshot: %w", err)
 	}
 
 	return r.createDiscoverHotSnapshot(ctx, viewerDID, scope)
@@ -244,22 +264,24 @@ func findReusableDiscoverHotSnapshot(ctx context.Context, querier discoverHotQue
 	return snapshotID, err
 }
 
-func (r *postgresDiscoverRepo) createDiscoverHotSnapshot(ctx context.Context, viewerDID, scope string) (snapshotID int64, candidates []discover.DiscoverHotCandidate, err error) {
+func (r *postgresDiscoverRepo) createDiscoverHotSnapshot(ctx context.Context, viewerDID, scope string) (snapshotID int64, candidates []discover.DiscoverHotCandidate, rankingTime time.Time, away discover.DiscoverHotAwayWindow, err error) {
 	connection, err := r.db.Conn(ctx)
 	if err != nil {
-		return 0, nil, fmt.Errorf("open Discover Hot snapshot connection: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("open Discover Hot snapshot connection: %w", err)
 	}
 	defer func() { _ = connection.Close() }()
 
 	lockKey := discoverHotSnapshotLockKey(scope)
 	if _, err := connection.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
 		discardDiscoverHotConnection(connection)
-		return 0, nil, fmt.Errorf("wait for Discover Hot snapshot lock: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("wait for Discover Hot snapshot lock: %w", err)
 	}
 	defer func() {
 		if unlockErr := releaseDiscoverHotAdvisoryLock(connection, lockKey); unlockErr != nil {
 			snapshotID = 0
 			candidates = nil
+			rankingTime = time.Time{}
+			away = discover.DiscoverHotAwayWindow{}
 			err = errors.Join(err, fmt.Errorf("release Discover Hot snapshot lock: %w", unlockErr))
 		}
 	}()
@@ -268,57 +290,69 @@ func (r *postgresDiscoverRepo) createDiscoverHotSnapshot(ctx context.Context, vi
 	if err == nil {
 		candidates, err = loadDiscoverHotCandidates(ctx, connection, snapshotID)
 		if err != nil {
-			return 0, nil, fmt.Errorf("load reusable Discover Hot candidates: %w", err)
+			return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("load reusable Discover Hot candidates: %w", err)
 		}
-		return snapshotID, candidates, nil
+		return snapshotID, candidates, time.Time{}, discover.DiscoverHotAwayWindow{}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, nil, fmt.Errorf("recheck reusable Discover Hot snapshot: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("recheck reusable Discover Hot snapshot: %w", err)
 	}
 
 	globalLockKey := discoverHotSnapshotAdmissionLockKey()
 	if _, err := connection.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, globalLockKey); err != nil {
 		discardDiscoverHotConnection(connection)
-		return 0, nil, fmt.Errorf("wait for Discover Hot snapshot admission lock: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("wait for Discover Hot snapshot admission lock: %w", err)
 	}
 	defer func() {
 		if unlockErr := releaseDiscoverHotAdvisoryLock(connection, globalLockKey); unlockErr != nil {
 			snapshotID = 0
 			candidates = nil
+			rankingTime = time.Time{}
+			away = discover.DiscoverHotAwayWindow{}
 			err = errors.Join(err, fmt.Errorf("release Discover Hot snapshot admission lock: %w", unlockErr))
 		}
 	}()
 
 	if err := r.recordDiscoverHotBuildAttempt(ctx, connection); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 	}
 
 	tx, err := connection.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return 0, nil, fmt.Errorf("begin Discover Hot snapshot: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("begin Discover Hot snapshot: %w", err)
 	}
 	defer tx.Rollback()
 
-	var rankingTime time.Time
 	if err = tx.QueryRowContext(ctx, `SELECT transaction_timestamp()`).Scan(&rankingTime); err != nil {
-		return 0, nil, fmt.Errorf("capture Discover Hot ranking time: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("capture Discover Hot ranking time: %w", err)
+	}
+
+	away, err = discoverHotSessionWindow(ctx, tx, viewerDID, rankingTime)
+	if err != nil {
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 	}
 
 	history, err := queryDiscoverHotHistory(ctx, tx, rankingTime, r.authorityDID)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 	}
 	reference, referenceAvailable := discover.CommunityReference(history)
 
 	rawCandidates, err := queryDiscoverHotCandidates(ctx, tx, viewerDID, r.effectiveDiscoverHotCandidateLimit(), r.authorityDID)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
+	}
+	// Seen posts count toward the candidate limit, so they are removed after
+	// the limited query rather than filtered inside it.
+	rawCandidates, err = removeSeenDiscoverHotCandidates(ctx, tx, rawCandidates, viewerDID)
+	if err != nil {
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 	}
 	candidates = make([]discover.DiscoverHotCandidate, 0, len(rawCandidates))
 	adjustments := make(map[string]float64)
 	for _, candidate := range rawCandidates {
 		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 		}
 		adjustment, ok := adjustments[candidate.CommunityDID]
 		if !ok {
@@ -329,21 +363,21 @@ func (r *postgresDiscoverRepo) createDiscoverHotSnapshot(ctx context.Context, vi
 		if candidate.Hosted {
 			hostedBonus = discover.HostedCommunityBonus(r.cursorSecret, candidate.URI)
 		}
-		candidate.BaseRank = discover.DiscoverHotRank(candidate.Score, candidate.CreatedAt, rankingTime, adjustment, hostedBonus)
+		candidate.BaseRank = discover.DiscoverHotRank(candidate.Score, candidate.CreatedAt, rankingTime, adjustment, hostedBonus, away)
 		if math.IsNaN(candidate.BaseRank) || math.IsInf(candidate.BaseRank, 0) {
-			return 0, nil, fmt.Errorf("nonfinite Discover Hot rank for %s", candidate.URI)
+			return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("nonfinite Discover Hot rank for %s", candidate.URI)
 		}
 		candidates = append(candidates, candidate.DiscoverHotCandidate)
 	}
 
 	var storedCandidates int64
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM discover_hot_candidates`).Scan(&storedCandidates); err != nil {
-		return 0, nil, fmt.Errorf("count stored Discover Hot candidates: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("count stored Discover Hot candidates: %w", err)
 	}
 	storedCandidateLimit := int64(r.effectiveDiscoverHotStoredCandidateLimit())
 	additionalCandidates := int64(len(candidates))
 	if storedCandidates > storedCandidateLimit || additionalCandidates > storedCandidateLimit-storedCandidates {
-		return 0, nil, fmt.Errorf("Discover Hot stored candidate limit exceeded: %w", discover.ErrDiscoverUnavailable)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("Discover Hot stored candidate limit exceeded: %w", discover.ErrDiscoverUnavailable)
 	}
 
 	err = tx.QueryRowContext(ctx, `
@@ -353,16 +387,16 @@ func (r *postgresDiscoverRepo) createDiscoverHotSnapshot(ctx context.Context, vi
 		RETURNING id
 	`, discoverHotAlgorithmVersion, scope, rankingTime, rankingTime.Add(discoverHotSnapshotLifetime)).Scan(&snapshotID)
 	if err != nil {
-		return 0, nil, fmt.Errorf("store Discover Hot snapshot: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("store Discover Hot snapshot: %w", err)
 	}
 
 	if err = copyDiscoverHotCandidates(ctx, tx, snapshotID, candidates); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, err
 	}
 	if err = tx.Commit(); err != nil {
-		return 0, nil, fmt.Errorf("commit Discover Hot snapshot: %w", err)
+		return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("commit Discover Hot snapshot: %w", err)
 	}
-	return snapshotID, candidates, nil
+	return snapshotID, candidates, rankingTime, away, nil
 }
 
 func releaseDiscoverHotAdvisoryLock(connection *sql.Conn, lockKey int64) error {
@@ -489,6 +523,50 @@ func queryDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, viewerDID strin
 		return nil, fmt.Errorf("iterate Discover Hot candidates: %w", err)
 	}
 	return candidates, nil
+}
+
+// removeSeenDiscoverHotCandidates drops candidates the signed-in viewer has a
+// seen row for. Anonymous viewers have no seen rows.
+func removeSeenDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, candidates []discoverHotRawCandidate, viewerDID string) ([]discoverHotRawCandidate, error) {
+	if viewerDID == "" || len(candidates) == 0 {
+		return candidates, nil
+	}
+	uris := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		uris[i] = candidate.URI
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT post_uri
+		FROM feed_seen_posts
+		WHERE viewer_did = $1
+			AND post_uri = ANY($2)
+	`, viewerDID, pq.Array(uris))
+	if err != nil {
+		return nil, fmt.Errorf("query seen Discover Hot candidates: %w", err)
+	}
+	defer rows.Close()
+
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var uri string
+		if err := rows.Scan(&uri); err != nil {
+			return nil, fmt.Errorf("scan seen Discover Hot candidate: %w", err)
+		}
+		seen[uri] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate seen Discover Hot candidates: %w", err)
+	}
+	if len(seen) == 0 {
+		return candidates, nil
+	}
+	unseen := candidates[:0]
+	for _, candidate := range candidates {
+		if _, ok := seen[candidate.URI]; !ok {
+			unseen = append(unseen, candidate)
+		}
+	}
+	return unseen, nil
 }
 
 func copyDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, snapshotID int64, candidates []discover.DiscoverHotCandidate) error {
@@ -622,22 +700,25 @@ func findDiscoverHotCheckpoint(ctx context.Context, querier discoverHotQuerier, 
 	return checkpointID, err
 }
 
-func loadDiscoverHotCheckpoint(ctx context.Context, tx *sql.Tx, snapshotID, checkpointID int64, viewerDID string) (discover.DiscoverHotSelectionState, error) {
+// loadDiscoverHotCheckpoint returns the checkpoint's selection state and the
+// time the checkpoint was created.
+func loadDiscoverHotCheckpoint(ctx context.Context, tx *sql.Tx, snapshotID, checkpointID int64, viewerDID string) (discover.DiscoverHotSelectionState, time.Time, error) {
 	var (
 		positionsJSON []byte
 		recent        pq.StringArray
+		createdAt     time.Time
 	)
 	err := tx.QueryRowContext(ctx, `
-		SELECT community_positions, recent_communities
+		SELECT community_positions, recent_communities, created_at
 		FROM discover_hot_checkpoints checkpoint
 		WHERE checkpoint.id = $1
 			AND checkpoint.snapshot_id = $2
-	`, checkpointID, snapshotID).Scan(&positionsJSON, &recent)
+	`, checkpointID, snapshotID).Scan(&positionsJSON, &recent, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return discover.DiscoverHotSelectionState{}, discover.ErrInvalidCursor
+		return discover.DiscoverHotSelectionState{}, time.Time{}, discover.ErrInvalidCursor
 	}
 	if err != nil {
-		return discover.DiscoverHotSelectionState{}, err
+		return discover.DiscoverHotSelectionState{}, time.Time{}, err
 	}
 
 	var expiresAt time.Time
@@ -650,28 +731,28 @@ func loadDiscoverHotCheckpoint(ctx context.Context, tx *sql.Tx, snapshotID, chec
 		FOR KEY SHARE
 	`, snapshotID, discoverHotAlgorithmVersion, discoverHotViewerScope(viewerDID)).Scan(&expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return discover.DiscoverHotSelectionState{}, discover.ErrInvalidCursor
+		return discover.DiscoverHotSelectionState{}, time.Time{}, discover.ErrInvalidCursor
 	}
 	if err != nil {
-		return discover.DiscoverHotSelectionState{}, err
+		return discover.DiscoverHotSelectionState{}, time.Time{}, err
 	}
 
 	var databaseNow time.Time
 	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
-		return discover.DiscoverHotSelectionState{}, err
+		return discover.DiscoverHotSelectionState{}, time.Time{}, err
 	}
 	if !expiresAt.After(databaseNow) {
-		return discover.DiscoverHotSelectionState{}, discover.ErrInvalidCursor
+		return discover.DiscoverHotSelectionState{}, time.Time{}, discover.ErrInvalidCursor
 	}
 
 	positions := make(map[string]int)
 	if err := json.Unmarshal(positionsJSON, &positions); err != nil {
-		return discover.DiscoverHotSelectionState{}, err
+		return discover.DiscoverHotSelectionState{}, time.Time{}, err
 	}
 	return discover.DiscoverHotSelectionState{
 		CommunityPositions: positions,
 		RecentCommunities:  append([]string(nil), recent...),
-	}, nil
+	}, createdAt, nil
 }
 
 func pinDiscoverHotSnapshot(ctx context.Context, tx *sql.Tx, snapshotID int64) error {
@@ -684,7 +765,11 @@ func pinDiscoverHotSnapshot(ctx context.Context, tx *sql.Tx, snapshotID int64) e
 	`, snapshotID).Scan(&pinned)
 }
 
-func markExcludedDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, candidates []discover.DiscoverHotCandidate, viewerDID, authorityDID string) error {
+// markExcludedDiscoverHotCandidates marks candidates the viewer can no longer
+// be served. For a signed-in viewer that includes seen posts: every seen row
+// when seenBefore is zero, otherwise only rows first seen before seenBefore,
+// so a cursor page replays the same posts.
+func markExcludedDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, candidates []discover.DiscoverHotCandidate, viewerDID, authorityDID string, seenBefore time.Time) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -695,8 +780,20 @@ func markExcludedDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, candidat
 	}
 	visJoin, visWhere := visiblePostsJoin(2, 3)
 	viewerFilter := ""
+	args := []any{pq.Array(uris), viewerDID, authorityDID}
 	if viewerDID != "" {
 		viewerFilter = viewerBlockFilters(2, aggregateSurface)
+		seenBound := ""
+		if !seenBefore.IsZero() {
+			args = append(args, seenBefore)
+			seenBound = ` AND seen.first_seen_at < $4`
+		}
+		viewerFilter += `
+			AND NOT EXISTS (
+				SELECT 1 FROM feed_seen_posts seen
+				WHERE seen.viewer_did = $2
+					AND seen.post_uri = p.uri` + seenBound + `
+			)`
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT p.uri
@@ -707,7 +804,7 @@ func markExcludedDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, candidat
 			AND `+visWhere+`
 			AND NOT `+communityRemovedSQL("p.community_did", "$3")+`
 			`+viewerFilter+`
-	`, pq.Array(uris), viewerDID, authorityDID)
+	`, args...)
 	if err != nil {
 		return err
 	}

@@ -141,6 +141,7 @@ func run() error {
 	startDiscoverHotCleanupJob(backgroundCtx, &backgroundWG, app.discoverHotStateCleaner,
 		discoverHotCleanupInterval, discoverHotCleanupDerivedRowBatchSize)
 	startNotificationRetentionJob(backgroundCtx, &backgroundWG, app.notificationRetentionSweeper, notificationRetentionInterval)
+	startSeenPostsRetentionJob(backgroundCtx, &backgroundWG, app.seenPostsRetentionSweeper, seenPostsRetentionInterval)
 	startCommunitySignalJobs(backgroundCtx, &backgroundWG, app.communitySignals, app.communitySignalConfig.SweepInterval)
 	startModerationIdempotencySweepJob(backgroundCtx, &backgroundWG,
 		postgresRepo.NewModerationRepository(db), moderationIdempotencySweepInterval)

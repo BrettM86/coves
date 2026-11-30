@@ -35,6 +35,10 @@ func TestMigration048DiscoverHotSnapshots(t *testing.T) {
 	_, err := db.ExecContext(ctx, `CREATE TABLE discover_hot_migration_sentinel (id BIGINT PRIMARY KEY)`)
 	require.NoError(t, err)
 
+	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
+		"102 (discover hot viewer sessions) must be rolled back first")
+	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
+		"101 (feed seen posts) must be rolled back first")
 	require.EqualValues(t, 100, testkit.MigrateDownOne(t, db, 100),
 
 		"100 (classification partial results) must be rolled back first")

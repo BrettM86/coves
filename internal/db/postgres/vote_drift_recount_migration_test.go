@@ -80,6 +80,10 @@ func TestMigration040_RecountsVoteDriftAndSweepsLegacyOrphans(t *testing.T) {
 	// point of a repair migration and cannot be observed by seeding after it has
 	// run. Asserting the version that came off is the tripwire that keeps this
 	// pointed at 040 when later migrations land.
+	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
+		"102 (discover hot viewer sessions) must be rolled back first")
+	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
+		"101 (feed seen posts) must be rolled back first")
 	require.EqualValues(t, 100, testkit.MigrateDownOne(t, db, 100),
 		"100 (classification partial results) must be rolled back first")
 	require.EqualValues(t, 99, testkit.MigrateDownOne(t, db, 99),

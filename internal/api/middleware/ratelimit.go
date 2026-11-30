@@ -9,11 +9,15 @@ import (
 	"time"
 )
 
-// RateLimiter is a simple in-memory token-bucket-style limiter keyed by client IP.
-// For multi-replica deploys, swap in a Redis-backed implementation.
+// RateLimiter is a simple in-memory token-bucket-style limiter keyed by client
+// IP, or by viewer DID for a DID limiter. For multi-replica deploys, swap in a
+// Redis-backed implementation.
 type RateLimiter struct {
 	clients map[string]*clientLimit
 	stop    chan struct{}
+	// keyByDID keys the budget on the viewer DID in the request context. A
+	// request with no DID falls back to its client IP.
+	keyByDID bool
 	// now reads the wall clock. Production always gets time.Now; the seam
 	// exists because a rate-limit window is a deadline, and a test that waits
 	// out a real one is slow at best and flaky at worst. See
@@ -64,6 +68,23 @@ func newRateLimiterWithClock(name string, requests int, window time.Duration, no
 	return rl
 }
 
+// NewNamedDIDRateLimiter creates a rate limiter keyed by the viewer DID in the
+// request context, tagging its 429 logs with name.
+// It must run after RequireAuth; a request with no DID is keyed by client IP.
+func NewNamedDIDRateLimiter(name string, requests int, window time.Duration) *RateLimiter {
+	return newDIDRateLimiterWithClock(name, requests, window, func() time.Time {
+		return time.Now().UTC()
+	})
+}
+
+// newDIDRateLimiterWithClock is NewNamedDIDRateLimiter with the clock supplied.
+// Test-only, like newRateLimiterWithClock.
+func newDIDRateLimiterWithClock(name string, requests int, window time.Duration, now func() time.Time) *RateLimiter {
+	rl := newRateLimiterWithClock(name, requests, window, now)
+	rl.keyByDID = true
+	return rl
+}
+
 // Stop terminates the background cleanup goroutine. Safe to call multiple times.
 // Production limiters live for process lifetime and never need Stop; tests must
 // call it (typically via t.Cleanup) to avoid leaking goroutines.
@@ -76,18 +97,31 @@ func (rl *RateLimiter) Stop() {
 // Middleware returns a rate limiting middleware.
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clientID := GetClientIP(r)
+		clientIP := GetClientIP(r)
+		clientID := clientIP
+		if rl.keyByDID {
+			// DIDs start with "did:" and IPs never do, so the two key spaces
+			// cannot collide.
+			if did := GetUserDID(r); strings.HasPrefix(did, "did:") {
+				clientID = did
+			}
+		}
 
 		if !rl.allow(clientID) {
 			// Security event: log every 429 so abuse is observable.
 			// Includes path so an operator can distinguish bot probes from a hot user.
-			slog.Warn("rate limit exceeded",
+			attrs := []any{
 				slog.String("limiter", rl.name),
-				slog.String("client_ip", clientID),
 				slog.String("path", r.URL.Path),
 				slog.Int("limit", rl.requests),
 				slog.Duration("window", rl.window),
-			)
+			}
+			// A DID-keyed bucket logs no identity: the DID next to the IP
+			// would tie an account to its address on every rejection.
+			if clientID == clientIP {
+				attrs = append(attrs, slog.String("client_ip", clientIP))
+			}
+			slog.Warn("rate limit exceeded", attrs...)
 			http.Error(w, "Rate limit exceeded. Please try again later.", http.StatusTooManyRequests)
 			return
 		}

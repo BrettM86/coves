@@ -169,7 +169,8 @@ func decodeGeneratorViews(t *testing.T, rec *httptest.ResponseRecorder) map[stri
 }
 
 // Expected generatorView JSON objects. reflect.DeepEqual against these
-// requires acceptsInteractions to be present as false, and description to be
+// requires acceptsInteractions to be present (true on the post builtins, false
+// on the comment builtins and the hand-built extra), and description to be
 // absent where it is not listed.
 var (
 	hotView = map[string]any{
@@ -179,7 +180,7 @@ var (
 		"description":         "Popular posts ranked by score, with newer posts favored over older ones",
 		"kind":                "posts",
 		"scopes":              []any{"home", "community"},
-		"acceptsInteractions": false,
+		"acceptsInteractions": true,
 	}
 	newView = map[string]any{
 		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/new",
@@ -188,7 +189,7 @@ var (
 		"description":         "The newest posts first",
 		"kind":                "posts",
 		"scopes":              []any{"home", "community", "all"},
-		"acceptsInteractions": false,
+		"acceptsInteractions": true,
 	}
 	topView = map[string]any{
 		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/top",
@@ -197,7 +198,7 @@ var (
 		"description":         "The highest-scoring posts within the chosen timeframe",
 		"kind":                "posts",
 		"scopes":              []any{"home", "community", "all"},
-		"acceptsInteractions": false,
+		"acceptsInteractions": true,
 	}
 	discoverHotView = map[string]any{
 		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/discover-hot",
@@ -206,7 +207,7 @@ var (
 		"description":         "Popular posts from every community, ranked by score with newer posts favored and communities mixed",
 		"kind":                "posts",
 		"scopes":              []any{"all"},
-		"acceptsInteractions": false,
+		"acceptsInteractions": true,
 	}
 	extraView = map[string]any{
 		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/extra",
@@ -216,7 +217,48 @@ var (
 		"scopes":              []any{"community"},
 		"acceptsInteractions": false,
 	}
+	commentsHotView = map[string]any{
+		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/comments-hot",
+		"did":                 "did:web:instance.test",
+		"displayName":         "Hot",
+		"description":         "Popular comments ranked by score, with newer comments favored over older ones",
+		"kind":                "comments",
+		"scopes":              []any{"thread"},
+		"acceptsInteractions": false,
+	}
+	commentsTopView = map[string]any{
+		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/comments-top",
+		"did":                 "did:web:instance.test",
+		"displayName":         "Top",
+		"description":         "The highest-scoring comments within the chosen timeframe",
+		"kind":                "comments",
+		"scopes":              []any{"thread"},
+		"acceptsInteractions": false,
+	}
+	commentsNewView = map[string]any{
+		"uri":                 "at://did:web:instance.test/social.coves.feed.generator/comments-new",
+		"did":                 "did:web:instance.test",
+		"displayName":         "New",
+		"description":         "The newest comments first",
+		"kind":                "comments",
+		"scopes":              []any{"thread"},
+		"acceptsInteractions": false,
+	}
 )
+
+// sevenBuiltinRegistry registers the four post builtins and the three comment
+// builtins.
+func sevenBuiltinRegistry() *feedgen.Registry {
+	return feedgen.NewRegistry(testInstanceDID,
+		feedgen.HotBuiltin(nil),
+		feedgen.NewBuiltin(nil),
+		feedgen.TopBuiltin(nil),
+		feedgen.DiscoverHotBuiltin(nil),
+		feedgen.CommentsHotBuiltin(nil),
+		feedgen.CommentsTopBuiltin(nil),
+		feedgen.CommentsNewBuiltin(nil),
+	)
+}
 
 func TestGetFeedGenerators_Views(t *testing.T) {
 	tests := []struct {
@@ -230,6 +272,17 @@ func TestGetFeedGenerators_Views(t *testing.T) {
 			registry:  fourBuiltinRegistry(),
 			requested: []string{hotFeedURI, newFeedURI, topFeedURI, discoverHotFeedURI},
 			want:      []map[string]any{hotView, newView, topView, discoverHotView},
+		},
+		{
+			name:     "post builtins accept interactions and comment builtins do not",
+			registry: sevenBuiltinRegistry(),
+			requested: []string{
+				hotFeedURI, newFeedURI, topFeedURI, discoverHotFeedURI,
+				"at://did:web:instance.test/social.coves.feed.generator/comments-hot",
+				"at://did:web:instance.test/social.coves.feed.generator/comments-top",
+				"at://did:web:instance.test/social.coves.feed.generator/comments-new",
+			},
+			want: []map[string]any{hotView, newView, topView, discoverHotView, commentsHotView, commentsTopView, commentsNewView},
 		},
 		{
 			name:      "unknown uri is omitted",

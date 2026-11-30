@@ -27,6 +27,10 @@ func TestMigration046DownRestoresUsableEncryptionKey(t *testing.T) {
 	db := testkit.DB(t)
 	assert.False(t, credentialReencryptKeyTable(t, db).Valid,
 		"migration 046 Up must drop encryption_keys before its Down behavior can be tested")
+	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
+		"102 (discover hot viewer sessions) must be rolled back first")
+	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
+		"101 (feed seen posts) must be rolled back first")
 	require.EqualValues(t, 100, testkit.MigrateDownOne(t, db, 100),
 		"100 (classification partial results) must be rolled back first")
 	require.EqualValues(t, 99, testkit.MigrateDownOne(t, db, 99),
@@ -491,6 +495,10 @@ func TestCredentialReencryptRejectsLegacyRowsAfterEncryptionKeysDropped(t *testi
 func credentialReencryptVersion45Database(t *testing.T) *sql.DB {
 	t.Helper()
 	db := testkit.DB(t)
+	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
+		"102 (discover hot viewer sessions) must be rolled back first")
+	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
+		"101 (feed seen posts) must be rolled back first")
 	require.EqualValues(t, 100, testkit.MigrateDownOne(t, db, 100),
 		"100 (classification partial results) must be rolled back first")
 	require.EqualValues(t, 99, testkit.MigrateDownOne(t, db, 99),

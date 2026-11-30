@@ -21,24 +21,26 @@ type Builtin struct {
 // HotBuiltin is the instance's Hot feed for the home and community scopes.
 func HotBuiltin(gen PostGenerator) Builtin {
 	return Builtin{
-		RKey:        "hot",
-		DisplayName: "Hot",
-		Description: "Popular posts ranked by score, with newer posts favored over older ones",
-		Kind:        KindPosts,
-		Scopes:      []string{ScopeHome, ScopeCommunity},
-		Generator:   gen,
+		RKey:                "hot",
+		DisplayName:         "Hot",
+		Description:         "Popular posts ranked by score, with newer posts favored over older ones",
+		Kind:                KindPosts,
+		Scopes:              []string{ScopeHome, ScopeCommunity},
+		Generator:           gen,
+		AcceptsInteractions: true,
 	}
 }
 
 // NewBuiltin is the instance's New feed for the home, community and all scopes.
 func NewBuiltin(gen PostGenerator) Builtin {
 	return Builtin{
-		RKey:        "new",
-		DisplayName: "New",
-		Description: "The newest posts first",
-		Kind:        KindPosts,
-		Scopes:      []string{ScopeHome, ScopeCommunity, ScopeAll},
-		Generator:   gen,
+		RKey:                "new",
+		DisplayName:         "New",
+		Description:         "The newest posts first",
+		Kind:                KindPosts,
+		Scopes:              []string{ScopeHome, ScopeCommunity, ScopeAll},
+		Generator:           gen,
+		AcceptsInteractions: true,
 	}
 }
 
@@ -46,12 +48,13 @@ func NewBuiltin(gen PostGenerator) Builtin {
 // ranks within the request's timeframe.
 func TopBuiltin(gen PostGenerator) Builtin {
 	return Builtin{
-		RKey:        "top",
-		DisplayName: "Top",
-		Description: "The highest-scoring posts within the chosen timeframe",
-		Kind:        KindPosts,
-		Scopes:      []string{ScopeHome, ScopeCommunity, ScopeAll},
-		Generator:   gen,
+		RKey:                "top",
+		DisplayName:         "Top",
+		Description:         "The highest-scoring posts within the chosen timeframe",
+		Kind:                KindPosts,
+		Scopes:              []string{ScopeHome, ScopeCommunity, ScopeAll},
+		Generator:           gen,
+		AcceptsInteractions: true,
 	}
 }
 
@@ -59,12 +62,13 @@ func TopBuiltin(gen PostGenerator) Builtin {
 // generator hydrates its own pages.
 func DiscoverHotBuiltin(gen HydratedPostGenerator) Builtin {
 	return Builtin{
-		RKey:              "discover-hot",
-		DisplayName:       "Discover",
-		Description:       "Popular posts from every community, ranked by score with newer posts favored and communities mixed",
-		Kind:              KindPosts,
-		Scopes:            []string{ScopeAll},
-		HydratedGenerator: gen,
+		RKey:                "discover-hot",
+		DisplayName:         "Discover",
+		Description:         "Popular posts from every community, ranked by score with newer posts favored and communities mixed",
+		Kind:                KindPosts,
+		Scopes:              []string{ScopeAll},
+		HydratedGenerator:   gen,
+		AcceptsInteractions: true,
 	}
 }
 

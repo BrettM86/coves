@@ -16,7 +16,7 @@ import (
 // naming the instance DID, its at-uri is built from the instance DID and
 // resolves back to it, and the registry's builtin set (what the ensure step
 // publishes) carries it. Hot serves home and community; New and Top also serve
-// all; Discover Hot serves only all.
+// all; Discover Hot serves only all. Every post builtin accepts interactions.
 func TestRegistry_HotRecordAndURI(t *testing.T) {
 	generator := &scriptedGenerator{}
 	discoverHot := &scriptedHydratedGenerator{}
@@ -61,7 +61,7 @@ func TestRegistry_HotRecordAndURI(t *testing.T) {
 			} else if builtin.Generator != feedgen.PostGenerator(generator) {
 				t.Errorf("%s builtin does not carry the generator it was built with", tc.rkey)
 			}
-			assertBuiltinRecordAndURI(t, registry, validator, builtin, tc.rkey, tc.wantURI, tc.wantDisplay, "posts", tc.wantScopes)
+			assertBuiltinRecordAndURI(t, registry, validator, builtin, tc.rkey, tc.wantURI, tc.wantDisplay, "posts", tc.wantScopes, true)
 		})
 	}
 }
@@ -115,7 +115,7 @@ func TestRegistry_CommentBuiltinsRecordAndURI(t *testing.T) {
 			if builtin.Generator != nil || builtin.HydratedGenerator != nil {
 				t.Errorf("%s builtin carries a post generator; want only the comment generator", tc.rkey)
 			}
-			assertBuiltinRecordAndURI(t, registry, validator, builtin, tc.rkey, tc.wantURI, tc.wantDisplay, "comments", []string{"thread"})
+			assertBuiltinRecordAndURI(t, registry, validator, builtin, tc.rkey, tc.wantURI, tc.wantDisplay, "comments", []string{"thread"}, false)
 		})
 	}
 }
@@ -128,7 +128,7 @@ func builtinRKeys(builtins []feedgen.Builtin) []string {
 	return rkeys
 }
 
-func assertBuiltinRecordAndURI(t *testing.T, registry *feedgen.Registry, validator *validation.LexiconValidator, builtin feedgen.Builtin, rkey, wantURI, wantDisplay, wantKind string, wantScopes []string) {
+func assertBuiltinRecordAndURI(t *testing.T, registry *feedgen.Registry, validator *validation.LexiconValidator, builtin feedgen.Builtin, rkey, wantURI, wantDisplay, wantKind string, wantScopes []string, wantAcceptsInteractions bool) {
 	t.Helper()
 
 	if got := registry.URI(rkey); got != wantURI {
@@ -184,8 +184,8 @@ func assertBuiltinRecordAndURI(t *testing.T, registry *feedgen.Registry, validat
 	if !reflect.DeepEqual(decoded.Scopes, wantScopes) {
 		t.Errorf("scopes = %v, want %v", decoded.Scopes, wantScopes)
 	}
-	if decoded.AcceptsInteractions {
-		t.Errorf("acceptsInteractions = true, want false")
+	if decoded.AcceptsInteractions != wantAcceptsInteractions {
+		t.Errorf("acceptsInteractions = %t, want %t", decoded.AcceptsInteractions, wantAcceptsInteractions)
 	}
 	parsed, err := time.Parse(time.RFC3339, decoded.CreatedAt)
 	if err != nil {

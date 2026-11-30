@@ -218,6 +218,30 @@ func TestLexiconFeedGeneratorDeclarations(t *testing.T) {
 			names)
 	})
 
+	// sendInteractions is served: it declares UnknownFeed, no longer says it
+	// is not served, and keeps the 100-item cap out of the published schema
+	// (a maxLength would fail the breaking-change check).
+	t.Run("sendInteractions served", func(t *testing.T) {
+		document := feedLexiconDocument(t, "sendInteractions")
+		main := definitionMap(t, document, "main")
+		rawErrors, ok := main["errors"].([]interface{})
+		assert.True(t, ok, "sendInteractions must declare its errors")
+		names := make([]string, 0, len(rawErrors))
+		for _, rawError := range rawErrors {
+			declared, ok := rawError.(map[string]interface{})
+			require.True(t, ok, "sendInteractions has a malformed error declaration")
+			name, _ := declared["name"].(string)
+			names = append(names, name)
+		}
+		assert.Contains(t, names, "UnknownFeed")
+
+		description, _ := main["description"].(string)
+		assert.NotContains(t, description, "not served")
+
+		interactions := lookupDeclaration(t, document, []string{"defs", "input", "properties", "interactions"})
+		assert.NotContains(t, interactions, "maxLength")
+	})
+
 	// community.comment.getComments takes a comment feed; sort stays as the
 	// deprecated alias.
 	t.Run("getComments feed", func(t *testing.T) {

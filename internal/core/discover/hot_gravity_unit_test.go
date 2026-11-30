@@ -36,7 +36,7 @@ func TestDiscoverHotRankUsesGravityPointEight(t *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		got := DiscoverHotRank(testCase.score, rankingTime.Add(-testCase.age), rankingTime, testCase.adjustment, testCase.bonus)
+		got := DiscoverHotRank(testCase.score, rankingTime.Add(-testCase.age), rankingTime, testCase.adjustment, testCase.bonus, DiscoverHotAwayWindow{})
 		assert.InEpsilonf(t, testCase.want, got, gravityRelativeTolerance,
 			"%s: rank must decay as (ageHours + 2)^0.8", testCase.name)
 	}
@@ -49,8 +49,8 @@ func TestDiscoverHotRankPopularFewHourOldPostOutranksFreshUnvotedPost(t *testing
 	t.Parallel()
 
 	rankingTime := time.Date(2026, time.November, 6, 12, 0, 0, 0, time.UTC)
-	popular := DiscoverHotRank(450, rankingTime.Add(-5*time.Hour-30*time.Minute), rankingTime, 1, 0)
-	fresh := DiscoverHotRank(0, rankingTime, rankingTime, 1, 0)
+	popular := DiscoverHotRank(450, rankingTime.Add(-5*time.Hour-30*time.Minute), rankingTime, 1, 0, DiscoverHotAwayWindow{})
+	fresh := DiscoverHotRank(0, rankingTime, rankingTime, 1, 0, DiscoverHotAwayWindow{})
 
 	// (1 + ln 451) / 7.5^0.8 and 1 / 2^0.8
 	assert.InEpsilon(t, 1.4187641601957917, popular, gravityRelativeTolerance)

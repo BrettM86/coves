@@ -22,6 +22,18 @@ const (
 	hostedCommunityBonusDomainLabel = "discover-hot-hosted-bonus\x00"
 )
 
+const (
+	// DiscoverHotAwayCreditCap bounds how much of a post's age one absence can
+	// forgive. It is also the length of a first visit's away window.
+	DiscoverHotAwayCreditCap = 20 * time.Hour
+	// DiscoverHotSessionGap is the request gap after which a viewer's next
+	// Discover Hot request starts a new session.
+	DiscoverHotSessionGap = 30 * time.Minute
+	// DiscoverHotSessionWriteThrottle is the minimum interval between
+	// last_request_at updates within a session.
+	DiscoverHotSessionWriteThrottle = time.Minute
+)
+
 func communityReference(scoresByCommunity map[string][]int) (float64, bool) {
 	means := make([]float64, 0, len(scoresByCommunity))
 	for _, scores := range scoresByCommunity {
@@ -73,7 +85,10 @@ func discoverHotRank(score int, createdAt, rankingTime time.Time, communityAdjus
 	if ageHours < 0 {
 		ageHours = 0
 	}
+	return discoverHotRankAtAge(score, ageHours, communityAdjustment, hostedBonus)
+}
 
+func discoverHotRankAtAge(score int, ageHours, communityAdjustment, hostedBonus float64) float64 {
 	numerator := 1.0
 	switch {
 	case score > 0:
@@ -96,10 +111,43 @@ func discoverHotRank(score int, createdAt, rankingTime time.Time, communityAdjus
 	return numerator / math.Pow(ageHours+2, discoverHotGravity)
 }
 
+// DiscoverHotAwayWindow is a viewer's latest absence; the zero value gives no credit.
+type DiscoverHotAwayWindow struct {
+	Start, End time.Time
+}
+
 // DiscoverHotRank returns the normalized, freshness-decayed base rank, including
 // the hosted-community bonus for posts that are not negatively scored.
-func DiscoverHotRank(score int, createdAt, rankingTime time.Time, communityAdjustment, hostedBonus float64) float64 {
-	return discoverHotRank(score, createdAt, rankingTime, communityAdjustment, hostedBonus)
+//
+// For a post scored at least 0, the part of its life [createdAt, rankingTime]
+// that falls inside the away window, capped at DiscoverHotAwayCreditCap, is
+// subtracted from its age. Negative scores and the zero window rank exactly as
+// version 3.
+func DiscoverHotRank(score int, createdAt, rankingTime time.Time, communityAdjustment, hostedBonus float64, away DiscoverHotAwayWindow) float64 {
+	credit := awayCredit(createdAt, rankingTime, away)
+	if score < 0 || credit <= 0 {
+		return discoverHotRank(score, createdAt, rankingTime, communityAdjustment, hostedBonus)
+	}
+
+	ageHours := max(rankingTime.Sub(createdAt)-credit, 0).Hours()
+	return discoverHotRankAtAge(score, ageHours, communityAdjustment, hostedBonus)
+}
+
+// awayCredit returns the capped overlap of [createdAt, rankingTime] with the away window.
+func awayCredit(createdAt, rankingTime time.Time, away DiscoverHotAwayWindow) time.Duration {
+	if away.Start.IsZero() && away.End.IsZero() {
+		return 0
+	}
+
+	start := createdAt
+	if away.Start.After(start) {
+		start = away.Start
+	}
+	end := rankingTime
+	if away.End.Before(end) {
+		end = away.End
+	}
+	return min(max(end.Sub(start), 0), DiscoverHotAwayCreditCap)
 }
 
 // HostedCommunityBonus returns the deterministic numerator bonus for a post in

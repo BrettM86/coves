@@ -49,6 +49,19 @@ const storedStaleDescriptionRecord = `{
 	"createdAt": "2026-01-02T03:04:05.000Z"
 }`
 
+// storedDiscoverHotNoInteractionsRecord is the discover-hot record as published
+// before the post builtins accepted interactions.
+const storedDiscoverHotNoInteractionsRecord = `{
+	"$type": "social.coves.feed.generator",
+	"did": "did:web:instance.test",
+	"displayName": "Discover",
+	"description": "Popular posts from every community, ranked by score with newer posts favored and communities mixed",
+	"kind": "posts",
+	"scopes": ["all"],
+	"acceptsInteractions": false,
+	"createdAt": "2026-01-02T03:04:05.000Z"
+}`
+
 const storedCID = "bafyreistoredrecordcid"
 
 type getResult struct {
@@ -122,7 +135,10 @@ func TestEnsureBuiltinRecords(t *testing.T) {
 		description string
 		// createdAt is either the literal stored string or "" to mean "equals now".
 		createdAt string
+		// acceptsInteractions, when non-nil, is the record's required value.
+		acceptsInteractions *bool
 	}
+	accepts := true
 
 	tests := []struct {
 		name     string
@@ -155,6 +171,14 @@ func TestEnsureBuiltinRecords(t *testing.T) {
 				return map[string]getResult{"test-feed": {resp: storedRecord(t, storedStaleDescriptionRecord)}}
 			},
 			wantPuts: []expectedPut{{rkey: "test-feed", swap: storedCID, description: "Posts for the ensure test", createdAt: storedCreatedAt}},
+		},
+		{
+			name:     "post builtin record stored with acceptsInteractions false is rewritten",
+			builtins: []feedgen.Builtin{feedgen.DiscoverHotBuiltin(&scriptedHydratedGenerator{})},
+			gets: func(t *testing.T) map[string]getResult {
+				return map[string]getResult{"discover-hot": {resp: storedRecord(t, storedDiscoverHotNoInteractionsRecord)}}
+			},
+			wantPuts: []expectedPut{{rkey: "discover-hot", swap: storedCID, createdAt: storedCreatedAt, acceptsInteractions: &accepts}},
 		},
 		{
 			name:     "GetRecord failure skips that builtin, returns an error, and still ensures the next",
@@ -224,6 +248,9 @@ func TestEnsureBuiltinRecords(t *testing.T) {
 				}
 				if want.description != "" && put.record["description"] != want.description {
 					t.Errorf("PutRecord(%q) description = %v, want %q", want.rkey, put.record["description"], want.description)
+				}
+				if want.acceptsInteractions != nil && put.record["acceptsInteractions"] != *want.acceptsInteractions {
+					t.Errorf("PutRecord(%q) acceptsInteractions = %v, want %t", want.rkey, put.record["acceptsInteractions"], *want.acceptsInteractions)
 				}
 				gotCreatedAt, _ := put.record["createdAt"].(string)
 				if want.createdAt != "" {

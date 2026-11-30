@@ -94,6 +94,10 @@ func TestModerationMigration072_AccountSubjectShape(t *testing.T) {
 // action under 071 and reads it back unchanged after 072 applies.
 func TestModerationMigration072_KeepsRecordSubjectActions(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
+		"102 (discover hot viewer sessions) must be rolled back first")
+	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
+		"101 (feed seen posts) must be rolled back first")
 	require.EqualValues(t, 100, testkit.MigrateDownOne(t, db, 100),
 		"100 (classification partial results) must be rolled back first")
 	require.EqualValues(t, 99, testkit.MigrateDownOne(t, db, 99),

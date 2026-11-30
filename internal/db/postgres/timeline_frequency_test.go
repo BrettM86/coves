@@ -41,7 +41,7 @@ func TestTimelineWeightedHotRankSQL_EvaluatesPerLevelAndSign(t *testing.T) {
 		{level: 5, multiplier: 2.0},
 	}
 	for _, score := range []int{5, -3} {
-		neutral := discover.DiscoverHotRank(score, createdAt, rankingTime, 1, 0)
+		neutral := discover.DiscoverHotRank(score, createdAt, rankingTime, 1, 0, discover.DiscoverHotAwayWindow{})
 		for _, level := range multipliers {
 			t.Run(fmt.Sprintf("level %d score %d", level.level, score), func(t *testing.T) {
 				want := neutral * level.multiplier

@@ -145,6 +145,7 @@ func TestDiscoverRepo_HotPersistedBaseRankCarriesHostedCommunityBonus(t *testing
 	// cannot reuse the anonymous snapshot and has to build its own.
 	const viewerDID = "did:plc:hotbonusviewer"
 	createTestUser(t, db, "hotbonusviewer.test", viewerDID)
+	seedZeroCreditDiscoverHotSession(t, db, viewerDID)
 	readDiscoverHotRoot(t, NewDiscoverRepository(db, hostedBonusCursorSecret), "", 10)
 	anonymous := readPersistedDiscoverHotSnapshot(t, db, "")
 	readDiscoverHotRoot(t, NewDiscoverRepository(db, hostedBonusCursorSecret), viewerDID, 10)
@@ -156,7 +157,7 @@ func TestDiscoverRepo_HotPersistedBaseRankCarriesHostedCommunityBonus(t *testing
 			stored, ok := snapshot.baseRanks[post.uri]
 			require.Truef(t, ok, "snapshot %d is missing candidate %s", snapshot.id, post.uri)
 			want := discover.DiscoverHotRank(post.score, post.createdAt, snapshot.rankingTime,
-				neutralCommunityAdjustment, post.bonus)
+				neutralCommunityAdjustment, post.bonus, discover.DiscoverHotAwayWindow{})
 			assert.InEpsilonf(t, want, stored, hostedBonusRankTolerance,
 				"snapshot %d stored the wrong base rank for %s: %s", snapshot.id, post.uri, post.reason)
 		}
@@ -212,6 +213,7 @@ func TestDiscoverRepo_HotHostedBonusIsKeyedByTheCursorSecret(t *testing.T) {
 	// snapshot and the second secret would never build anything.
 	const viewerDID = "did:plc:hotbonuskeyedviewer"
 	createTestUser(t, db, "hotbonuskeyedviewer.test", viewerDID)
+	seedZeroCreditDiscoverHotSession(t, db, viewerDID)
 
 	readDiscoverHotRoot(t, NewDiscoverRepository(db, firstSecret), "", 10)
 	firstSnapshot := readPersistedDiscoverHotSnapshot(t, db, "")
@@ -232,9 +234,9 @@ func TestDiscoverRepo_HotHostedBonusIsKeyedByTheCursorSecret(t *testing.T) {
 		require.Truef(t, ok, "snapshot %d is missing candidate %s", build.snapshot.id, uri)
 
 		own := discover.DiscoverHotRank(0, createdAt, build.snapshot.rankingTime,
-			neutralCommunityAdjustment, discover.HostedCommunityBonus(build.secret, uri))
+			neutralCommunityAdjustment, discover.HostedCommunityBonus(build.secret, uri), discover.DiscoverHotAwayWindow{})
 		other := discover.DiscoverHotRank(0, createdAt, build.snapshot.rankingTime,
-			neutralCommunityAdjustment, discover.HostedCommunityBonus(build.otherSecret, uri))
+			neutralCommunityAdjustment, discover.HostedCommunityBonus(build.otherSecret, uri), discover.DiscoverHotAwayWindow{})
 
 		assert.InEpsilonf(t, own, stored, hostedBonusRankTolerance,
 			"the %s snapshot must rank the post under the cursor secret ITS repository was built with", build.name)
@@ -244,6 +246,22 @@ func TestDiscoverRepo_HotHostedBonusIsKeyedByTheCursorSecret(t *testing.T) {
 
 	assert.NotEqual(t, firstSnapshot.baseRanks[uri], secondSnapshot.baseRanks[uri],
 		"two repositories holding different cursor secrets must not agree on one post's base rank")
+}
+
+// seedZeroCreditDiscoverHotSession gives a signed-in viewer an ongoing session
+// with an empty away window, so the hosted bonus stays the only thing that
+// separates a stored rank from the zero-credit oracle. Without it the viewer's
+// first read would earn first-visit away credit. last_request_at one minute ago
+// keeps the read inside the session, and previous_session_end = session_start
+// makes the window [previous_session_end, session_start] empty.
+func seedZeroCreditDiscoverHotSession(t *testing.T, db *sql.DB, viewerDID string) {
+	t.Helper()
+
+	_, err := db.ExecContext(context.Background(),
+		`INSERT INTO discover_hot_viewer_sessions (viewer_did, session_start, last_request_at, previous_session_end)
+		 VALUES ($1, now() - interval '1 minute', now() - interval '1 minute', now() - interval '1 minute')`,
+		viewerDID)
+	require.NoError(t, err, "seed a zero-credit Discover Hot session for %s", viewerDID)
 }
 
 // emptyCiphertextCommunity seeds a community whose credential column holds zero

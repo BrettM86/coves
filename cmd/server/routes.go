@@ -155,6 +155,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterFeedRoutes(r, app.feedGeneratorService, app.feedRegistry, app.communityService, app.voteService,
 		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
 	routes.RegisterFeedGeneratorRoutes(r, app.feedRegistry)
+	routes.RegisterSendInteractionsRoute(r, app.feedRegistry, postgresRepo.NewFeedSeenRepository(app.db), app.authMiddleware)
 	routes.RegisterActorRoutes(r, app.postService, app.userService, app.voteService,
 		app.blueskyService, app.commentService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
 

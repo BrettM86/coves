@@ -135,10 +135,12 @@ type declaredRoute struct {
 	path   string
 	auth   authKind
 
-	// rateLimit is the per-client-IP request budget of the route's OWN limiter,
+	// rateLimit is the per-client request budget of the route's OWN limiter,
 	// or 0 when it has none and only the global 100/min limiter in cmd/server
-	// applies. Several routes share one limiter instance; that is why every
-	// probe below uses a distinct synthetic client address.
+	// applies. A client is an address for the IP-keyed limiters and a viewer
+	// DID for the DID-keyed one. Several routes share one limiter instance;
+	// that is why every budget probe below uses a distinct synthetic client
+	// address and a distinct viewer DID.
 	rateLimit int
 
 	// limiterInsideHandler marks the one route whose limiter is not registered
@@ -326,6 +328,10 @@ var declaredRoutes = []declaredRoute{
 	// instance's registered feeds, which are the same for every caller.
 	{http.MethodGet, "/xrpc/social.coves.feed.describeFeedGenerator", authNone, 0, false},
 	{http.MethodGet, "/xrpc/social.coves.feed.getFeedGenerators", authNone, 0, false},
+	// sendInteractions (RegisterSendInteractionsRoute) reports seen posts for
+	// the signed-in viewer, so it requires auth, and its own limiter is keyed
+	// on the viewer DID at 30 per minute.
+	{http.MethodPost, "/xrpc/social.coves.feed.sendInteractions", authRequired, 30, false},
 	{http.MethodGet, "/xrpc/social.coves.actor.getPosts", authOptional, 0, false},
 	{http.MethodGet, "/xrpc/social.coves.actor.getLikes", authRequired, 0, false},
 	{http.MethodGet, "/xrpc/social.coves.actor.getComments", authOptional, 0, false},
@@ -501,6 +507,7 @@ var theRouter = sync.OnceValue(func() builtRouter {
 	feedRegistry := feedgen.NewRegistry("did:plc:testinstance")
 	RegisterFeedRoutes(mux, nil, feedRegistry, nil, nil, nil, auth, moderation.NewAllowlistAuthority(nil), "did:plc:testinstance")
 	RegisterFeedGeneratorRoutes(mux, feedRegistry)
+	RegisterSendInteractionsRoute(mux, feedRegistry, nil, auth)
 	RegisterActorRoutes(mux, nil, nil, nil, nil, nil, auth, moderation.NewAllowlistAuthority(nil), "did:plc:testinstance")
 	RegisterAggregatorRoutes(mux, nil, nil, nil, nil)
 	RegisterAggregatorAPIKeyRoutes(mux, auth, nil, nil)
@@ -591,9 +598,17 @@ func nextClientAddress() string {
 	return fmt.Sprintf("100.64.%d.%d", (n/256)%256, n%256)
 }
 
+// viewerDIDFor is the synthetic viewer DID that travels with a budget probe
+// from clientIP, so a DID-keyed limiter sees a distinct client per probe just
+// as an IP-keyed one does.
+func viewerDIDFor(clientIP string) string {
+	return "did:plc:probe" + strings.ReplaceAll(clientIP, ".", "x")
+}
+
 // probe sends one request through mw and reports whether the handler behind it
-// was reached, and what status came back.
-func probe(mw func(http.Handler) http.Handler, clientIP, bearer string) (reached bool, status int) {
+// was reached, and what status came back. A non-empty viewerDID is put in the
+// request context, as an auth middleware earlier in the chain would.
+func probe(mw func(http.Handler) http.Handler, clientIP, bearer, viewerDID string) (reached bool, status int) {
 	sentinel := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
 		w.WriteHeader(http.StatusTeapot)
@@ -602,6 +617,9 @@ func probe(mw func(http.Handler) http.Handler, clientIP, bearer string) (reached
 	req.Header.Set("X-Real-IP", clientIP)
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if viewerDID != "" {
+		req = req.WithContext(middleware.SetTestUserDID(req.Context(), viewerDID))
 	}
 	rec := httptest.NewRecorder()
 	mw(sentinel).ServeHTTP(rec, req)
@@ -617,20 +635,26 @@ func probe(mw func(http.Handler) http.Handler, clientIP, bearer string) (reached
 // only an OAuth middleware does when a credential IS present: consult the
 // unsealer. Rate limiters are identified last, by running out. Anything left is
 // something else — in this router, CORS.
+//
+// The first two probes carry no viewer DID: RequireAuth must be identified by
+// a request with no credential at all. The budget probes each carry the viewer
+// DID of their client, so a DID-keyed limiter runs out exactly as an IP-keyed
+// one does.
 func classify(mw func(http.Handler) http.Handler, unsealer *probeUnsealer) mwFacts {
-	if reached, status := probe(mw, nextClientAddress(), ""); !reached && status == http.StatusUnauthorized {
+	if reached, status := probe(mw, nextClientAddress(), "", ""); !reached && status == http.StatusUnauthorized {
 		return mwFacts{kind: mwRequireAuth}
 	}
 
 	token := fmt.Sprintf("probe-token-%d", clientAddresses.Add(1))
-	probe(mw, nextClientAddress(), token)
+	probe(mw, nextClientAddress(), token, "")
 	if unsealer.sawToken(token) {
 		return mwFacts{kind: mwOptionalAuth}
 	}
 
 	client := nextClientAddress()
+	viewerDID := viewerDIDFor(client)
 	for sent := 1; sent <= maxBudgetProbe; sent++ {
-		if _, status := probe(mw, client, ""); status == http.StatusTooManyRequests {
+		if _, status := probe(mw, client, "", viewerDID); status == http.StatusTooManyRequests {
 			return mwFacts{kind: mwRateLimit, budget: sent - 1}
 		}
 	}
@@ -802,6 +826,59 @@ func TestRoutes_BudgetsMatchTheDeclaration(t *testing.T) {
 			t.Errorf("%s allows %d requests per client before refusing, but is declared at %d",
 				key, budgets[0], route.rateLimit)
 		}
+	}
+}
+
+// TestRoutes_SendInteractionsAuthenticatesBeforeLimiting requires RequireAuth
+// ahead of sendInteractions' DID-keyed limiter. The limiter keys on the viewer
+// DID that RequireAuth puts in the context, so a limiter that ran first would
+// see no viewer at all.
+func TestRoutes_SendInteractionsAuthenticatesBeforeLimiting(t *testing.T) {
+	t.Parallel()
+	router := theRouter()
+	actual := walkRoutes(t, router.mux)
+
+	key := routeKey{method: http.MethodPost, path: "/xrpc/social.coves.feed.sendInteractions"}
+	chain, registered := actual[key]
+	if !registered {
+		t.Fatalf("%s is not registered", key)
+	}
+	authAt, limiterAt := -1, -1
+	for i, f := range chainFacts(chain, router.unsealer) {
+		switch f.kind {
+		case mwRequireAuth:
+			if authAt == -1 {
+				authAt = i
+			}
+		case mwRateLimit:
+			if limiterAt == -1 {
+				limiterAt = i
+			}
+		}
+	}
+	if authAt == -1 || limiterAt == -1 {
+		t.Fatalf("%s chain has RequireAuth at %d and a rate limiter at %d, want both", key, authAt, limiterAt)
+	}
+	if authAt > limiterAt {
+		t.Errorf("%s runs its rate limiter (position %d) before RequireAuth (position %d)", key, limiterAt, authAt)
+	}
+
+	// The limiter must key on the viewer DID, not the address: one viewer's
+	// budget follows them to a new address, and a second viewer behind the
+	// exhausted address has their own.
+	limiter := chain[limiterAt]
+	addressOne, addressTwo := nextClientAddress(), nextClientAddress()
+	viewerA, viewerB := viewerDIDFor(addressOne), viewerDIDFor(addressTwo)
+	for sent := 1; sent <= sendInteractionsRateLimit; sent++ {
+		if reached, status := probe(limiter, addressOne, "", viewerA); !reached {
+			t.Fatalf("%s request %d from viewer A = %d, want it under the budget of %d", key, sent, status, sendInteractionsRateLimit)
+		}
+	}
+	if _, status := probe(limiter, addressTwo, "", viewerA); status != http.StatusTooManyRequests {
+		t.Errorf("%s exhausted viewer A from a new address = %d, want 429: the budget must follow the DID", key, status)
+	}
+	if reached, status := probe(limiter, addressOne, "", viewerB); !reached {
+		t.Errorf("%s viewer B from viewer A's exhausted address = %d, want it allowed: viewer B has its own budget", key, status)
 	}
 }
 
