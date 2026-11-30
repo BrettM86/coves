@@ -257,7 +257,7 @@ func TestModerationPostConsumerCDNPurgeIncomingCreateCommit(t *testing.T) {
 	applied, err := f.consumer.indexPostIfRevWins(t.Context(), &posts.Post{
 		URI: f.uri, CID: postModerationCIDOne, RKey: f.rkey, AuthorDID: pv2Author, CommunityDID: pv2Community,
 		Embed: &embedJSON, CreatedAt: time.Now(), IndexedAt: time.Now(),
-	}, f.revs[1])
+	}, f.revs[1], false)
 	require.NoError(t, err)
 	assert.False(t, applied, "the incoming create must leave the stored row intact")
 	awaitPostModerationCDNRequest(t, entered)
@@ -493,7 +493,7 @@ func TestModerationPostConsumerAlreadyIndexedCreateBlocksIncomingImages(t *testi
 	applied, err := f.consumer.indexPostIfRevWins(t.Context(), &posts.Post{
 		URI: f.uri, CID: postModerationCIDOne, RKey: f.rkey, AuthorDID: pv2Author, CommunityDID: pv2Community,
 		Embed: &embedJSON, CreatedAt: time.Now(), IndexedAt: time.Now(),
-	}, f.revs[1])
+	}, f.revs[1], false)
 	require.NoError(t, err)
 	assert.False(t, applied, "an existing row must keep its content")
 	indexed, err := f.postRepository.GetRawIndexedRow(t.Context(), f.uri)

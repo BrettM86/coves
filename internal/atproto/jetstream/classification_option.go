@@ -30,8 +30,9 @@ func WithClassificationEnqueuer(e ClassificationEnqueuer, evaluation classificat
 
 // enqueuePostClassificationTx enqueues a post classification job in the
 // indexing transaction tx. createdAt and embedJSON are the incoming record's,
-// for the enqueue age limit. Without an enqueuer it does nothing.
-func (c *PostEventConsumer) enqueuePostClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, authorDID, communityDID string, createdAt time.Time, embedJSON *string, classifiedFieldsChanged bool) error {
+// and authorBridged whether its author is a trusted bridge actor, for the
+// enqueue age limit. Without an enqueuer it does nothing.
+func (c *PostEventConsumer) enqueuePostClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, authorDID, communityDID string, createdAt time.Time, embedJSON *string, classifiedFieldsChanged, authorBridged bool) error {
 	if c.classificationEnqueuer == nil {
 		return nil
 	}
@@ -45,6 +46,7 @@ func (c *PostEventConsumer) enqueuePostClassificationTx(ctx context.Context, tx 
 		Evaluation:   c.classificationEvaluation,
 		CreatedAt:    createdAt,
 		HasImages:    len(images) > 0,
+		Bridged:      authorBridged,
 	}, classifiedFieldsChanged)
 	if err != nil {
 		return fmt.Errorf("enqueue classification for post %s: %w", uri, err)
@@ -80,9 +82,10 @@ func WithCommentClassificationEnqueuer(e ClassificationEnqueuer, evaluation clas
 // enqueueCommentClassificationTx enqueues a comment classification job in the
 // indexing transaction tx. The job's community is the root post's community,
 // empty while the root post is not indexed. createdAt and embedJSON are the
-// incoming record's, for the enqueue age limit. Without an enqueuer it does
+// incoming record's, and commenterBridged whether the commenter is a trusted
+// bridge actor, for the enqueue age limit. Without an enqueuer it does
 // nothing.
-func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, commenterDID, rootURI string, createdAt time.Time, embedJSON *string, classifiedFieldsChanged bool) error {
+func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Context, tx *sql.Tx, uri, cid, commenterDID, rootURI string, createdAt time.Time, embedJSON *string, classifiedFieldsChanged, commenterBridged bool) error {
 	if c.classificationEnqueuer == nil {
 		return nil
 	}
@@ -101,6 +104,7 @@ func (c *CommentEventConsumer) enqueueCommentClassificationTx(ctx context.Contex
 		Evaluation:   c.classificationEvaluation,
 		CreatedAt:    createdAt,
 		HasImages:    len(images) > 0,
+		Bridged:      commenterBridged,
 	}, classifiedFieldsChanged)
 	if err != nil {
 		return fmt.Errorf("enqueue classification for comment %s: %w", uri, err)

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The enqueue age limit applies only to a never-seen subject: one with no job
+// The enqueue age limit applies only to a bridged author's never-seen subject: one with no job
 // under the evaluation other than closed too_old ones. With limits set, a
 // create or classified-field edit of such a subject older than its kind's
 // limit records one job closed too_old and touches nothing else; any other
@@ -64,9 +64,15 @@ func ageSubjectStates(t *testing.T, db *sql.DB, subject repointSubject) []ageJob
 	return states
 }
 
-// ageEnqueue enqueues subject at cid, created at createdAt, through a
-// repository with limits on the fixed clock, and commits.
+// ageEnqueue enqueues subject at cid, created at createdAt, by a bridged
+// author, through a repository with limits on the fixed clock, and commits.
 func ageEnqueue(t *testing.T, db *sql.DB, limits classification.AgeLimits, subject repointSubject, cid string, createdAt time.Time, hasImages, classifiedFieldsChanged bool) {
+	t.Helper()
+	ageEnqueueBy(t, db, limits, subject, cid, createdAt, hasImages, true, classifiedFieldsChanged)
+}
+
+// ageEnqueueBy is ageEnqueue with whether the author is bridged.
+func ageEnqueueBy(t *testing.T, db *sql.DB, limits classification.AgeLimits, subject repointSubject, cid string, createdAt time.Time, hasImages, bridged, classifiedFieldsChanged bool) {
 	t.Helper()
 	ctx := context.Background()
 	repo := NewClassificationRepository(db, classificationInstanceDID).
@@ -83,6 +89,7 @@ func ageEnqueue(t *testing.T, db *sql.DB, limits classification.AgeLimits, subje
 		Evaluation:   repointEvaluation,
 		CreatedAt:    createdAt,
 		HasImages:    hasImages,
+		Bridged:      bridged,
 	}, classifiedFieldsChanged))
 	require.NoError(t, tx.Commit())
 }
@@ -258,5 +265,69 @@ func TestClassificationEnqueueAgeLimitSkipsOnlyNeverSeenSubjects(t *testing.T) {
 			{RecordCID: "bafy-cid-1", Status: classification.StatusQueued},
 			{RecordCID: "bafy-cid-2", Status: classification.StatusClosed, CloseReason: repointSuperseded, AttemptCount: 2, DeferralCount: 1},
 		}, ageSubjectStates(t, db, repointPost), "the closed job is reopened and the pending job is closed superseded")
+	})
+}
+
+// TestClassificationEnqueueAgeLimitAppliesOnlyToBridgedAuthors: a native
+// author's old post or comment is queued whatever its createdAt, because
+// createdAt is author-asserted and a native author could backdate it; the same
+// subject from a bridged author is recorded closed too_old (B1).
+func TestClassificationEnqueueAgeLimitAppliesOnlyToBridgedAuthors(t *testing.T) {
+	cases := []struct {
+		name      string
+		limits    classification.AgeLimits
+		subject   repointSubject
+		hasImages bool
+		bridged   bool
+		want      []ageJobState
+	}{
+		{
+			name: "native old text post", limits: ageTextLimit, subject: repointPost,
+			want: []ageJobState{{RecordCID: "bafy-cid-1", Status: classification.StatusQueued}},
+		},
+		{
+			name: "bridged old text post", limits: ageTextLimit, subject: repointPost, bridged: true,
+			want: []ageJobState{{RecordCID: "bafy-cid-1", Status: classification.StatusClosed, CloseReason: ageTooOld}},
+		},
+		{
+			name: "native old text comment", limits: ageTextLimit, subject: repointComment,
+			want: []ageJobState{{RecordCID: "bafy-cid-1", Status: classification.StatusQueued}},
+		},
+		{
+			name: "bridged old text comment", limits: ageTextLimit, subject: repointComment, bridged: true,
+			want: []ageJobState{{RecordCID: "bafy-cid-1", Status: classification.StatusClosed, CloseReason: ageTooOld}},
+		},
+		{
+			name: "native old image post under an image limit", limits: classification.AgeLimits{ImageMaxAgeDays: 7},
+			subject: repointPost, hasImages: true,
+			want: []ageJobState{{RecordCID: "bafy-cid-1", Status: classification.StatusQueued}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testkit.DB(t)
+
+			ageEnqueueBy(t, db, tc.limits, tc.subject, "bafy-cid-1", ageOldCreatedAt, tc.hasImages, tc.bridged, true)
+
+			assert.Equal(t, tc.want, ageSubjectStates(t, db, tc.subject))
+		})
+	}
+
+	// A native author's edit of an old subject whose only job is closed
+	// too_old (skipped before the limit was narrowed to bridged authors) is
+	// queued.
+	t.Run("native classified-field edit when the only job is too_old", func(t *testing.T) {
+		db := testkit.DB(t)
+		seedRepointJob(t, db, repointJobSeed{
+			subject: repointPost, cid: "bafy-cid-1", status: classification.StatusClosed,
+			closeReason: classification.CloseReasonTooOld,
+		})
+
+		ageEnqueueBy(t, db, ageTextLimit, repointPost, "bafy-cid-2", ageOldCreatedAt, false, false, true)
+
+		assert.Equal(t, []ageJobState{
+			{RecordCID: "bafy-cid-1", Status: classification.StatusClosed, CloseReason: ageTooOld},
+			{RecordCID: "bafy-cid-2", Status: classification.StatusQueued},
+		}, ageSubjectStates(t, db, repointPost))
 	})
 }

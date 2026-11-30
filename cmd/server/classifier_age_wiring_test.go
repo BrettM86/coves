@@ -17,8 +17,8 @@ import (
 
 // TestBuildClassifierAppliesTheConfiguredAgeLimit: the classification
 // repository buildClassifier wires from config.Load applies the text-only age
-// limit, 7 days by default, so an old text post's create is recorded closed
-// too_old; with CLASSIFIER_TEXT_MAX_AGE_DAYS=0 the same create is queued
+// limit, 7 days by default, so a bridged author's old text post's create is
+// recorded closed too_old; with CLASSIFIER_TEXT_MAX_AGE_DAYS=0 the same create is queued
 // (A2/A5 fold 5). It applies CLASSIFIER_IMAGE_MAX_AGE_DAYS to a post with
 // images (T4).
 func TestBuildClassifierAppliesTheConfiguredAgeLimit(t *testing.T) {
@@ -78,6 +78,7 @@ func TestBuildClassifierAppliesTheConfiguredAgeLimit(t *testing.T) {
 				Evaluation:   a.classificationEvaluation,
 				CreatedAt:    time.Date(2020, 6, 1, 0, 0, 0, 0, time.UTC),
 				HasImages:    tc.hasImages,
+				Bridged:      true,
 			}, true))
 			require.NoError(t, tx.Commit())
 

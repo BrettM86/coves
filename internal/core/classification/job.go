@@ -46,6 +46,7 @@ type NewJob struct {
 	Evaluation   Evaluation
 	CreatedAt    time.Time
 	HasImages    bool
+	Bridged      bool
 }
 
 // ClaimedJob is a due job the worker claimed. NextAttemptAt is the job's

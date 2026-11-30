@@ -264,16 +264,17 @@ func NewCommentEventConsumer(
 // multi-feed operation with an ungated consumer.
 func (c *CommentEventConsumer) RevGated() bool { return true }
 
-// bridgeStatsAllowedForRepo reports whether the given comment repo (a user DID) is a
-// trusted bridge, i.e. whether its records may assert bridgedStats. It reads the
-// repo's handle and PDS host from the already-indexed users row (users.handle and
-// users.pds_url, populated from identity resolution and refreshed on #identity)
-// and checks them with BridgeTrust.TrustsActor.
-// Default-deny: any lookup failure — including the user not being indexed yet — means
-// "not trusted", so bridgedStats are ignored. The accepted consequence: a bridged
+// repoIsTrustedBridge reports whether the given comment repo (a user DID) is a
+// trusted bridge: whether its records may assert bridgedStats, and whether the
+// classification age limit applies to them. It reads the repo's handle and PDS
+// host from the already-indexed users row (users.handle and users.pds_url,
+// populated from identity resolution and refreshed on #identity) on c.db, outside
+// any indexing transaction, and checks them with BridgeTrust.TrustsActor.
+// Default-deny: no BridgeTrust wired or any lookup failure — including the user
+// not being indexed yet — means "not trusted". The accepted consequence: a bridged
 // comment that arrives before its (bridge) author is indexed has its bridgedStats
 // dropped at create; they are folded in on the next record edit once the author exists.
-func (c *CommentEventConsumer) bridgeStatsAllowedForRepo(ctx context.Context, repoDID string) bool {
+func (c *CommentEventConsumer) repoIsTrustedBridge(ctx context.Context, repoDID string) bool {
 	if c.bridgeTrust == nil {
 		return false
 	}
@@ -281,13 +282,23 @@ func (c *CommentEventConsumer) bridgeStatsAllowedForRepo(ctx context.Context, re
 	err := c.db.QueryRowContext(ctx, `SELECT handle, pds_url FROM users WHERE did = $1`, repoDID).Scan(&handle, &pdsURL)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			log.Printf("debug: ignoring bridgedStats from repo %s (user not indexed; provenance unverifiable)", repoDID)
+			log.Printf("debug: repo %s is not indexed; treating it as not a trusted bridge", repoDID)
 		} else {
-			log.Printf("Warning: bridgedStats provenance check failed for repo %s: %v", repoDID, err)
+			log.Printf("Warning: bridge provenance check failed for repo %s: %v", repoDID, err)
 		}
 		return false
 	}
 	return c.bridgeTrust.TrustsActor(handle, pdsURL)
+}
+
+// commenterBridged is repoIsTrustedBridge for a comment that carries
+// bridgedStats or will be enqueued for classification, and false without a
+// lookup otherwise.
+func (c *CommentEventConsumer) commenterBridged(ctx context.Context, repoDID string, hasBridgedStats bool) bool {
+	if !hasBridgedStats && c.classificationEnqueuer == nil {
+		return false
+	}
+	return c.repoIsTrustedBridge(ctx, repoDID)
 }
 
 // HandleEvent processes a Jetstream event for comment records
@@ -371,8 +382,9 @@ func (c *CommentEventConsumer) createComment(ctx context.Context, repoDID string
 	// natively-authored comments). Counts + asOf are applied atomically: an unparseable
 	// or out-of-hygiene aggregate is ignored WHOLE, never leaving counts with a NULL
 	// asOf (which would defeat the update-path regression guard).
+	bridged := c.commenterBridged(ctx, repoDID, commentRecord.BridgedStats != nil)
 	if commentRecord.BridgedStats != nil {
-		if c.bridgeStatsAllowedForRepo(ctx, repoDID) {
+		if bridged {
 			if up, down, asOf, ok := validatedBridgedStats(commentRecord.BridgedStats, uri); ok {
 				comment.BridgedUpvoteCount = up
 				comment.BridgedDownvoteCount = down
@@ -386,7 +398,7 @@ func (c *CommentEventConsumer) createComment(ctx context.Context, repoDID string
 
 	// Atomically: Rev-gate + Index comment + Update parent counts
 	createEventTime, _ := eventTime(timeUS)
-	if err := c.indexCommentAndUpdateCounts(ctx, comment, commit.Rev, createEventTime); err != nil {
+	if err := c.indexCommentAndUpdateCounts(ctx, comment, commit.Rev, createEventTime, bridged); err != nil {
 		return fmt.Errorf("failed to index comment and update counts: %w", err)
 	}
 	// After the index commit, and also on a rev-gated replay, so a failure
@@ -513,8 +525,9 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		incomingUp, incomingDn int
 		incomingAsOf           *time.Time
 	)
+	bridged := c.commenterBridged(ctx, repoDID, commentRecord.BridgedStats != nil)
 	if commentRecord.BridgedStats != nil {
-		if c.bridgeStatsAllowedForRepo(ctx, repoDID) {
+		if bridged {
 			if up, down, asOf, ok := validatedBridgedStats(commentRecord.BridgedStats, uri); ok {
 				incomingUp, incomingDn, incomingAsOf = up, down, &asOf
 				if storedAsOf != nil && asOf.Before(*storedAsOf) {
@@ -669,7 +682,7 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 			return err
 		}
 	}
-	if err := c.enqueueCommentClassificationTx(ctx, tx, uri, commit.CID, repoDID, storedRootURI, incomingCreatedAt(commentRecord.CreatedAt), embedJSON, classifiedFieldsChanged); err != nil {
+	if err := c.enqueueCommentClassificationTx(ctx, tx, uri, commit.CID, repoDID, storedRootURI, incomingCreatedAt(commentRecord.CreatedAt), embedJSON, classifiedFieldsChanged, bridged); err != nil {
 		return err
 	}
 
@@ -849,7 +862,8 @@ func (c *CommentEventConsumer) deleteComment(ctx context.Context, repoDID string
 
 // indexCommentAndUpdateCounts atomically indexes a comment and updates parent counts.
 // editEventTime is the create event's Jetstream time, used when an active re-create is an edit.
-func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, comment *comments.Comment, rev string, editEventTime time.Time) error {
+// bridged is repoIsTrustedBridge for the commenter, for the classification age limit.
+func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, comment *comments.Comment, rev string, editEventTime time.Time, bridged bool) error {
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -1018,7 +1032,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 						}
 					}
 				}
-				if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, comment.CreatedAt, comment.Embed, classifiedFieldsChanged); err != nil {
+				if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, comment.CreatedAt, comment.Embed, classifiedFieldsChanged, bridged); err != nil {
 					return err
 				}
 				// Parent unchanged and the row was never decounted, so parent counts
@@ -1183,7 +1197,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 		}
 	}
 	// A resurrection or a fresh insert is a new record: classify it.
-	if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, comment.CreatedAt, comment.Embed, true); err != nil {
+	if err := c.enqueueCommentClassificationTx(ctx, tx, comment.URI, comment.CID, comment.CommenterDID, comment.RootURI, comment.CreatedAt, comment.Embed, true, bridged); err != nil {
 		return err
 	}
 

@@ -766,7 +766,8 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 	// party entirely. An author this AppView holds no row for — the ordinary
 	// unhydrated federated author — has no provenance to prove, so the gate
 	// default-denies.
-	up, down, asOf := c.trustedBridgedStats(ctx, authorDID, record.BridgedStats, uri)
+	bridged := c.authorBridged(ctx, authorDID, record.BridgedStats != nil)
+	up, down, asOf := trustedBridgedStats(bridged, record.BridgedStats, uri)
 
 	facetsJSON, embedJSON, labelsJSON, err := serializePostContent(
 		sanitizeFacets(record.Facets, record.Content, uri), record.Embed, record.Labels)
@@ -781,7 +782,7 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 			createdAt: incomingCreatedAt(record.CreatedAt),
 			title:     record.Title, content: record.Content,
 			facets: facetsJSON, embed: embedJSON, labels: labelsJSON,
-			bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf,
+			bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf, authorBridged: bridged,
 			storedAsOf: stored.bridgedAsOf, storedDeletedAt: stored.deletedAt,
 			storedIndexedAt: stored.indexedAt, timeUS: timeUS,
 		})
@@ -792,7 +793,7 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 		applied, err = c.insertAuthorPost(ctx, authorPostInsert{
 			uri: uri, authorDID: authorDID, record: record, commit: commit, timeUS: timeUS,
 			facets: facetsJSON, embed: embedJSON, labels: labelsJSON,
-			bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf,
+			bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf, authorBridged: bridged,
 		})
 		if err != nil {
 			return err
@@ -976,24 +977,46 @@ func (c *PostEventConsumer) hydrateAuthorOpportunistically(ctx context.Context, 
 // a literal that must match what indigo returns.
 const invalidHandle = identity.InvalidHandle
 
+// authorIsTrustedBridge reports whether authorDID's indexed users row is a
+// trusted bridge actor (BridgeTrust.TrustsActor on its handle and PDS URL):
+// whether the author's records may assert bridgedStats and whether the
+// classification age limit applies to them. Default-deny: no BridgeTrust
+// wired, no users row for the author, or a failed lookup all report false.
+func (c *PostEventConsumer) authorIsTrustedBridge(ctx context.Context, authorDID string) bool {
+	if c.bridgeTrust == nil {
+		return false
+	}
+	author, err := c.userService.GetUserByDID(ctx, authorDID)
+	if err != nil || author == nil {
+		log.Printf("debug: author %s has no indexed row to prove bridge provenance (%v)", authorDID, err)
+		return false
+	}
+	return c.bridgeTrust.TrustsActor(author.Handle, author.PDSURL)
+}
+
+// authorBridged is authorIsTrustedBridge for a record that carries
+// bridgedStats or will be enqueued for classification, and false without a
+// lookup otherwise.
+func (c *PostEventConsumer) authorBridged(ctx context.Context, authorDID string, hasBridgedStats bool) bool {
+	if !hasBridgedStats && c.classificationEnqueuer == nil {
+		return false
+	}
+	return c.authorIsTrustedBridge(ctx, authorDID)
+}
+
 // trustedBridgedStats returns the bridged aggregate to apply for an author-repo
 // post, or a nil asOf meaning "leave the stored bridged columns alone".
+// authorBridged is authorIsTrustedBridge for the post's author.
 //
-// Default-deny at every step: no aggregate, no users row for the author, a PDS
-// outside the trusted bridge set or a handle off that bridge's domain, or an aggregate failing input hygiene all
-// return nothing to apply.
-func (c *PostEventConsumer) trustedBridgedStats(ctx context.Context, authorDID string, stats *BridgedStatsFromJetstream, uri string) (int, int, *time.Time) {
+// Default-deny at every step: no aggregate, an author that is not a trusted
+// bridge actor (see authorIsTrustedBridge), or an aggregate failing input
+// hygiene all return nothing to apply.
+func trustedBridgedStats(authorBridged bool, stats *BridgedStatsFromJetstream, uri string) (int, int, *time.Time) {
 	if stats == nil {
 		return 0, 0, nil
 	}
-
-	author, err := c.userService.GetUserByDID(ctx, authorDID)
-	if err != nil || author == nil {
-		log.Printf("debug: ignoring bridgedStats on %s (no indexed author %s to prove provenance)", uri, authorDID)
-		return 0, 0, nil
-	}
-	if !c.bridgeTrust.TrustsActor(author.Handle, author.PDSURL) {
-		log.Printf("debug: ignoring bridgedStats on %s from untrusted author repo %s", uri, authorDID)
+	if !authorBridged {
+		log.Printf("debug: ignoring bridgedStats on %s (author repo is not a trusted bridge)", uri)
 		return 0, 0, nil
 	}
 	up, down, asOf, ok := validatedBridgedStats(stats, uri)
@@ -1018,6 +1041,9 @@ type authorPostInsert struct {
 	bridgedUpvotes   int
 	bridgedDownvotes int
 	bridgedAsOf      *time.Time
+	// authorBridged is authorIsTrustedBridge for the author, for the
+	// classification age limit.
+	authorBridged bool
 }
 
 // insertAuthorPost indexes a post the AppView has never held. It reports
@@ -1052,7 +1078,7 @@ func (c *PostEventConsumer) insertAuthorPost(ctx context.Context, in authorPostI
 
 	// The rev gate decides inside this transaction, so a refusal and the writes
 	// it refuses can never half-apply. A gate skip surfaces as applied=false.
-	applied, err := c.indexPostIfRevWins(ctx, post, in.commit.Rev)
+	applied, err := c.indexPostIfRevWins(ctx, post, in.commit.Rev, in.authorBridged)
 	if err != nil {
 		return false, fmt.Errorf("failed to index author post %s: %w", in.uri, err)
 	}
@@ -1368,7 +1394,8 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 	if err != nil {
 		return err
 	}
-	up, down, asOf := c.trustedBridgedStats(ctx, authorDID, record.BridgedStats, decision.Subject.URI)
+	bridged := c.authorBridged(ctx, authorDID, record.BridgedStats != nil)
+	up, down, asOf := trustedBridgedStats(bridged, record.BridgedStats, decision.Subject.URI)
 
 	// The fetch is not a firehose event, so it carries no rev to gate on and no
 	// event time to stamp: an empty rev bypasses the gate (which is correct — a
@@ -1383,7 +1410,7 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 			RKey: rkey, CID: fetched.CID,
 		},
 		facets: facetsJSON, embed: embedJSON, labels: labelsJSON,
-		bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf,
+		bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf, authorBridged: bridged,
 	})
 	if err != nil {
 		return err

@@ -59,14 +59,16 @@ func NewClassificationRepository(db *sql.DB, instanceDID string) *Classification
 // as superseded and that job, if closed, is reopened queued with its counts
 // reset; otherwise it is left as it is. No other terminal job is changed.
 //
-// The repository's age limits apply only to a post or comment never queued
-// under this evaluation: one with no job other than closed too_old. Such a
-// subject past its kind's limit is not queued: a create or classified-field
-// change records its job closed too_old, any other update does nothing, and
-// its too_old jobs are left as they are. A subject with any other job, and
-// every community, is enqueued as if no limit were set.
+// The repository's age limits apply only to a post or comment by a bridged
+// author (job.Bridged) never queued under this evaluation: one with no job
+// other than closed too_old. Such a subject past its kind's limit is not
+// queued: a create or classified-field change records its job closed
+// too_old, any other update does nothing, and its too_old jobs are left as
+// they are. A native author's subject, a subject with any other job, and
+// every community are enqueued as if no limit were set: createdAt is
+// author-asserted, so a native author could otherwise backdate past it.
 func (r *ClassificationRepository) EnqueueInTx(ctx context.Context, tx *sql.Tx, job classification.NewJob, classifiedFieldsChanged bool) error {
-	if r.now != nil && job.SubjectKind != classification.SubjectKindCommunity &&
+	if r.now != nil && job.Bridged && job.SubjectKind != classification.SubjectKindCommunity &&
 		r.ageLimits.TooOld(job.CreatedAt, job.HasImages, r.now()) {
 		seen, err := classificationSubjectSeenTx(ctx, tx, job)
 		if err != nil {

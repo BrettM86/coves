@@ -320,7 +320,7 @@ func TestModerationEditIntroducedMediaIsOwnerScoped(t *testing.T) {
 					URI: subject.URI, CID: editMediaCID(variant.name + " incoming record"), RKey: postRkey,
 					AuthorDID: pv2Author, CommunityDID: pv2Community, Embed: &embedJSON,
 					CreatedAt: started, IndexedAt: started.Add(time.Second),
-				}, revs[1])
+				}, revs[1], false)
 				require.NoError(t, err)
 				require.False(t, applied, "an existing post must take the ON CONFLICT path")
 			default:

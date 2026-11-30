@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"Coves/internal/core/classification"
-	"Coves/internal/db/postgres"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// The enqueue age limit through the post and comment consumers: the consumer
+// The enqueue age limit through the post and comment consumers, for records by
+// bridged authors (classification_age_bridged_enqueue_test.go covers who is
+// bridged): the consumer
 // passes the incoming record's createdAt and whether the worker would send an
 // image for it, so with a 7-day text-only limit an old text-only subject is
 // recorded closed too_old while an old subject with an image is queued. The
@@ -36,15 +37,12 @@ const (
 var clsTooOld = sql.NullString{String: classification.CloseReasonTooOld, Valid: true}
 
 // newClsAgeFixture is the classification fixture whose repository has a
-// 7-day text-only limit, no image limit, on the fixed clock.
+// 7-day text-only limit, no image limit, on the fixed clock, with the post
+// author and the commenter indexed as trusted bridge identities, so the limit
+// applies to their records.
 func newClsAgeFixture(t *testing.T) *clsFixture {
 	t.Helper()
-	f := newClsFixtureOn(t, newAccFixture, func(repo *postgres.ClassificationRepository) *postgres.ClassificationRepository {
-		return repo.WithAgeLimits(classification.AgeLimits{TextMaxAgeDays: 7, ImageMaxAgeDays: 0},
-			func() time.Time { return clsAgeNow })
-	})
-	insertBridgedUser(t, f.db, clsCommenter, clsCommenterHandle)
-	return f
+	return newClsAuthorAgeFixture(t, clsAgeBridged, true)
 }
 
 // clsCreatedAt sets record's createdAt.

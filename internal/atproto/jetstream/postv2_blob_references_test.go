@@ -407,7 +407,7 @@ func TestPostV2BlobReferences_SkippedEventsDoNotChangeReferences(t *testing.T) {
 					URI: uri, CID: "bafyreipv2blobexistingcreate", RKey: "blobexistingcreate", AuthorDID: pv2Author,
 					CommunityDID: pv2Community, Embed: &embedJSON,
 					CreatedAt: time.Now(), IndexedAt: time.Now(),
-				}, revs[1])
+				}, revs[1], false)
 				require.NoError(t, err)
 				require.False(t, applied, "an existing row must keep its content")
 				_, _, cid, _, deletedAt := readPV2Post(t, f.db, uri)

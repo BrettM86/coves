@@ -337,6 +337,9 @@ type postContentUpdate struct {
 	bridgedDownvotes int
 	// bridgedAsOf nil means "leave the stored bridged columns alone".
 	bridgedAsOf *time.Time
+	// authorBridged is authorIsTrustedBridge for the author, for the
+	// classification age limit.
+	authorBridged bool
 
 	storedAsOf      *time.Time
 	storedDeletedAt *time.Time
@@ -520,7 +523,7 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 		return false, fmt.Errorf("failed to update post: %w", err)
 	}
 	if !erased {
-		if err := c.enqueuePostClassificationTx(ctx, tx, in.uri, in.cid, in.authorDID, communityDID, in.createdAt, nullableString(in.embed), classifiedFieldsChanged); err != nil {
+		if err := c.enqueuePostClassificationTx(ctx, tx, in.uri, in.cid, in.authorDID, communityDID, in.createdAt, nullableString(in.embed), classifiedFieldsChanged, in.authorBridged); err != nil {
 			return false, err
 		}
 	}
@@ -574,7 +577,10 @@ func parseBridgedAsOf(asOf, uri string) (time.Time, error) {
 // event, or the row already existed. Callers that must not act on content they
 // did not write — the author-repo path, which opens an admission from the CID
 // it just indexed — read that flag rather than assuming the write happened.
-func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.Post, rev string) (bool, error) {
+//
+// authorBridged reports whether the author is a trusted bridge actor
+// (authorIsTrustedBridge), computed by the caller before the transaction.
+func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.Post, rev string, authorBridged bool) (bool, error) {
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("failed to begin transaction: %w", err)
@@ -717,7 +723,7 @@ func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.
 	}
 
 	if !erased {
-		if err := c.enqueuePostClassificationTx(ctx, tx, post.URI, post.CID, post.AuthorDID, post.CommunityDID, post.CreatedAt, post.Embed, true); err != nil {
+		if err := c.enqueuePostClassificationTx(ctx, tx, post.URI, post.CID, post.AuthorDID, post.CommunityDID, post.CreatedAt, post.Embed, true, authorBridged); err != nil {
 			return false, err
 		}
 	}
