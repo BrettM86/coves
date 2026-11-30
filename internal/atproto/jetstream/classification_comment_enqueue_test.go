@@ -351,13 +351,10 @@ func TestClassificationEnqueue_Comment(t *testing.T) {
 		commentURI := f.comment(t, "create", "clscmtqueuedc", cidA, clsCommentRecord("Found three shells today", postURI, postCID))
 		f.comment(t, "update", "clscmtqueuedc", cidB, clsCommentLabelledRecord("Found three shells today", postURI, postCID))
 		assert.Equal(t, "queued", f.jobStatus(t, commentURI, cidB), "a queued predecessor carries the queue to the new CID")
+		assert.Equal(t, []string{cidB}, f.jobCIDs(t, commentURI), "the queued job moved to the new CID; no row was added")
 
 		f.runWorker(t, f.worker)
-		assert.Equal(t, "closed", f.jobStatus(t, commentURI, cidA), "the old CID's job is closed")
-		if f.jobStatus(t, commentURI, cidA) != "" {
-			assert.Equal(t, sql.NullString{String: "superseded", Valid: true}, f.job(t, commentURI, cidA).CloseReason,
-				"the old CID's job is superseded")
-		}
+		assert.Equal(t, "", f.jobStatus(t, commentURI, cidA), "no job is left at the old CID")
 		assert.Equal(t, "classified", f.jobStatus(t, commentURI, cidB))
 		assert.ElementsMatch(t, []string{
 			"Crab moult\n\nShore crabs shed their shells",

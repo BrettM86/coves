@@ -197,8 +197,8 @@ func TestClassificationEnqueue_CommunityNameOnlyChange(t *testing.T) {
 }
 
 // TestClassificationEnqueue_CommunityNonContentChangeWhileQueued (M3): an
-// update that changes no classified field still queues the new CID while the
-// community's job is queued, and the worker supersedes the old CID.
+// update that changes no classified field moves the community's queued job
+// to the new CID, adding no row, and the worker classifies it.
 func TestClassificationEnqueue_CommunityNonContentChangeWhileQueued(t *testing.T) {
 	t.Parallel()
 	f := newClsFixture(t)
@@ -210,15 +210,9 @@ func TestClassificationEnqueue_CommunityNonContentChangeWhileQueued(t *testing.T
 	f.profile(t, "update", warnedCID, fields)
 	f.runWorker(t, f.worker)
 
-	assert.Equal(t, "classified", f.jobStatus(t, clsProfileCommunity, warnedCID), "the successor job is classified")
-	assert.Equal(t, "closed", f.jobStatus(t, clsProfileCommunity, createCID), "the queued create job is closed")
-	var closeReason sql.NullString
-	err := f.db.QueryRowContext(t.Context(),
-		`SELECT close_reason FROM classification_jobs WHERE subject_uri = $1 AND record_cid = $2`,
-		clsProfileCommunity, createCID).Scan(&closeReason)
-	if assert.NoError(t, err, "the create job row") {
-		assert.Equal(t, sql.NullString{String: "superseded", Valid: true}, closeReason)
-	}
+	assert.Equal(t, "classified", f.jobStatus(t, clsProfileCommunity, warnedCID), "the moved job is classified")
+	assert.Equal(t, []string{warnedCID}, f.jobCIDs(t, clsProfileCommunity),
+		"the queued create job moved to the new CID; no row was added")
 	assert.Equal(t, []string{"otterwatch\n\nOtter Watch\n\nSightings of otters along the coast"}, f.states(t),
 		"one request, for the successor CID")
 }

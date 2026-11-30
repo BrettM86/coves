@@ -949,6 +949,60 @@ func TestClassificationWorkerRechecksBeforeEachImageBatch(t *testing.T) {
 	}
 }
 
+// TestClassificationWorkerKeepsAnImageJobRepointedBetweenBatches: a subject
+// rewritten with unchanged fields while its first image batch is in flight
+// repoints the job, so the recheck before the second batch neither closes
+// the job nor discards the completed batch; the claim is released with a
+// superseded_close_skipped_repointed log, and the very next run, without
+// waiting out the lease, sends only the second batch and stores the result
+// at the new CID (B10, F2).
+func TestClassificationWorkerKeepsAnImageJobRepointedBetweenBatches(t *testing.T) {
+	f := newClassificationFixture(t, cloudflaretest.Canned(classificationCanned, classificationCannedInputTokens))
+	pds := &classificationImagePDS{}
+	worker := f.imageWorker(t, pds, nil)
+	authorDID := f.author(t, "clsimgrepoint")
+	postURI := postV2URI(authorDID, "3lclsimgrpnt1")
+	cids := []string{pds.addImage(t, 501), pds.addImage(t, 502), pds.addImage(t, 503), pds.addImage(t, 504), pds.addImage(t, 505)}
+	f.referenceBlobs(t, authorDID, postURI, postImageReferences(cids...))
+	require.Equal(t, postURI, f.visiblePostWithEmbed(t, f.community, authorDID, "3lclsimgrpnt1",
+		"Limpet migration", "", classificationGalleryJSON(cids...)))
+	f.enqueue(t, postURI, classificationT0)
+	jobID := f.jobIDAt(t, postURI, "bafypostv23lclsimgrpnt1")
+	var (
+		once       sync.Once
+		rewriteErr error
+	)
+	f.transport.SetBeforeAnswer(func(*http.Request) {
+		once.Do(func() {
+			rewriteErr = rewritePost(context.Background(), f.db, f.repo, postURI, "bafy-cid-2", "", false)
+		})
+	})
+
+	f.run(t, worker, classificationT0)
+	require.NoError(t, rewriteErr, "fixture: the rewrite applies")
+
+	pending := f.jobByID(t, jobID)
+	assert.Equal(t, "bafy-cid-2", pending.RecordCID, "the claimed job was repointed")
+	assert.Contains(t, []string{"queued", "retrying", "deferred"}, pending.Status, "the recheck does not close the repointed job")
+	assert.Equal(t, []classificationBatchRow{{
+		Index: 0, ModelID: "@cf/cloudflare/clef", Probabilities: classificationCanned, ImagesSent: 4,
+	}}, f.batches(t, postURI), "the completed batch is kept")
+	assert.Empty(t, f.resultCIDs(t, postURI), "no result from the run that skipped the close")
+	assert.Equal(t, 1, f.logs.countCode("superseded_close_skipped_repointed"), "the skipped close is logged once")
+
+	f.run(t, worker, classificationT0)
+
+	assert.Equal(t, []classificationSentRequest{
+		{URL: classificationImageModelURL, State: "Limpet migration", HasImages: true, Widths: []int{501, 502, 503, 504}},
+		{URL: classificationImageModelURL, State: "Limpet migration", HasImages: true, Widths: []int{505}},
+	}, f.sent(t), "the later run sends only the second batch")
+	classified := f.jobByID(t, jobID)
+	assert.Equal(t, "classified", classified.Status, "the released job is classified by the next run, without waiting out the lease")
+	assert.Equal(t, "bafy-cid-2", classified.RecordCID)
+	assert.Equal(t, []string{"bafy-cid-2"}, f.resultCIDs(t, postURI), "one result, scoring the new CID")
+	assert.Equal(t, 5, f.result(t, postURI).ImagesSent)
+}
+
 // legacyPostWithEmbed seeds a visible legacy community-repo post
 // (social.coves.community.post) carrying embedJSON; its blobs live in the
 // community's repository.

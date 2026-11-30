@@ -34,6 +34,10 @@ const codeBatchesDiscarded = "batches_discarded"
 // batches were stored as a partial result.
 const codePartialResultStored = "partial_result_stored"
 
+// codeSupersededCloseSkippedRepointed is the log code of a superseded close
+// skipped because the job was repointed at the subject's new CID.
+const codeSupersededCloseSkippedRepointed = "superseded_close_skipped_repointed"
+
 // codeReleaseRequestFailed is the log code of a rate-limited request whose
 // reservation could not be given back to the daily cap.
 const codeReleaseRequestFailed = "release_request_failed"
@@ -366,14 +370,15 @@ func (w *Worker) process(ctx context.Context, job ClaimedJob) error {
 
 // settleUnclassifiable ends or defers a job whose subject may not be
 // classified now, reporting whether it did: a missing or hidden subject
-// closes the job, a changed CID supersedes it, and one awaiting admission is
-// deferred. Closing a job discards its stored batches.
+// closes the job, a changed CID supersedes it (or, when the job was
+// repointed at the new CID, gives back its claim), and one awaiting
+// admission is deferred. Closing a job discards its stored batches.
 func (w *Worker) settleUnclassifiable(ctx context.Context, job ClaimedJob, current subject) (bool, error) {
 	switch {
 	case current.visibility == VisibilityMissing:
 		return true, stepFailed(codeSettleFailed, w.repo.Close(ctx, job.ID, CloseReasonNotVisible))
 	case current.cid != job.RecordCID:
-		return true, stepFailed(codeSettleFailed, w.repo.Close(ctx, job.ID, CloseReasonSuperseded))
+		return true, w.closeSuperseded(ctx, job)
 	case current.visibility == VisibilityAwaitingAdmission:
 		delay := PendingDeferralDelay(w.cfg.PendingDeferral, job.DeferralCount+1)
 		return true, stepFailed(codeSettleFailed, w.repo.Defer(ctx, job.ID, w.now().Add(delay)))
@@ -381,6 +386,20 @@ func (w *Worker) settleUnclassifiable(ctx context.Context, job ClaimedJob, curre
 		return true, stepFailed(codeSettleFailed, w.repo.Close(ctx, job.ID, CloseReasonNotVisible))
 	}
 	return false, nil
+}
+
+// closeSuperseded closes a job whose subject's CID is no longer the claimed
+// one. A job repointed at the subject's new CID since the claim is not
+// closed; its claim is given back, so it is due again at its pre-claim time.
+func (w *Worker) closeSuperseded(ctx context.Context, job ClaimedJob) error {
+	closed, err := w.repo.CloseSuperseded(ctx, job)
+	if err != nil || closed {
+		return stepFailed(codeSettleFailed, err)
+	}
+	w.logger.Info("classification superseded close skipped: job repointed",
+		slog.String("code", codeSupersededCloseSkippedRepointed),
+		slog.Int64("job_id", job.ID))
+	return w.releaseClaim(ctx, job)
 }
 
 // classifyBatch fetches one batch's images, then sends its request and

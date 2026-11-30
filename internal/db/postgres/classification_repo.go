@@ -35,37 +35,168 @@ func NewClassificationRepository(db *sql.DB, instanceDID string) *Classification
 }
 
 // EnqueueInTx enqueues a classification job inside the indexing
-// transaction, due now on the database clock. A create or an update that
-// changed a classified field always enqueues; any other update enqueues only
-// while the subject has a non-terminal job under the same evaluation, so a
-// job the new CID supersedes is replaced rather than lost. An existing job
-// with the same identity is left as it is.
+// transaction, due now on the database clock, keeping at most one
+// non-terminal job per subject under an evaluation. A create or an update
+// that changed a classified field inserts a job for the new CID and closes
+// the subject's other non-terminal jobs as superseded. Any other update
+// repoints the subject's newest non-terminal job at the new CID, keeping its
+// status, counts, due time and stored batches, and closes the rest as
+// superseded; without a non-terminal job it does nothing. When a job for the
+// new CID already exists, the subject's other non-terminal jobs are closed
+// as superseded and that job, if closed, is reopened queued with its counts
+// reset; otherwise it is left as it is. No other terminal job is changed.
 func (r *ClassificationRepository) EnqueueInTx(ctx context.Context, tx *sql.Tx, job classification.NewJob, classifiedFieldsChanged bool) error {
 	return enqueueClassificationJobTx(ctx, tx, job, classifiedFieldsChanged)
 }
 
 // enqueueClassificationJobTx is EnqueueInTx for writers that hold no
-// ClassificationRepository, such as the community repository.
+// ClassificationRepository, such as the community repository. The subject's
+// non-terminal jobs are locked first, so a worker's result store that ends
+// one of them commits before or after this, never in between: a job it ended
+// is skipped by the lock and left as it is.
 func enqueueClassificationJobTx(ctx context.Context, tx *sql.Tx, job classification.NewJob, classifiedFieldsChanged bool) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO classification_jobs
-		    (subject_uri, subject_kind, record_cid, policy_version, text_model_id, image_model_id,
-		     status, next_attempt_at, author_did, community_did)
-		SELECT $1, $2, $3, $4, $5, $6, '`+classification.StatusQueued+`', NOW(), $7, $8
-		WHERE $9::boolean OR EXISTS (
-			SELECT 1 FROM classification_jobs
-			WHERE subject_uri = $1
-				AND policy_version = $4 AND text_model_id = $5 AND image_model_id = $6
-				AND status IN `+classificationNonTerminalSQL+`
-		)
-		ON CONFLICT (subject_uri, record_cid, policy_version, text_model_id, image_model_id) DO NOTHING
-	`, job.SubjectURI, string(job.SubjectKind), job.RecordCID,
-		job.Evaluation.PolicyVersion, job.Evaluation.TextModelID, job.Evaluation.ImageModelID,
-		job.AuthorDID, job.CommunityDID, classifiedFieldsChanged)
+	pending, err := lockPendingClassificationJobsTx(ctx, tx, job)
 	if err != nil {
-		return fmt.Errorf("enqueueing classification job: %w", err)
+		return err
+	}
+	replayed, err := replayClassificationJobTx(ctx, tx, job, pending)
+	if err != nil || replayed {
+		return err
+	}
+
+	superseded := pending
+	if classifiedFieldsChanged {
+		evaluation := job.Evaluation
+		result, err := tx.ExecContext(ctx, `
+			INSERT INTO classification_jobs
+			    (subject_uri, subject_kind, record_cid, policy_version, text_model_id, image_model_id,
+			     status, next_attempt_at, author_did, community_did)
+			VALUES ($1, $2, $3, $4, $5, $6, '`+classification.StatusQueued+`', NOW(), $7, $8)
+			ON CONFLICT (subject_uri, record_cid, policy_version, text_model_id, image_model_id) DO NOTHING
+		`, job.SubjectURI, string(job.SubjectKind), job.RecordCID,
+			evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID,
+			job.AuthorDID, job.CommunityDID)
+		if err != nil {
+			return fmt.Errorf("enqueueing classification job: %w", err)
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("enqueueing classification job: %w", err)
+		}
+		if inserted == 0 {
+			// A job for the new CID was inserted since the replay check.
+			_, err := replayClassificationJobTx(ctx, tx, job, pending)
+			return err
+		}
+	} else {
+		if len(pending) == 0 {
+			return nil
+		}
+		newest := pending[len(pending)-1]
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE classification_jobs SET record_cid = $2, updated_at = NOW()
+			WHERE id = $1 AND status IN `+classificationNonTerminalSQL,
+			newest, job.RecordCID); err != nil {
+			return fmt.Errorf("repointing classification job %d: %w", newest, err)
+		}
+		superseded = pending[:len(pending)-1]
+	}
+	return closeSupersededClassificationJobsTx(ctx, tx, superseded, job.RecordCID)
+}
+
+// replayClassificationJobTx handles an enqueue whose job for the new CID
+// already exists, reporting whether one does. The new CID is current, so the
+// locked pending jobs for other CIDs are closed as superseded, and the job is
+// reopened as a fresh queued job if it was closed. A classified, failed or
+// non-terminal job for the new CID is left as it is.
+func replayClassificationJobTx(ctx context.Context, tx *sql.Tx, job classification.NewJob, pending []int64) (bool, error) {
+	evaluation := job.Evaluation
+	var targetID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT id FROM classification_jobs
+		WHERE subject_uri = $1 AND record_cid = $2
+			AND policy_version = $3 AND text_model_id = $4 AND image_model_id = $5
+		FOR UPDATE`, job.SubjectURI, job.RecordCID,
+		evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID).Scan(&targetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking for an existing classification job: %w", err)
+	}
+
+	if err := closeSupersededClassificationJobsTx(ctx, tx, pending, job.RecordCID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE classification_jobs
+		SET status = '`+classification.StatusQueued+`', close_reason = NULL,
+		    attempt_count = 0, deferral_count = 0, last_error_code = NULL,
+		    next_attempt_at = NOW(), updated_at = NOW()
+		WHERE id = $1 AND status = '`+classification.StatusClosed+`'`, targetID); err != nil {
+		return false, fmt.Errorf("reopening classification job %d: %w", targetID, err)
+	}
+	return true, nil
+}
+
+// closeSupersededClassificationJobsTx closes the non-terminal jobs among ids
+// as superseded and discards their stored batches, sparing any job whose
+// record CID is currentCID.
+func closeSupersededClassificationJobsTx(ctx context.Context, tx *sql.Tx, ids []int64, currentCID string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		closeSupersededClassificationJobsSQL(`id = ANY($1) AND record_cid <> $2`),
+		pq.Array(ids), currentCID); err != nil {
+		return fmt.Errorf("closing superseded classification jobs: %w", err)
 	}
 	return nil
+}
+
+// closeSupersededClassificationJobsSQL is a statement that closes the
+// non-terminal jobs matching condition as superseded, discards their stored
+// image batches and selects how many jobs it closed.
+func closeSupersededClassificationJobsSQL(condition string) string {
+	return `
+		WITH closed AS (
+			UPDATE classification_jobs
+			SET status = '` + classification.StatusClosed + `', close_reason = '` + classification.CloseReasonSuperseded + `', updated_at = NOW()
+			WHERE ` + condition + ` AND status IN ` + classificationNonTerminalSQL + `
+			RETURNING id
+		), discarded AS (
+			DELETE FROM classification_job_batches WHERE job_id IN (SELECT id FROM closed)
+		)
+		SELECT COUNT(*) FROM closed`
+}
+
+// lockPendingClassificationJobsTx locks the subject's non-terminal jobs under
+// job's evaluation and returns their IDs in ascending order.
+func lockPendingClassificationJobsTx(ctx context.Context, tx *sql.Tx, job classification.NewJob) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM classification_jobs
+		WHERE subject_uri = $1
+			AND policy_version = $2 AND text_model_id = $3 AND image_model_id = $4
+			AND status IN `+classificationNonTerminalSQL+`
+		ORDER BY id
+		FOR UPDATE`,
+		job.SubjectURI, job.Evaluation.PolicyVersion, job.Evaluation.TextModelID, job.Evaluation.ImageModelID)
+	if err != nil {
+		return nil, fmt.Errorf("locking pending classification jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning pending classification job: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading pending classification jobs: %w", err)
+	}
+	return ids, nil
 }
 
 // ErasureGateTx takes authorDID's shared erasure lock in tx, then checks the
@@ -360,6 +491,20 @@ func (r *ClassificationRepository) Close(ctx context.Context, jobID int64, reaso
 	return nil
 }
 
+// CloseSuperseded closes a non-terminal job as superseded and discards its
+// stored image batches, in one statement, only while its record CID is the
+// claimed one, reporting whether it closed the job. A job repointed at a
+// newer CID since the claim stays pending.
+func (r *ClassificationRepository) CloseSuperseded(ctx context.Context, job classification.ClaimedJob) (bool, error) {
+	var closed int
+	if err := r.db.QueryRowContext(ctx,
+		closeSupersededClassificationJobsSQL(`id = $1 AND record_cid = $2`),
+		job.ID, job.RecordCID).Scan(&closed); err != nil {
+		return false, fmt.Errorf("closing superseded classification job: %w", err)
+	}
+	return closed > 0, nil
+}
+
 // Defer makes a non-terminal job deferred, due at until, and counts the
 // deferral.
 func (r *ClassificationRepository) Defer(ctx context.Context, jobID int64, until time.Time) error {
@@ -579,7 +724,7 @@ func (r *ClassificationRepository) storeResult(ctx context.Context, job classifi
 			SET community_did = EXCLUDED.community_did, model_id = EXCLUDED.model_id,
 			    probabilities = EXCLUDED.probabilities, images_sent = EXCLUDED.images_sent,
 			    images_skipped = EXCLUDED.images_skipped, text_truncated = EXCLUDED.text_truncated,
-			    partial = EXCLUDED.partial, created_at = NOW()
+			    partial = EXCLUDED.partial, subject_cid = EXCLUDED.subject_cid, created_at = NOW()
 			RETURNING id, subject_kind
 		), alerts AS (
 			INSERT INTO classification_score_alerts (result_id, question_key, subject_kind)

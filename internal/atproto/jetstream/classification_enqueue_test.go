@@ -484,8 +484,9 @@ func TestClassificationEnqueue_EditAfterQueue(t *testing.T) {
 	}
 }
 
-// TestClassificationEnqueue_SelfLabelOnlyEdit: a self-label-only edit queues
-// the new CID only when the post still has a non-terminal job (B15).
+// TestClassificationEnqueue_SelfLabelOnlyEdit: a self-label-only edit moves
+// the post's non-terminal job to the new CID, adding no row, and queues
+// nothing once the post is classified (B15).
 func TestClassificationEnqueue_SelfLabelOnlyEdit(t *testing.T) {
 	t.Parallel()
 
@@ -499,9 +500,21 @@ func TestClassificationEnqueue_SelfLabelOnlyEdit(t *testing.T) {
 		f.run(t)
 
 		assert.Equal(t, "classified", f.job(t, uri, cidB).Status)
-		superseded := f.job(t, uri, cidA)
-		assert.Equal(t, "closed", superseded.Status)
-		assert.Equal(t, sql.NullString{String: "superseded", Valid: true}, superseded.CloseReason)
+		assert.Equal(t, []string{cidB}, f.jobCIDs(t, uri), "the queued job moved to the new CID; no row was added")
+	})
+
+	t.Run("three CID-only updates while the job is queued", func(t *testing.T) {
+		t.Parallel()
+		f := newClsFixture(t)
+		record := clsRecord("Kelp holdfast", "Holdfasts anchor the kelp to the rocks")
+		uri := f.commit(t, "create", "clsrepeatedit", "bafyclsrepeatedita", record)
+		f.commit(t, "update", "clsrepeatedit", "bafyclsrepeateditb", record)
+		f.commit(t, "update", "clsrepeatedit", "bafyclsrepeateditc", record)
+		f.commit(t, "update", "clsrepeatedit", "bafyclsrepeateditd", record)
+
+		assert.Equal(t, []string{"bafyclsrepeateditd"}, f.jobCIDs(t, uri),
+			"one job, repointed to the last CID")
+		assert.Equal(t, "queued", f.job(t, uri, "bafyclsrepeateditd").Status)
 	})
 
 	t.Run("while the job is deferred", func(t *testing.T) {
@@ -513,15 +526,12 @@ func TestClassificationEnqueue_SelfLabelOnlyEdit(t *testing.T) {
 		require.Equal(t, "deferred", f.job(t, uri, cidA).Status, "fixture: A is deferred before the self-label edit")
 
 		f.commit(t, "update", "clslabeldeferred", cidB, clsSelfLabelled(clsRecord("Starfish", "Starfish regrew an arm")))
-		assert.Equal(t, 1, countRows(t, f.db,
-			`SELECT count(*) FROM classification_jobs WHERE subject_uri = $1 AND record_cid = $2`, uri, cidB),
-			"a deferred predecessor carries the queue to the new CID")
+		assert.Equal(t, []string{cidB}, f.jobCIDs(t, uri), "the deferred job moved to the new CID; no row was added")
+		assert.Equal(t, "deferred", f.job(t, uri, cidB).Status, "the moved job keeps its status")
 
 		f.accept(t, "create", uri, cidB)
 		f.run(t)
-		superseded := f.job(t, uri, cidA)
-		assert.Equal(t, "closed", superseded.Status)
-		assert.Equal(t, sql.NullString{String: "superseded", Valid: true}, superseded.CloseReason)
+		assert.Equal(t, []string{cidB}, f.jobCIDs(t, uri))
 		assert.Equal(t, "classified", f.job(t, uri, cidB).Status)
 	})
 

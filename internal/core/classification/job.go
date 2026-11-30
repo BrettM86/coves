@@ -167,9 +167,13 @@ type Repository interface {
 	// LoadCommunitySubject reads the indexed community communityDID and its
 	// visibility.
 	LoadCommunitySubject(ctx context.Context, communityDID string) (CommunitySubject, error)
-	// Close ends the job closed with reason (CloseReasonSuperseded or
-	// CloseReasonNotVisible).
+	// Close ends the job closed with reason, CloseReasonNotVisible. A
+	// superseded job is closed with CloseSuperseded.
 	Close(ctx context.Context, jobID int64, reason string) error
+	// CloseSuperseded ends the job closed with CloseReasonSuperseded while
+	// its record CID is still job.RecordCID. A job repointed at a newer CID
+	// since the claim is left as it is, and it reports false.
+	CloseSuperseded(ctx context.Context, job ClaimedJob) (bool, error)
 	// Defer makes the job deferred, due at until, and counts the deferral in
 	// deferral_count; attempt_count is unchanged.
 	Defer(ctx context.Context, jobID int64, until time.Time) error

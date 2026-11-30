@@ -97,6 +97,10 @@ func (r *deadlineRepository) LoadCommunitySubject(context.Context, string) (clas
 	return classification.CommunitySubject{}, nil
 }
 
+func (r *deadlineRepository) CloseSuperseded(ctx context.Context, _ classification.ClaimedJob) (bool, error) {
+	return true, r.Close(ctx, 0, classification.CloseReasonSuperseded)
+}
+
 func (r *deadlineRepository) Close(ctx context.Context, _ int64, reason string) error {
 	if err := ctx.Err(); err != nil {
 		return err

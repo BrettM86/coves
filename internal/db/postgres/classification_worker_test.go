@@ -126,6 +126,9 @@ type classificationFixture struct {
 	clock     *classificationClock
 	logs      *classificationLogCapture
 	community string
+	// workerRepository, when set, is the queue workers are built over in
+	// place of repo, so a suite can wrap repo's methods.
+	workerRepository classification.Repository
 }
 
 func newClassificationFixture(t *testing.T, respond cloudflaretest.Responder) *classificationFixture {
@@ -178,7 +181,11 @@ func (f *classificationFixture) workerOn(t *testing.T, transport *cloudflaretest
 		adjust(&cfg)
 	}
 	logger := slog.New(classificationLogHandler{capture: f.logs})
-	return classification.NewWorker(f.repo, client, policy, cfg, f.clock.Now, logger, opts...)
+	var repo classification.Repository = f.repo
+	if f.workerRepository != nil {
+		repo = f.workerRepository
+	}
+	return classification.NewWorker(repo, client, policy, cfg, f.clock.Now, logger, opts...)
 }
 
 // run sets the clock to at and runs the worker once.
