@@ -222,15 +222,12 @@ func clsCommentEmbedRecord(body, postURI, postCID, quotedURI, quotedCID string) 
 	return record
 }
 
-// clsCommentLabelledRecord is clsCommentRecord with langs and a self-label:
-// fields the classifier is not asked about.
+// clsCommentLabelledRecord is clsCommentRecord with langs and a self-label.
+// Adding them is a label change that does not remove an nsfw self-label, so it
+// does not count as a classified-field change.
 func clsCommentLabelledRecord(body, postURI, postCID string) map[string]interface{} {
-	record := clsCommentRecord(body, postURI, postCID)
+	record := clsSelfLabelled(clsCommentRecord(body, postURI, postCID))
 	record["langs"] = []interface{}{"en"}
-	record["labels"] = map[string]interface{}{
-		"$type":  "com.atproto.label.defs#selfLabels",
-		"values": []interface{}{map[string]interface{}{"val": "nsfw"}},
-	}
 	return record
 }
 
@@ -301,7 +298,7 @@ func TestClassificationEnqueue_Comment(t *testing.T) {
 			if row.wantJob {
 				assert.Equal(t, "queued", f.jobStatus(t, commentURI, cidB), "a classified-field edit queues the new CID")
 			} else {
-				assert.Equal(t, "", f.jobStatus(t, commentURI, cidB), "an edit of unclassified fields queues nothing")
+				assert.Equal(t, "", f.jobStatus(t, commentURI, cidB), "a label change that does not remove an nsfw self-label queues nothing")
 			}
 		})
 	}
@@ -374,6 +371,50 @@ func TestClassificationEnqueue_Comment(t *testing.T) {
 		require.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM comments WHERE uri = $1`, commentURI), "fixture: the comment is indexed")
 		assert.Equal(t, 0, f.jobCount(t, commentURI), "a consumer without the option enqueues nothing")
 	})
+}
+
+// TestClassificationEnqueue_CommentNSFWUnmark: an edit or an active re-create
+// of a classified comment whose self-labels go from nsfw-marked to not
+// nsfw-marked queues the new CID like a classified-field change; other label
+// changes queue nothing.
+func TestClassificationEnqueue_CommentNSFWUnmark(t *testing.T) {
+	t.Parallel()
+
+	for _, operation := range []string{"update", "create"} {
+		for _, row := range clsUnmarkRows {
+			t.Run(operation+" with "+row.name, func(t *testing.T) {
+				t.Parallel()
+				f := newClsCommentFixture(t)
+				rkey := row.rkey + operation
+				postCID := "bafy" + rkey + "post"
+				cidA, cidB := "bafy"+rkey+"a", "bafy"+rkey+"b"
+				const body = "Blennies hid under the weed"
+				postURI := f.commit(t, "create", rkey, postCID, clsRecord("Rock pool", "Low tide on the reef"))
+				f.accept(t, "create", postURI, postCID)
+				commentURI := f.comment(t, "create", rkey+"c", cidA,
+					clsWithSelfLabels(clsCommentRecord(body, postURI, postCID), row.before...))
+				f.runWorker(t, f.worker)
+				require.Equal(t, "classified", f.jobStatus(t, commentURI, cidA), "fixture: the comment is classified before the label change")
+
+				// operation create is a re-create: a newer-rev create at the
+				// same rkey of the active comment.
+				f.comment(t, operation, rkey+"c", cidB,
+					clsWithSelfLabels(clsCommentRecord(body, postURI, postCID), row.after...))
+				var storedCID, storedContent string
+				require.NoError(t, f.db.QueryRowContext(t.Context(),
+					`SELECT cid, content FROM comments WHERE uri = $1`, commentURI).Scan(&storedCID, &storedContent))
+				require.Equal(t, cidB, storedCID, "fixture: the label change applies")
+				require.Equal(t, body, storedContent, "fixture: the body is unchanged")
+
+				if row.wantJob {
+					assert.Equal(t, "queued", f.jobStatus(t, commentURI, cidB), "removing the nsfw marking queues the new CID")
+				} else {
+					assert.Equal(t, "", f.jobStatus(t, commentURI, cidB), "this label change queues nothing")
+					assert.Equal(t, 1, f.jobCount(t, commentURI), "this label change adds no job")
+				}
+			})
+		}
+	}
 }
 
 // failingClassificationEnqueuer refuses every enqueue.

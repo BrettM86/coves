@@ -550,6 +550,13 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 	// incoming aggregate only when incomingAsOf ($10) is non-NULL and newer-or-equal
 	// to the stored asOf, and always recompute score from LIVE native counts so
 	// concurrent votes survive.
+	//
+	// The FROM subquery locks the row and reads its pre-update classified
+	// fields, so RETURNING can report whether content or embed changed, or
+	// whether the nsfw self-label was removed or negated. Losing the nsfw
+	// self-label counts because the automatic label skips self-labelled
+	// subjects, so the new CID must be scored. Adding nsfw or changing other
+	// labels does not count.
 	updateQuery := `
 		UPDATE comments
 		SET
@@ -579,12 +586,14 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 					WHEN $10::timestamptz IS NOT NULL AND (bridged_stats_as_of IS NULL OR $10 >= bridged_stats_as_of)
 					THEN $9 ELSE bridged_downvote_count END
 		FROM (
-			SELECT id AS old_id, content AS old_content, embed AS old_embed
+			SELECT id AS old_id, content AS old_content, embed AS old_embed,
+				` + postgres.NSFWSelfLabelledSQL("content_labels") + ` AS old_nsfw_self_labelled
 			FROM comments WHERE uri = $1 FOR UPDATE
 		) old
 		WHERE id = old.old_id AND deleted_at IS NULL
 		  AND ($11::bigint <= 0 OR indexed_at < to_timestamp($11::bigint / 1000000.0))
-		RETURNING (old.old_content IS DISTINCT FROM content OR old.old_embed IS DISTINCT FROM embed)
+		RETURNING (old.old_content IS DISTINCT FROM content OR old.old_embed IS DISTINCT FROM embed
+			OR (old.old_nsfw_self_labelled AND NOT ` + postgres.NSFWSelfLabelledSQL("comments.content_labels") + `))
 	`
 	// REV GATE + UPDATE in one transaction. The gate (strictly-newer rev wins)
 	// is the cross-feed ordering guard: the time_us recency guard in the WHERE
@@ -989,14 +998,17 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 						-- path below for the migration 031 invariant).
 						score = upvote_count + $11 - downvote_count - $12
 					FROM (
-						SELECT id AS old_id, content AS old_content, embed AS old_embed
+						SELECT id AS old_id, content AS old_content, embed AS old_embed,
+							` + postgres.NSFWSelfLabelledSQL("content_labels") + ` AS old_nsfw_self_labelled
 						FROM comments WHERE id = $14 FOR UPDATE
 					) old
 					WHERE id = old.old_id
-					RETURNING (old.old_content IS DISTINCT FROM content OR old.old_embed IS DISTINCT FROM embed)
+					RETURNING (old.old_content IS DISTINCT FROM content OR old.old_embed IS DISTINCT FROM embed
+						OR (old.old_nsfw_self_labelled AND NOT ` + postgres.NSFWSelfLabelledSQL("comments.content_labels") + `))
 				`
 				// As in updateComment: a new CID whose content and embed are
-				// unchanged enqueues only while a non-terminal job exists.
+				// unchanged, and which did not lose an nsfw self-label, enqueues
+				// only while a non-terminal job exists.
 				var classifiedFieldsChanged bool
 				if err = tx.QueryRowContext(ctx, recreateQuery,
 					comment.CID, comment.RootCID, comment.ParentCID,

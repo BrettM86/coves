@@ -21,6 +21,7 @@ import (
 	"Coves/internal/core/posts"
 	"Coves/internal/core/richtext"
 	"Coves/internal/core/users"
+	"Coves/internal/db/postgres"
 )
 
 // PostEventConsumer consumes author-owned posts and community decisions from
@@ -408,7 +409,11 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 	// every applied update so the NEXT stale replay is blocked too.
 	//
 	// The FROM subquery locks the row and reads its pre-update classified
-	// fields, so RETURNING can report whether title, content or embed changed.
+	// fields, so RETURNING can report whether title, content or embed changed,
+	// or whether the nsfw self-label was removed or negated. Losing the nsfw
+	// self-label counts because the automatic label skips self-labelled
+	// subjects, so the new CID must be scored. Adding nsfw or changing other
+	// labels does not count.
 	updateQuery := `
 		UPDATE posts
 		SET
@@ -443,14 +448,16 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 					WHEN $10::timestamptz IS NOT NULL AND (bridged_stats_as_of IS NULL OR $10 >= bridged_stats_as_of)
 					THEN $9 ELSE bridged_downvote_count END
 		FROM (
-			SELECT id AS old_id, title AS old_title, content AS old_content, embed AS old_embed
+			SELECT id AS old_id, title AS old_title, content AS old_content, embed AS old_embed,
+				` + postgres.NSFWSelfLabelledSQL("content_labels") + ` AS old_nsfw_self_labelled
 			FROM posts WHERE id = $1 FOR UPDATE
 		) old
 		WHERE id = old.old_id AND deleted_at IS NULL
 		  AND ($11::bigint <= 0 OR indexed_at < to_timestamp($11::bigint / 1000000.0))
 		RETURNING community_did,
 			(old.old_title IS DISTINCT FROM title OR old.old_content IS DISTINCT FROM content
-			  OR old.old_embed IS DISTINCT FROM embed)
+			  OR old.old_embed IS DISTINCT FROM embed
+			  OR (old.old_nsfw_self_labelled AND NOT ` + postgres.NSFWSelfLabelledSQL("posts.content_labels") + `))
 	`
 	// REV GATE + UPDATE in one transaction. The gate (strictly-newer rev wins)
 	// is the cross-feed ordering guard: the time_us recency guard in the WHERE

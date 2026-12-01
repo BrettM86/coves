@@ -8,6 +8,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,10 @@ import (
 	"golang.org/x/net/publicsuffix"
 	"golang.org/x/time/rate"
 )
+
+// codeCommunityNSFWWarningRemoved marks the log record written when a
+// community profile update removes "nsfw" from its content warnings.
+const codeCommunityNSFWWarningRemoved = "community_nsfw_warning_removed"
 
 const (
 	// wellKnownVerificationTimeout bounds the limiter wait and fetch together.
@@ -1354,6 +1359,7 @@ func (c *CommunityEventConsumer) updateCommunity(ctx context.Context, did string
 	existing.Visibility = profile.Visibility
 	existing.AllowExternalDiscovery = profile.Federation.AllowExternalDiscovery
 	existing.ModerationType = profile.ModerationType
+	droppedNSFWWarning := slices.Contains(existing.ContentWarnings, "nsfw") && !slices.Contains(profile.ContentWarnings, "nsfw")
 	existing.ContentWarnings = profile.ContentWarnings
 	existing.RecordCID = commit.CID
 	existing.Origin = admittedOrigin
@@ -1396,6 +1402,14 @@ func (c *CommunityEventConsumer) updateCommunity(ctx context.Context, did string
 	}
 
 	log.Printf("Updated community: %s (%s)", existing.Handle, existing.DID)
+	if droppedNSFWWarning {
+		// Nothing re-checks the community's existing posts and comments, which
+		// the automatic label skipped while the community was nsfw; the record
+		// lets an operator find communities whose content may need a look.
+		slog.Info("community dropped its nsfw content warning; its existing posts and comments are not re-checked for the automatic nsfw label",
+			slog.String("code", codeCommunityNSFWWarningRemoved),
+			slog.String("community_did", did))
+	}
 	c.notifyFlagChange(ctx, existing.DID)
 	return nil
 }

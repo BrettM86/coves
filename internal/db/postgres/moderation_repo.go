@@ -506,6 +506,24 @@ func (t *moderationTransaction) InstanceLabelRetractedAt(ctx context.Context, au
 	return retracted, nil
 }
 
+// NSFWSelfLabelledSQL returns a boolean SQL expression that is true when the
+// jsonb selfLabels value in contentLabels holds, in its values array, an
+// object with val exactly "nsfw" and neg absent or false. A NULL value, a
+// non-array values field, or no matching entry yields false. contentLabels
+// must be a trusted column expression written in our own code (for example
+// "p.content_labels"); it is spliced into the SQL text, so it must never
+// carry user input.
+func NSFWSelfLabelledSQL(contentLabels string) string {
+	return `EXISTS (
+		SELECT 1
+		FROM jsonb_array_elements(
+		    CASE WHEN jsonb_typeof(` + contentLabels + `->'values') = 'array'
+		         THEN ` + contentLabels + `->'values' END) AS nsfw_self_label(entry)
+		WHERE nsfw_self_label.entry->'val' = '"nsfw"'
+		  AND (NOT nsfw_self_label.entry ? 'neg' OR nsfw_self_label.entry->'neg' = 'false')
+	)`
+}
+
 // SubjectMarkedNSFW reports whether the indexed post or comment at
 // subjectURI is self-labelled nsfw or belongs to an nsfw community.
 // A comment's community is its root post's; the root post's self-label does
@@ -532,14 +550,7 @@ func (t *moderationTransaction) SubjectMarkedNSFW(ctx context.Context, subjectUR
 		SELECT EXISTS (
 		    SELECT 1 FROM subject s
 		    WHERE 'nsfw' = ANY(s.content_warnings)
-		       OR EXISTS (
-		           SELECT 1
-		           FROM jsonb_array_elements(
-		               CASE WHEN jsonb_typeof(s.content_labels->'values') = 'array'
-		                    THEN s.content_labels->'values' END) AS label(entry)
-		           WHERE label.entry->'val' = '"nsfw"'
-		             AND (NOT label.entry ? 'neg' OR label.entry->'neg' = 'false')
-		       )
+		       OR `+NSFWSelfLabelledSQL("s.content_labels")+`
 		)
 	`, subjectURI).Scan(&marked); err != nil {
 		return false, fmt.Errorf("checking nsfw self-labels and community warnings: %w", err)

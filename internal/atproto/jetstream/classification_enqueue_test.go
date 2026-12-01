@@ -253,11 +253,82 @@ func clsExternalRecord(title, content, linkURI, linkTitle string) map[string]int
 }
 
 func clsSelfLabelled(record map[string]interface{}) map[string]interface{} {
+	return clsWithSelfLabels(record, clsLabel("nsfw"))
+}
+
+// clsLabel is a self-label value.
+func clsLabel(val string) map[string]interface{} {
+	return map[string]interface{}{"val": val}
+}
+
+// clsNegatedLabel is a self-label value with neg set.
+func clsNegatedLabel(val string) map[string]interface{} {
+	return map[string]interface{}{"val": val, "neg": true}
+}
+
+// clsWithSelfLabels sets record's selfLabels to values; with no values the
+// record carries no labels field.
+func clsWithSelfLabels(record map[string]interface{}, values ...map[string]interface{}) map[string]interface{} {
+	if len(values) == 0 {
+		return record
+	}
+	labels := make([]interface{}, 0, len(values))
+	for _, value := range values {
+		labels = append(labels, value)
+	}
 	record["labels"] = map[string]interface{}{
 		"$type":  "com.atproto.label.defs#selfLabels",
-		"values": []interface{}{map[string]interface{}{"val": "nsfw"}},
+		"values": labels,
 	}
 	return record
+}
+
+// clsUnmarkRow is one self-label transition of an already classified subject.
+// wantJob is whether the transition counts as a classified-field change: it
+// does exactly when the subject goes from nsfw-marked to not nsfw-marked, so
+// content the automatic label skipped as already marked is classified again
+// once it is no longer self-marked. acceptAndClassify marks the one row whose
+// post test also admits and classifies the new CID.
+type clsUnmarkRow struct {
+	name              string
+	rkey              string
+	before            []map[string]interface{}
+	after             []map[string]interface{}
+	wantJob           bool
+	acceptAndClassify bool
+}
+
+var clsUnmarkRows = []clsUnmarkRow{
+	{
+		name: "nsfw removed", rkey: "clsunmarkremoved",
+		before:            []map[string]interface{}{clsLabel("nsfw")},
+		wantJob:           true,
+		acceptAndClassify: true,
+	},
+	{
+		name: "nsfw negated", rkey: "clsunmarknegated",
+		before:  []map[string]interface{}{clsLabel("nsfw")},
+		after:   []map[string]interface{}{clsNegatedLabel("nsfw")},
+		wantJob: true,
+	},
+	{
+		name: "nsfw replaced by spoiler", rkey: "clsunmarkspoiler",
+		before:  []map[string]interface{}{clsLabel("nsfw")},
+		after:   []map[string]interface{}{clsLabel("spoiler")},
+		wantJob: true,
+	},
+	{name: "spoiler removed", rkey: "clsunmarkspoileroff", before: []map[string]interface{}{clsLabel("spoiler")}, wantJob: false},
+	{
+		name: "previously negated nsfw removed", rkey: "clsunmarkwasneg",
+		before:  []map[string]interface{}{clsNegatedLabel("nsfw")},
+		wantJob: false,
+	},
+	{
+		name: "nsfw kept and spoiler removed", rkey: "clsunmarkkept",
+		before:  []map[string]interface{}{clsLabel("nsfw"), clsLabel("spoiler")},
+		after:   []map[string]interface{}{clsLabel("nsfw")},
+		wantJob: false,
+	},
 }
 
 // TestClassificationAcceptance_PostIsDeferredUntilAdmittedThenClassified is
@@ -496,8 +567,9 @@ func TestClassificationEnqueue_EditAfterQueue(t *testing.T) {
 }
 
 // TestClassificationEnqueue_SelfLabelOnlyEdit: a self-label-only edit moves
-// the post's non-terminal job to the new CID, adding no row, and queues
-// nothing once the post is classified (B15).
+// the post's non-terminal job to the new CID, adding no row. Once the post is
+// classified, a self-label edit that does not remove or negate nsfw queues
+// nothing (B15).
 func TestClassificationEnqueue_SelfLabelOnlyEdit(t *testing.T) {
 	t.Parallel()
 
@@ -560,4 +632,49 @@ func TestClassificationEnqueue_SelfLabelOnlyEdit(t *testing.T) {
 		assert.Equal(t, 0, countRows(t, f.db,
 			`SELECT count(*) FROM classification_jobs WHERE subject_uri = $1 AND record_cid = $2`, uri, cidB))
 	})
+}
+
+// TestClassificationEnqueue_PostNSFWUnmarkEdit: an edit of a classified post
+// whose self-labels go from nsfw-marked to not nsfw-marked queues the new CID
+// like a classified-field edit; other self-label edits queue nothing.
+func TestClassificationEnqueue_PostNSFWUnmarkEdit(t *testing.T) {
+	t.Parallel()
+
+	for _, row := range clsUnmarkRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newClsFixture(t)
+			cidA, cidB := "bafy"+row.rkey+"a", "bafy"+row.rkey+"b"
+			uri := f.commit(t, "create", row.rkey, cidA,
+				clsWithSelfLabels(clsRecord("Rock pool", "Blennies hid under the weed"), row.before...))
+			f.accept(t, "create", uri, cidA)
+			f.run(t)
+			require.Equal(t, "classified", f.job(t, uri, cidA).Status, "fixture: A is classified before the label edit")
+
+			f.commit(t, "update", row.rkey, cidB,
+				clsWithSelfLabels(clsRecord("Rock pool", "Blennies hid under the weed"), row.after...))
+			var storedCID string
+			require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT cid FROM posts WHERE uri = $1`, uri).Scan(&storedCID))
+			require.Equal(t, cidB, storedCID, "fixture: the label edit applies")
+
+			if !row.wantJob {
+				assert.Equal(t, "", f.jobStatus(t, uri, cidB), "this label edit queues nothing")
+				assert.Equal(t, 1, f.jobCount(t, uri), "this label edit adds no job")
+				return
+			}
+			assert.Equal(t, "queued", f.jobStatus(t, uri, cidB), "removing the nsfw marking queues the new CID")
+
+			if !row.acceptAndClassify {
+				return
+			}
+			// Acceptance: the unmarked CID is classified once admitted.
+			f.accept(t, "update", uri, cidB)
+			f.run(t)
+			assert.Equal(t, "classified", f.jobStatus(t, uri, cidB))
+			assert.Equal(t, []clsResult{
+				{SubjectKind: "post", SubjectCID: cidA, AuthorDID: "did:plc:accauthor", CommunityDID: "did:plc:acccommunity"},
+				{SubjectKind: "post", SubjectCID: cidB, AuthorDID: "did:plc:accauthor", CommunityDID: "did:plc:acccommunity"},
+			}, f.results(t, uri), "the unmarked CID has a stored result")
+		})
+	}
 }

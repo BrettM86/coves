@@ -333,3 +333,71 @@ func TestCommunityConsumer_FlagNotifierWiring(t *testing.T) {
 		assert.True(t, events[1].DeliveredAt.Valid, "delivered_at must be set after the second send")
 	})
 }
+
+// TestCommunityConsumer_NSFWWarningRemovedLog: a community profile update
+// whose contentWarnings go from including nsfw to not including it logs one
+// Info record coded community_nsfw_warning_removed, naming only the
+// community, so an operator can re-check content the automatic label skipped
+// as already marked. Keeping nsfw, never having it, adding it, or a create
+// (with or without nsfw) logs no such record. Not parallel: it captures the default logger.
+func TestCommunityConsumer_NSFWWarningRemovedLog(t *testing.T) {
+	db := testkit.DB(t)
+	id := testkit.UniqueID(t)
+	repo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed(), postgres.WithLocalInstanceDomain("test.local"))
+
+	for _, row := range []struct {
+		name      string
+		key       string
+		created   []string
+		updated   []string
+		update    bool
+		wantCount int
+	}{
+		{name: "nsfw removed", key: "nsfwoff", created: []string{"nsfw"}, updated: []string{}, update: true, wantCount: 1},
+		{name: "nsfw kept", key: "nsfwkept", created: []string{"nsfw"}, updated: []string{"nsfw", "violence"}, update: true, wantCount: 0},
+		{name: "never nsfw", key: "nevernsfw", created: []string{"violence"}, updated: []string{}, update: true, wantCount: 0},
+		{name: "nsfw added", key: "nsfwadd", created: []string{}, updated: []string{"nsfw"}, update: true, wantCount: 0},
+		{name: "create without warnings", key: "createbare", created: []string{}, update: false, wantCount: 0},
+		{name: "create with nsfw", key: "creatensfw", created: []string{"nsfw"}, update: false, wantCount: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			capture := captureDefaultLogs(t)
+			did := "did:plc:" + row.key + id
+			name := row.key + id
+			handle := "c-" + name + ".test.local"
+			consumer := NewCommunityEventConsumer(repo, "did:web:test.local", true, nil)
+
+			require.NoError(t, consumer.HandleEvent(t.Context(),
+				communityProfileEventWithWarnings(did, handle, name, "create", testkit.TID(), "", row.created)))
+			if row.update {
+				require.NoError(t, consumer.HandleEvent(t.Context(),
+					communityProfileEventWithWarnings(did, handle, name, "update", testkit.TID(), "", row.updated)))
+			}
+			final := row.created
+			if row.update {
+				final = row.updated
+			}
+			var stored string
+			require.NoError(t, db.QueryRow(
+				`SELECT COALESCE(array_to_string(content_warnings, ','), '') FROM communities WHERE did = $1`, did).Scan(&stored),
+				"fixture: the community must be indexed")
+			require.Equal(t, strings.Join(final, ","), stored, "fixture: the last profile write must apply")
+
+			var removed []slog.Record
+			for _, record := range capture.snapshot() {
+				if recordAttrs(record)["code"] == "community_nsfw_warning_removed" {
+					removed = append(removed, record)
+				}
+			}
+			require.Len(t, removed, row.wantCount)
+			if row.wantCount == 0 {
+				return
+			}
+			assert.Equal(t, slog.LevelInfo, removed[0].Level)
+			assert.Equal(t, map[string]string{
+				"code":          "community_nsfw_warning_removed",
+				"community_did": did,
+			}, recordAttrs(removed[0]))
+		})
+	}
+}
