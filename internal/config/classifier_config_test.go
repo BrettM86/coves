@@ -25,6 +25,7 @@ func classifierEnv(t *testing.T, values map[string]string) {
 		"CLASSIFIER_ATTEMPT_LIMIT", "CLASSIFIER_RETRY_BASE_DELAY", "CLASSIFIER_PENDING_DEFERRAL",
 		"CLASSIFIER_SCORE_ALERTS", "CLASSIFIER_SCORE_ALERT_ATTEMPT_LIMIT", "CLASSIFIER_SCORE_ALERT_RETRY_BASE_DELAY",
 		"CLASSIFIER_SCORE_ALERT_SWEEP_INTERVAL", "CLASSIFIER_TEXT_MAX_AGE_DAYS", "CLASSIFIER_IMAGE_MAX_AGE_DAYS",
+		"CLASSIFIER_CLOSED_JOB_RETENTION_DAYS",
 	} {
 		t.Setenv(name, "")
 	}
@@ -91,8 +92,9 @@ func TestLoadClassifierConfig(t *testing.T) {
 			ScoreAlertRetryBaseDelay: time.Minute,
 			ScoreAlertSweepInterval:  5 * time.Minute,
 
-			TextMaxAgeDays:  7,
-			ImageMaxAgeDays: 0,
+			TextMaxAgeDays:         7,
+			ImageMaxAgeDays:        0,
+			ClosedJobRetentionDays: 30,
 		}, cfg.Classifier)
 
 		assert.NotContains(t, fmt.Sprintf("%v", cfg), classifierTestToken)
@@ -186,4 +188,52 @@ func TestClearEnvForTestClearsClassifierAgeLimits(t *testing.T) {
 	for _, name := range names {
 		assert.Empty(t, os.Getenv(name), "%s must be in loadedEnvVars", name)
 	}
+}
+
+// TestLoadClassifierClosedJobRetention pins CLASSIFIER_CLOSED_JOB_RETENTION_DAYS
+// (P3): 30 days by default, 0 disables the prune and loads, an explicit value
+// loads, and a negative value fails naming the variable.
+func TestLoadClassifierClosedJobRetention(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{"unset loads the default", "", 30},
+		{"zero disables the prune", "0", 0},
+		{"explicit value", "14", 14},
+		{"the 100-year ceiling loads", "36500", 36500},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classifierEnabledEnv(t, map[string]string{"CLASSIFIER_CLOSED_JOB_RETENTION_DAYS": tc.raw})
+			cfg, err := Load()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Classifier.ClosedJobRetentionDays)
+		})
+	}
+
+	t.Run("above the 100-year ceiling names the key", func(t *testing.T) {
+		// A larger value overflows the retention Duration, whose cutoff
+		// would then reach recent rows (F2).
+		classifierEnabledEnv(t, map[string]string{"CLASSIFIER_CLOSED_JOB_RETENTION_DAYS": "36501"})
+		_, err := Load()
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "CLASSIFIER_CLOSED_JOB_RETENTION_DAYS")
+		assert.NotContains(t, err.Error(), classifierTestToken)
+	})
+
+	t.Run("negative names the key", func(t *testing.T) {
+		classifierEnabledEnv(t, map[string]string{"CLASSIFIER_CLOSED_JOB_RETENTION_DAYS": "-1"})
+		_, err := Load()
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "CLASSIFIER_CLOSED_JOB_RETENTION_DAYS")
+		assert.NotContains(t, err.Error(), classifierTestToken)
+	})
+}
+
+func TestClearEnvForTestClearsClassifierClosedJobRetention(t *testing.T) {
+	t.Setenv("CLASSIFIER_CLOSED_JOB_RETENTION_DAYS", "3")
+	ClearEnvForTest(t)
+	assert.Empty(t, os.Getenv("CLASSIFIER_CLOSED_JOB_RETENTION_DAYS"), "CLASSIFIER_CLOSED_JOB_RETENTION_DAYS must be in loadedEnvVars")
 }
