@@ -925,13 +925,19 @@ func rearmClassificationJobs(ctx context.Context, tx *sql.Tx, admission *posts.A
 	if admission.Status != posts.AdmissionStatusAccepted {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE classification_jobs
+	// Two statements, not one with an OR: under an OR, Postgres keeps
+	// "subject_uri IN (subquery)" as a filter that classification_jobs_subject_idx
+	// cannot serve, and scans the whole table once per accepted post.
+	rearm := `UPDATE classification_jobs
 		SET next_attempt_at = NOW(), deferral_count = 0, updated_at = NOW()
-		WHERE status IN `+classificationNonTerminalSQL+`
-		  AND (subject_uri = $1
-		    OR (subject_kind = 'comment'
-		      AND subject_uri IN (SELECT uri FROM comments WHERE root_uri = $1)))`, admission.PostURI); err != nil {
-		return fmt.Errorf("re-arming classification jobs: %w", err)
+		WHERE status IN ` + classificationNonTerminalSQL
+	if _, err := tx.ExecContext(ctx, rearm+` AND subject_uri = $1`, admission.PostURI); err != nil {
+		return fmt.Errorf("re-arming the post's classification jobs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, rearm+`
+		  AND subject_kind = 'comment'
+		  AND subject_uri IN (SELECT uri FROM comments WHERE root_uri = $1)`, admission.PostURI); err != nil {
+		return fmt.Errorf("re-arming the post's comments' classification jobs: %w", err)
 	}
 	return nil
 }
