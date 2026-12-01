@@ -364,6 +364,7 @@ func (r *postgresDiscoverRepo) createDiscoverHotSnapshot(ctx context.Context, vi
 			hostedBonus = discover.HostedCommunityBonus(r.cursorSecret, candidate.URI)
 		}
 		candidate.BaseRank = discover.DiscoverHotRank(candidate.Score, candidate.CreatedAt, rankingTime, adjustment, hostedBonus, away)
+		candidate.HostedFloorEligible = candidate.Hosted && candidate.Score >= 0
 		if math.IsNaN(candidate.BaseRank) || math.IsInf(candidate.BaseRank, 0) {
 			return 0, nil, time.Time{}, discover.DiscoverHotAwayWindow{}, fmt.Errorf("nonfinite Discover Hot rank for %s", candidate.URI)
 		}
@@ -447,12 +448,12 @@ func (r *postgresDiscoverRepo) recordDiscoverHotBuildAttempt(ctx context.Context
 	return nil
 }
 
+// discoverHotRawCandidate is a candidate before ranking. Its embedded Hosted
+// is the presence of a stored PDS refresh token for the post's community,
+// never its contents: the credential is not decrypted here.
 type discoverHotRawCandidate struct {
 	discover.DiscoverHotCandidate
 	Score int
-	// Hosted is the presence of a stored PDS refresh token for the post's
-	// community, never its contents: the credential is not decrypted here.
-	Hosted bool
 }
 
 func queryDiscoverHotHistory(ctx context.Context, tx *sql.Tx, rankingTime time.Time, authorityDID string) (map[string][]int, error) {
@@ -570,14 +571,14 @@ func removeSeenDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, candidates
 }
 
 func copyDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, snapshotID int64, candidates []discover.DiscoverHotCandidate) error {
-	statement, err := tx.PrepareContext(ctx, `COPY "discover_hot_candidates" ("snapshot_id", "uri", "community_did", "base_rank", "created_at") FROM STDIN`)
+	statement, err := tx.PrepareContext(ctx, `COPY "discover_hot_candidates" ("snapshot_id", "uri", "community_did", "base_rank", "created_at", "hosted", "hosted_floor_eligible") FROM STDIN`)
 	if err != nil {
 		return fmt.Errorf("prepare Discover Hot candidates: %w", err)
 	}
 	defer func() { _ = statement.Close() }()
 
 	for _, candidate := range candidates {
-		if _, err := statement.ExecContext(ctx, snapshotID, candidate.URI, candidate.CommunityDID, candidate.BaseRank, candidate.CreatedAt); err != nil {
+		if _, err := statement.ExecContext(ctx, snapshotID, candidate.URI, candidate.CommunityDID, candidate.BaseRank, candidate.CreatedAt, candidate.Hosted, candidate.HostedFloorEligible); err != nil {
 			return fmt.Errorf("copy Discover Hot candidate: %w", err)
 		}
 	}
@@ -589,7 +590,7 @@ func copyDiscoverHotCandidates(ctx context.Context, tx *sql.Tx, snapshotID int64
 
 func loadDiscoverHotCandidates(ctx context.Context, querier discoverHotQuerier, snapshotID int64) ([]discover.DiscoverHotCandidate, error) {
 	rows, err := querier.QueryContext(ctx, `
-		SELECT uri, community_did, base_rank, created_at
+		SELECT uri, community_did, base_rank, created_at, hosted, hosted_floor_eligible
 		FROM discover_hot_candidates
 		WHERE snapshot_id = $1
 	`, snapshotID)
@@ -601,7 +602,7 @@ func loadDiscoverHotCandidates(ctx context.Context, querier discoverHotQuerier, 
 	var candidates []discover.DiscoverHotCandidate
 	for rows.Next() {
 		var candidate discover.DiscoverHotCandidate
-		if err := rows.Scan(&candidate.URI, &candidate.CommunityDID, &candidate.BaseRank, &candidate.CreatedAt); err != nil {
+		if err := rows.Scan(&candidate.URI, &candidate.CommunityDID, &candidate.BaseRank, &candidate.CreatedAt, &candidate.Hosted, &candidate.HostedFloorEligible); err != nil {
 			return nil, err
 		}
 		if math.IsNaN(candidate.BaseRank) || math.IsInf(candidate.BaseRank, 0) {
@@ -638,13 +639,14 @@ func (r *postgresDiscoverRepo) storeDiscoverHotCheckpoint(ctx context.Context, t
 	if stateBytes > r.effectiveDiscoverHotCheckpointStateByteLimit() {
 		return 0, fmt.Errorf("Discover Hot checkpoint state is %d bytes: %w", stateBytes, discover.ErrDiscoverUnavailable)
 	}
-	digestInput := make([]byte, 8, 8+len(positions)+len(recentJSON))
+	digestInput := make([]byte, 8, 8+len(positions)+len(recentJSON)+8)
 	binary.BigEndian.PutUint64(digestInput, uint64(len(positions)))
 	digestInput = append(digestInput, positions...)
 	digestInput = append(digestInput, recentJSON...)
+	digestInput = binary.BigEndian.AppendUint64(digestInput, uint64(state.PostsSinceHosted))
 	stateDigest := sha256.Sum256(digestInput)
 
-	checkpointID, err := findDiscoverHotCheckpoint(ctx, tx, snapshotID, stateDigest[:], positions, recent)
+	checkpointID, err := findDiscoverHotCheckpoint(ctx, tx, snapshotID, stateDigest[:], positions, recent, state.PostsSinceHosted)
 	if err == nil {
 		return checkpointID, nil
 	}
@@ -656,7 +658,7 @@ func (r *postgresDiscoverRepo) storeDiscoverHotCheckpoint(ctx context.Context, t
 		return 0, fmt.Errorf("wait for Discover Hot checkpoint admission lock: %w", err)
 	}
 
-	checkpointID, err = findDiscoverHotCheckpoint(ctx, tx, snapshotID, stateDigest[:], positions, recent)
+	checkpointID, err = findDiscoverHotCheckpoint(ctx, tx, snapshotID, stateDigest[:], positions, recent, state.PostsSinceHosted)
 	if err == nil {
 		return checkpointID, nil
 	}
@@ -673,10 +675,10 @@ func (r *postgresDiscoverRepo) storeDiscoverHotCheckpoint(ctx context.Context, t
 	}
 
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO discover_hot_checkpoints (snapshot_id, state_digest, community_positions, recent_communities)
-		VALUES ($1, $2, $3::jsonb, $4)
+		INSERT INTO discover_hot_checkpoints (snapshot_id, state_digest, community_positions, recent_communities, posts_since_hosted)
+		VALUES ($1, $2, $3::jsonb, $4, $5)
 		RETURNING id
-	`, snapshotID, stateDigest[:], positions, pq.Array(recent)).Scan(&checkpointID)
+	`, snapshotID, stateDigest[:], positions, pq.Array(recent), state.PostsSinceHosted).Scan(&checkpointID)
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Constraint == discoverHotCheckpointStateSizeConstraint {
@@ -687,7 +689,7 @@ func (r *postgresDiscoverRepo) storeDiscoverHotCheckpoint(ctx context.Context, t
 	return checkpointID, nil
 }
 
-func findDiscoverHotCheckpoint(ctx context.Context, querier discoverHotQuerier, snapshotID int64, stateDigest, positions []byte, recent []string) (int64, error) {
+func findDiscoverHotCheckpoint(ctx context.Context, querier discoverHotQuerier, snapshotID int64, stateDigest, positions []byte, recent []string, postsSinceHosted int) (int64, error) {
 	var checkpointID int64
 	err := querier.QueryRowContext(ctx, `
 		SELECT id
@@ -696,7 +698,8 @@ func findDiscoverHotCheckpoint(ctx context.Context, querier discoverHotQuerier, 
 			AND state_digest = $2
 			AND community_positions = $3::jsonb
 			AND recent_communities = $4
-	`, snapshotID, stateDigest, positions, pq.Array(recent)).Scan(&checkpointID)
+			AND posts_since_hosted = $5
+	`, snapshotID, stateDigest, positions, pq.Array(recent), postsSinceHosted).Scan(&checkpointID)
 	return checkpointID, err
 }
 
@@ -704,16 +707,17 @@ func findDiscoverHotCheckpoint(ctx context.Context, querier discoverHotQuerier, 
 // time the checkpoint was created.
 func loadDiscoverHotCheckpoint(ctx context.Context, tx *sql.Tx, snapshotID, checkpointID int64, viewerDID string) (discover.DiscoverHotSelectionState, time.Time, error) {
 	var (
-		positionsJSON []byte
-		recent        pq.StringArray
-		createdAt     time.Time
+		positionsJSON    []byte
+		recent           pq.StringArray
+		postsSinceHosted int
+		createdAt        time.Time
 	)
 	err := tx.QueryRowContext(ctx, `
-		SELECT community_positions, recent_communities, created_at
+		SELECT community_positions, recent_communities, posts_since_hosted, created_at
 		FROM discover_hot_checkpoints checkpoint
 		WHERE checkpoint.id = $1
 			AND checkpoint.snapshot_id = $2
-	`, checkpointID, snapshotID).Scan(&positionsJSON, &recent, &createdAt)
+	`, checkpointID, snapshotID).Scan(&positionsJSON, &recent, &postsSinceHosted, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return discover.DiscoverHotSelectionState{}, time.Time{}, discover.ErrInvalidCursor
 	}
@@ -752,6 +756,7 @@ func loadDiscoverHotCheckpoint(ctx context.Context, tx *sql.Tx, snapshotID, chec
 	return discover.DiscoverHotSelectionState{
 		CommunityPositions: positions,
 		RecentCommunities:  append([]string(nil), recent...),
+		PostsSinceHosted:   postsSinceHosted,
 	}, createdAt, nil
 }
 

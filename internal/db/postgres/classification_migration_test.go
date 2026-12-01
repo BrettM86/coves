@@ -21,6 +21,8 @@ func TestClassificationMigration095_DownDropsTablesAndUpRestoresThem(t *testing.
 	t.Parallel()
 	db := testkit.DB(t)
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -63,6 +65,8 @@ func TestClassificationMigration096_DownDropsBatchTableAndUpRestoresIt(t *testin
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -116,6 +120,8 @@ func TestClassificationMigration097_DownDropsVerdictTableAndUpRestoresIt(t *test
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -147,6 +153,8 @@ func TestClassificationMigration098_DownDropsScoreAlertTableAndUpRestoresIt(t *t
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -182,6 +190,8 @@ func TestClassificationMigration099_DownDropsDeferralCountAndUpRestoresIt(t *tes
 	}
 	require.True(t, columnExists(), "099's Up must add classification_jobs.deferral_count")
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -213,6 +223,8 @@ func TestClassificationMigration100_DownDropsPartialAndUpRestoresIt(t *testing.T
 	}
 	require.True(t, columnExists(), "100's Up must add classification_results.partial")
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),

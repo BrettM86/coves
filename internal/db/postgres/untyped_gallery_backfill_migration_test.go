@@ -44,6 +44,8 @@ func untypedGalleryStoredEmbed(t *testing.T, db *sql.DB, table, uri string) stri
 
 func TestUntypedGalleryBackfill078_StampsTypeAndBackfillsReferences(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -209,6 +211,8 @@ func TestUntypedGalleryBackfill078_StampsTypeAndBackfillsReferences(t *testing.T
 	for _, table := range []string{"posts", "comments", "blob_references", "moderation_media_blocks"} {
 		snapshots[table] = nestedBackfillSnapshot(t, db, table, "")
 	}
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),

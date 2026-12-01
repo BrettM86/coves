@@ -219,11 +219,15 @@ Unapproved scope proposals: an erasure lock-wait race test for the session write
 
 ### Simulation result for the decision
 
-The PRD's "7 to 8 hosted in the first 50 today" no longer holds. The candidate window is now about 4.7 days after the lemmy.world bridge, and version 3 gives 0 to 2 hosted posts in the first 50. The 20-hour returning viewer's first 50 has 0 hosted posts under every stand-in key and at the 3.0 maximum. Details are in [FEEDS.md](FEEDS.md#version-4-simulation-2026-11-30). Bretton kept the away-credit cap at 20 hours on 2026-11-30. Hosted-community visibility for returning viewers (0 of the first 50 in the simulation) is a separate follow-up, not part of this change.
+The PRD's "7 to 8 hosted in the first 50 today" no longer holds. The candidate window is now about 4.7 days after the lemmy.world bridge, and version 3 gives 0 to 2 hosted posts in the first 50. The 20-hour returning viewer's first 50 has 0 hosted posts under every stand-in key and at the 3.0 maximum. Details are in [FEEDS.md](FEEDS.md#version-4-simulation-2026-11-30). Bretton kept the away-credit cap at 20 hours on 2026-11-30. Hosted-community visibility for returning viewers (0 of the first 50 in the simulation) was addressed by the hosted floor (below).
+
+### Hosted floor (2026-11-30)
+
+Bretton chose a hosted floor over a larger hosted bonus or an undecayed bonus: at least 1 hosted post in every 10 emitted, aggregator posts included. A larger bonus was erratic in the simulation (6.0 gave a 20-hour returning viewer 10 hosted posts but a viewer who had seen the top 300 only 1, and 5 to 13 across bonus keys); the floor gave 5 of the first 50 for each viewer measured (away 20 hours, seen top 300, anonymous) under each of 20 keys. The floor looks only at each community's stream head, so a downvoted hosted head keeps its community out of the floor until it is emitted; looking past it would need per-post checkpoint state and was not built. Details are in [FEEDS.md](FEEDS.md#ranking). The count of posts since the last hosted post is checkpoint state and hosted-ness is frozen in the snapshot (migration 103). The algorithm version stays 4: version 4 had merged but never deployed, so no version 4 snapshot or cursor exists in production.
 
 ### Publishing and privacy
 
-- The lexicon edits (sendInteractions errors and description) are unpublished.
+- The lexicon edits (sendInteractions errors and description) were published on 2026-11-30.
 - Privacy policy wording must be live before chunk 2 deploys.
 
 Migration numbers at merge (2026-11-30): origin/main's highest migration was still 100, so this branch keeps 101 (`feed_seen_posts`) and 102 (`discover_hot_viewer_sessions`). The unmerged `prd/prd_mini` (101, 102) and `prd/prd_signup` (101-103) branches renumber past 102 when they merge.

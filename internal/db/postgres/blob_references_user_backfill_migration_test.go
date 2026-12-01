@@ -23,6 +23,8 @@ import (
 
 func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -193,6 +195,8 @@ func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *te
 	firstRun := referencesSnapshot()
 	require.NotEqual(t, "[]", firstRun)
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),
@@ -292,6 +296,8 @@ func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *te
 
 func TestUserBlobReferencesBackfill063_PagesPastUsersWithoutImages(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),

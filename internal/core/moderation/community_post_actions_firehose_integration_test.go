@@ -343,6 +343,8 @@ func TestCommunityPostFirehoseDB_BackfilledRemoval(t *testing.T) {
 func (f *communityPostDBFixture) seedBackfilledRemoval(t *testing.T) seededCommunityPost {
 	t.Helper()
 	post := f.seedAcceptedPost(t, postDBAlpha)
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, f.db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, f.db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, f.db, 101),

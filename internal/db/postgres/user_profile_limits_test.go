@@ -89,6 +89,8 @@ func TestMigration060_PreservesProfileTextAcrossDownAndUp(t *testing.T) {
 		strings.Repeat("🇺🇸", 256), strings.Repeat("🇺🇸", 64), longDID)
 	require.NoError(t, err)
 
+	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
+		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
 		"102 (discover hot viewer sessions) must be rolled back first")
 	require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101),

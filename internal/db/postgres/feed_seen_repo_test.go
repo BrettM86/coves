@@ -129,6 +129,7 @@ func TestMigration101FeedSeenPosts(t *testing.T) {
 	})
 
 	t.Run("down drops the table and up restores it", func(t *testing.T) {
+		require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103))
 		require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102))
 		require.EqualValues(t, 101, testkit.MigrateDownOne(t, db, 101))
 		assert.False(t, feedSeenPostsExists(t, db), "goose Down of 101 must drop feed_seen_posts")

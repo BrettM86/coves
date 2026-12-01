@@ -7,20 +7,32 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+var selectorCreatedAt = time.Date(2026, time.September, 12, 12, 0, 0, 0, time.UTC)
+
+func candidate(uri, community string, rank float64) DiscoverHotCandidate {
+	return DiscoverHotCandidate{URI: uri, CommunityDID: community, BaseRank: rank, CreatedAt: selectorCreatedAt}
+}
+
+// hostedCandidate is a candidate in a Coves-hosted community; eligible marks a score of at least 0.
+func hostedCandidate(uri, community string, rank float64, eligible bool) DiscoverHotCandidate {
+	result := candidate(uri, community, rank)
+	result.Hosted = true
+	result.HostedFloorEligible = eligible
+	return result
+}
+
+func uris(candidates []DiscoverHotCandidate) []string {
+	result := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		result[i] = candidate.URI
+	}
+	return result
+}
+
 func TestSelectDiscoverHotCandidates(t *testing.T) {
 	t.Parallel()
 
-	createdAt := time.Date(2026, time.September, 12, 12, 0, 0, 0, time.UTC)
-	candidate := func(uri, community string, rank float64) DiscoverHotCandidate {
-		return DiscoverHotCandidate{URI: uri, CommunityDID: community, BaseRank: rank, CreatedAt: createdAt}
-	}
-	uris := func(candidates []DiscoverHotCandidate) []string {
-		result := make([]string, len(candidates))
-		for i, candidate := range candidates {
-			result[i] = candidate.URI
-		}
-		return result
-	}
+	createdAt := selectorCreatedAt
 
 	t.Run("selects the highest adjusted community head", func(t *testing.T) {
 		selected, _ := SelectDiscoverHotCandidates([]DiscoverHotCandidate{

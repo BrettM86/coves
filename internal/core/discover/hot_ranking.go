@@ -18,6 +18,12 @@ const (
 	maximumHostedCommunityBonus = 3.0
 	// discoverHotGravity is the age-decay exponent: rank divides by (age_hours + 2)^discoverHotGravity.
 	discoverHotGravity = 0.8
+	// discoverHotHostedFloorInterval guarantees at least one hosted post per
+	// this many emissions while a floor-eligible hosted post is a community
+	// stream head. The floor considers stream heads only: a hosted community
+	// whose head is not floor-eligible (a downvoted post) is skipped until
+	// that head is emitted.
+	discoverHotHostedFloorInterval = 10
 
 	hostedCommunityBonusDomainLabel = "discover-hot-hosted-bonus\x00"
 )
@@ -175,19 +181,38 @@ func engagementSum(scores []int) float64 {
 	return sum
 }
 
+// DiscoverHotCandidate is one ranked post in a Discover Hot snapshot.
 type DiscoverHotCandidate struct {
 	URI          string
 	CommunityDID string
 	BaseRank     float64
 	CreatedAt    time.Time
 	Excluded     bool
+	// Hosted reports a Coves-hosted community, frozen at snapshot build.
+	Hosted bool
+	// HostedFloorEligible is Hosted with a score of at least 0.
+	HostedFloorEligible bool
 }
 
+// DiscoverHotSelectionState is the selector's position between pages: each
+// community stream's next index, the recent-community window for the
+// repetition penalty, and the hosted-floor counter.
 type DiscoverHotSelectionState struct {
 	CommunityPositions map[string]int
 	RecentCommunities  []string
+	// PostsSinceHosted counts emissions since the last hosted emission, saturating at the floor interval minus one.
+	PostsSinceHosted int
 }
 
+// SelectDiscoverHotCandidates emits up to limit candidates from per-community
+// streams ordered by base rank. Each pick is the stream head with the best
+// rank after the repetition penalty for its community's emissions in the
+// recent window. Hosted floor: once the previous discoverHotHostedFloorInterval-1
+// emissions held no hosted post, the next pick is the best penalized
+// stream head that is Hosted and HostedFloorEligible, when one exists. Only
+// stream heads count: a hosted community whose head is not floor-eligible (a
+// downvoted post) is skipped until that head is emitted. Any emitted hosted
+// post resets the count. The returned state continues the selection on the next page.
 func SelectDiscoverHotCandidates(candidates []DiscoverHotCandidate, limit int, state DiscoverHotSelectionState) ([]DiscoverHotCandidate, DiscoverHotSelectionState) {
 	streams := make(map[string][]DiscoverHotCandidate)
 	for _, candidate := range candidates {
@@ -214,6 +239,8 @@ func SelectDiscoverHotCandidates(candidates []DiscoverHotCandidate, limit int, s
 	nextState := DiscoverHotSelectionState{
 		CommunityPositions: positions,
 		RecentCommunities:  recent,
+		// An out-of-range checkpoint counter is clamped like stream positions, not rejected.
+		PostsSinceHosted: min(max(state.PostsSinceHosted, 0), discoverHotHostedFloorInterval-1),
 	}
 	advanceExcluded := func() {
 		for community, stream := range streams {
@@ -232,16 +259,15 @@ func SelectDiscoverHotCandidates(candidates []DiscoverHotCandidate, limit int, s
 		recentCounts[community]++
 	}
 
-	selected := make([]DiscoverHotCandidate, 0, min(limit, len(candidates)))
-	for len(selected) < limit {
+	postsSinceHosted := nextState.PostsSinceHosted
+	bestHead := func(include func(DiscoverHotCandidate) bool) (DiscoverHotCandidate, string, bool) {
 		var best DiscoverHotCandidate
 		var bestCommunity string
 		var bestAdjustedRank float64
 		found := false
-
 		for community, stream := range streams {
 			position := positions[community]
-			if position >= len(stream) {
+			if position >= len(stream) || !include(stream[position]) {
 				continue
 			}
 
@@ -255,12 +281,35 @@ func SelectDiscoverHotCandidates(candidates []DiscoverHotCandidate, limit int, s
 				found = true
 			}
 		}
+		return best, bestCommunity, found
+	}
+	anyHead := func(DiscoverHotCandidate) bool { return true }
+	floorEligibleHead := func(candidate DiscoverHotCandidate) bool {
+		return candidate.Hosted && candidate.HostedFloorEligible
+	}
+
+	selected := make([]DiscoverHotCandidate, 0, min(limit, len(candidates)))
+	for len(selected) < limit {
+		found := false
+		var best DiscoverHotCandidate
+		var bestCommunity string
+		if postsSinceHosted >= discoverHotHostedFloorInterval-1 {
+			best, bestCommunity, found = bestHead(floorEligibleHead)
+		}
+		if !found {
+			best, bestCommunity, found = bestHead(anyHead)
+		}
 		if !found {
 			break
 		}
 
 		selected = append(selected, best)
 		positions[bestCommunity]++
+		if best.Hosted {
+			postsSinceHosted = 0
+		} else {
+			postsSinceHosted = min(postsSinceHosted+1, discoverHotHostedFloorInterval-1)
+		}
 		if len(recent) == recentCommunityWindow {
 			expired := recent[0]
 			recent = recent[1:]
@@ -272,6 +321,7 @@ func SelectDiscoverHotCandidates(candidates []DiscoverHotCandidate, limit int, s
 	}
 
 	nextState.RecentCommunities = recent
+	nextState.PostsSinceHosted = postsSinceHosted
 	return selected, nextState
 }
 

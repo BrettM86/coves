@@ -210,6 +210,60 @@ func TestDiscoverRepo_HotCursorReplayIgnoresPostsSeenAfterCheckpoint(t *testing.
 		"a replayed cursor must serve the identical page despite posts seen after its checkpoint")
 }
 
+// Hosted floor + B4: replaying the cursor that fetched the page holding the
+// forced hosted post serves that page again, even after the viewer reports its
+// posts and the next page's post seen, because those rows postdate the
+// cursor's checkpoint and the checkpoint carries the floor counter.
+func TestDiscoverRepo_HotCursorReplayKeepsHostedFloorSlotAfterPostsSeen(t *testing.T) {
+	t.Parallel()
+
+	db := testkit.DB(t)
+	ctx := context.Background()
+	// One post per community and equal scores, so the order is newest first:
+	// posts[0..11]. The hosted post is 48 hours old with score 0, ranking below
+	// all twelve, so only the floor places it tenth.
+	posts := seedSeenRemovalPosts(t, db, "seenfloor", []int{2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24})
+	hostedPost := fixtures.Post(t, db, hostedCommunity(t, db, "seenfloorhosted"), "did:plc:seenremovalauthor",
+		"Seen removal hosted post", 0, time.Now().Truncate(time.Second).Add(-48*time.Hour))
+	viewer := seenRemovalViewer(t, "seenfloorv")
+	seedZeroCreditDiscoverHotSession(t, db, viewer)
+	repository := NewDiscoverRepository(db, "seen-removal-floor-replay-secret").(*postgresDiscoverRepo)
+
+	first, cursor := readDiscoverHotRoot(t, repository, viewer, 4)
+	require.Equal(t, []string{posts[0], posts[1], posts[2], posts[3]}, first)
+	require.NotNil(t, cursor)
+
+	secondFeed, inputCursor, err := getDiscoverHotViaGenerator(ctx, repository, discoverHotTestRequest{
+		ViewerDID: viewer,
+		Limit:     4,
+		Cursor:    cursor,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{posts[4], posts[5], posts[6], posts[7]}, discoverURIs(secondFeed))
+	require.NotNil(t, inputCursor)
+
+	thirdFeed, _, err := getDiscoverHotViaGenerator(ctx, repository, discoverHotTestRequest{
+		ViewerDID: viewer,
+		Limit:     4,
+		Cursor:    inputCursor,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{posts[8], hostedPost, posts[9], posts[10]}, discoverURIs(thirdFeed),
+		"the hosted post is forced into the tenth slot")
+
+	require.NoError(t, NewFeedSeenRepository(db).StoreSeenPosts(ctx, viewer,
+		[]string{posts[8], hostedPost, posts[10], posts[11]}))
+
+	replayFeed, _, err := getDiscoverHotViaGenerator(ctx, repository, discoverHotTestRequest{
+		ViewerDID: viewer,
+		Limit:     4,
+		Cursor:    inputCursor,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{posts[8], hostedPost, posts[9], posts[10]}, discoverURIs(replayFeed),
+		"a replayed cursor must serve the identical floor page despite posts seen after its checkpoint")
+}
+
 // B5: a cursor page excludes exactly the viewer's seen rows with
 // first_seen_at strictly before the input checkpoint's created_at — not the
 // snapshot's ranking time, not <=, and not later rows.
