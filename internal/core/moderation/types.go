@@ -233,6 +233,7 @@ type Config struct {
 	// LabelSigningKey signs the labels decisions publish; nil disables publication.
 	LabelSigningKey atcrypto.PrivateKey
 	// AutoLabelPreChecks run in order inside each AutoLabelContent
-	// transaction; production registers RetractedLabelSuppression.
+	// transaction; production registers RetractedLabelSuppression then
+	// AlreadyMarkedNSFWSuppression.
 	AutoLabelPreChecks []AutoLabelPreCheck
 }

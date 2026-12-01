@@ -14,6 +14,10 @@ import (
 // because an instance admin retracted the label at the scored CID.
 const codeAutoLabelSuppressedRetracted = "auto_label_suppressed_retracted"
 
+// codeAutoLabelSkippedAlreadyMarked logs an automatic label left unapplied
+// because the subject is already self-labelled nsfw or in an nsfw community.
+const codeAutoLabelSkippedAlreadyMarked = "auto_label_skipped_already_marked"
+
 // AutoLabelRequest asks for an automatic nsfw label from a stored
 // classification result. Subject is the post or comment and the CID the
 // result scored; the label applies only while the indexed CID still matches.
@@ -83,6 +87,25 @@ func RetractedLabelSuppression(instanceDID string) AutoLabelPreCheck {
 		if retracted {
 			slog.Info("automatic nsfw label suppressed: an instance admin retracted the label at this CID",
 				slog.String("code", codeAutoLabelSuppressedRetracted),
+				slog.String("subject_uri", subject.URI), slog.String("subject_cid", subject.CID))
+			return false, nil
+		}
+		return true, nil
+	}
+}
+
+// AlreadyMarkedNSFWSuppression is the automatic-label pre-check that leaves a
+// subject unlabelled when it is already self-labelled nsfw or belongs to an
+// nsfw community.
+func AlreadyMarkedNSFWSuppression() AutoLabelPreCheck {
+	return func(ctx context.Context, tx Transaction, subject StrongRef) (bool, error) {
+		marked, err := tx.SubjectMarkedNSFW(ctx, subject.URI)
+		if err != nil {
+			return false, fmt.Errorf("checking existing nsfw marking of %s: %w", subject.URI, err)
+		}
+		if marked {
+			slog.Info("automatic nsfw label skipped: the subject is already self-labelled nsfw or in an nsfw community",
+				slog.String("code", codeAutoLabelSkippedAlreadyMarked),
 				slog.String("subject_uri", subject.URI), slog.String("subject_cid", subject.CID))
 			return false, nil
 		}

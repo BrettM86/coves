@@ -66,8 +66,16 @@ func (f *classificationFixture) autoLabelModerationServiceWith(t *testing.T, pre
 
 // autoLabelOptionOn is autoLabelOption labelling through service.
 func (f *classificationFixture) autoLabelOptionOn(results classification.AutoLabelResultReader, service moderation.Service) (classification.WorkerOption, classification.AutoLabeler) {
+	option, labeler, _ := f.autoLabelOptionCounting(results, service)
+	return option, labeler
+}
+
+// autoLabelOptionCounting is autoLabelOptionOn also returning the failure
+// counter the option installs on the worker.
+func (f *classificationFixture) autoLabelOptionCounting(results classification.AutoLabelResultReader, service moderation.Service) (classification.WorkerOption, classification.AutoLabeler, *classification.AutoLabelFailureCounter) {
 	labeler := classification.NewModerationAutoLabeler(results, service)
-	return classification.WithAutoLabeler(labeler, &classification.AutoLabelFailureCounter{}), labeler
+	failures := &classification.AutoLabelFailureCounter{}
+	return classification.WithAutoLabeler(labeler, failures), labeler, failures
 }
 
 // autoLabelActionRow is a label action on a subject with its automatic
@@ -172,10 +180,10 @@ func (f *classificationFixture) requireNotAutoLabelled(t *testing.T, subjectURI 
 }
 
 // TestClassificationWorkerAutoLabelsQualifyingResults: a stored post result
-// with an image sent and sexual_explicit or sexual_suggestive at 0.6 or more
+// with an image sent and sexual_explicit or sexual_suggestive at 0.7 or more
 // labels the post nsfw, whether stored complete or partial from its answered
-// batches and whether or not the record already self-labels nsfw (Q2); a
-// text-only result with the same scores, and a partial below the threshold,
+// batches; a text-only result with the same scores, and a partial below the
+// threshold,
 // leave the post unlabelled with its result stored (I1, I3).
 func TestClassificationWorkerAutoLabelsQualifyingResults(t *testing.T) {
 	const label = "clsautolabel"
@@ -186,37 +194,36 @@ func TestClassificationWorkerAutoLabelsQualifyingResults(t *testing.T) {
 		// images make two batches.
 		images int
 		// answers answers the requests in turn; nil fails one.
-		answers   []map[string]float64
-		selfLabel bool
+		answers []map[string]float64
 		// wantPartial is the stored result's partial flag.
 		wantPartial       bool
 		wantLabelled      bool
 		wantTextOnlySkips int
 	}{
 		{
-			name: "one image, explicit 0.61", images: 1,
-			answers: []map[string]float64{autoLabelAnswer(0.61, 0.02)}, wantLabelled: true,
+			name: "one image, explicit 0.71", images: 1,
+			answers: []map[string]float64{autoLabelAnswer(0.71, 0.02)}, wantLabelled: true,
 		},
 		{
-			name: "text only, explicit 0.61", images: 0,
-			answers: []map[string]float64{autoLabelAnswer(0.61, 0.02)}, wantTextOnlySkips: 1,
+			name: "text only, explicit 0.71", images: 0,
+			answers: []map[string]float64{autoLabelAnswer(0.71, 0.02)}, wantTextOnlySkips: 1,
 		},
 		{
-			name: "one image, suggestive 0.6 only", images: 1,
-			answers: []map[string]float64{autoLabelAnswer(0.01, 0.6)}, wantLabelled: true,
+			name: "one image, suggestive 0.7 only", images: 1,
+			answers: []map[string]float64{autoLabelAnswer(0.01, 0.7)}, wantLabelled: true,
 		},
 		{
-			name: "self-labelled nsfw, one image, explicit 0.7", images: 1, selfLabel: true,
-			answers: []map[string]float64{autoLabelAnswer(0.7, 0.02)}, wantLabelled: true,
+			name: "one image, both 0.69", images: 1,
+			answers: []map[string]float64{autoLabelAnswer(0.69, 0.69)},
 		},
 		{
-			name: "partial, answered batch explicit 0.6", images: 8,
-			answers:     []map[string]float64{autoLabelAnswer(0.6, 0.02), nil},
+			name: "partial, answered batch explicit 0.7", images: 8,
+			answers:     []map[string]float64{autoLabelAnswer(0.7, 0.02), nil},
 			wantPartial: true, wantLabelled: true,
 		},
 		{
 			name: "partial below the threshold", images: 8,
-			answers:     []map[string]float64{autoLabelAnswer(0.59, 0.59), nil},
+			answers:     []map[string]float64{autoLabelAnswer(0.69, 0.69), nil},
 			wantPartial: true,
 		},
 	} {
@@ -232,11 +239,6 @@ func TestClassificationWorkerAutoLabelsQualifyingResults(t *testing.T) {
 				postURI = f.visiblePost(t, f.community, f.author(t, label), "3l"+label, "Tidepool notes")
 			} else {
 				postURI = f.seedGalleryPost(t, pds, label, row.images, 471)
-			}
-			if row.selfLabel {
-				_, err := f.db.ExecContext(t.Context(),
-					`UPDATE posts SET content_labels = '{"values":[{"val":"nsfw"}]}'::jsonb WHERE uri = $1`, postURI)
-				require.NoError(t, err)
 			}
 			f.enqueue(t, postURI, classificationT0)
 			option, _ := f.autoLabelOption(t, f.repo)
@@ -259,13 +261,44 @@ func TestClassificationWorkerAutoLabelsQualifyingResults(t *testing.T) {
 	}
 }
 
+// TestClassificationWorkerSkipsAutoLabelForSelfLabelledPost: a post that
+// already self-labels nsfw, whose one-image result scores sexual_explicit
+// 0.8, keeps its stored result and gets no automatic label action, decision
+// or published label, and the skip is not counted as a failure.
+func TestClassificationWorkerSkipsAutoLabelForSelfLabelledPost(t *testing.T) {
+	f := newClassificationFixture(t, cloudflaretest.Canned(autoLabelAnswer(0.8, 0.02), 101))
+	pds := &classificationImagePDS{}
+	postURI := f.seedGalleryPost(t, pds, "clsautoselflabel", 1, 476)
+	_, err := f.db.ExecContext(t.Context(),
+		`UPDATE posts SET content_labels = '{"values":[{"val":"nsfw"}]}'::jsonb WHERE uri = $1`, postURI)
+	require.NoError(t, err)
+	f.enqueue(t, postURI, classificationT0)
+	option, _, failures := f.autoLabelOptionCounting(f.repo,
+		f.autoLabelModerationServiceWith(t, moderation.AlreadyMarkedNSFWSuppression()))
+
+	f.run(t, f.imageWorker(t, pds, enableAutoLabel, option), classificationT0)
+
+	var (
+		explicit   float64
+		imagesSent int
+	)
+	require.NoError(t, f.db.QueryRowContext(t.Context(), `
+		SELECT (probabilities->>'sexual_explicit')::float8, images_sent FROM classification_results WHERE subject_uri = $1
+	`, postURI).Scan(&explicit, &imagesSent), "fixture: the result is stored")
+	require.Equal(t, 0.8, explicit, "fixture: the result qualifies")
+	require.Positive(t, imagesSent, "fixture: an image was sent")
+	f.requireNotAutoLabelled(t, postURI)
+	assert.Equal(t, int64(0), failures.Load(), "the skip is not a failure")
+	assert.Zero(t, f.logs.countCode("auto_label_failed"))
+}
+
 // TestClassificationWorkerAutoLabelIsIdempotent: the same completion
 // processed again, and a second job for the same post at the same CID
 // scoring 0.7, leave the one label action and the one label row (I2).
 func TestClassificationWorkerAutoLabelIsIdempotent(t *testing.T) {
 	const postCID = "bafypostv23lclsautoonce"
 	f := newClassificationFixture(t, answersInTurn(
-		[]map[string]float64{autoLabelAnswer(0.61, 0.02), autoLabelAnswer(0.7, 0.02)}, []int{101, 101}))
+		[]map[string]float64{autoLabelAnswer(0.71, 0.02), autoLabelAnswer(0.7, 0.02)}, []int{101, 101}))
 	pds := &classificationImagePDS{}
 	postURI := f.seedGalleryPost(t, pds, "clsautoonce", 1, 481)
 	f.enqueue(t, postURI, classificationT0)
@@ -457,14 +490,14 @@ func TestAutoLabelRetractedByAnAdminKeepsItsAttribution(t *testing.T) {
 }
 
 // partialLabelledThenRetracted labels an eight-image post from a partial
-// result (first batch explicit 0.6, second batch failing, so the job ends
+// result (first batch explicit 0.7, second batch failing, so the job ends
 // failed) and has an admin retract that label. Every later request the
 // fixture's provider receives answers in turn from later. It returns the post
 // URI, the stored result's ID and the worker option labelling through the
 // same moderation service.
 func partialLabelledThenRetracted(t *testing.T, label string, later []map[string]float64) (*classificationFixture, *classificationImagePDS, string, int64, classification.WorkerOption) {
 	t.Helper()
-	answers := append([]map[string]float64{autoLabelAnswer(0.6, 0.02), nil}, later...)
+	answers := append([]map[string]float64{autoLabelAnswer(0.7, 0.02), nil}, later...)
 	inputTokens := make([]int, len(answers))
 	for index := range inputTokens {
 		inputTokens[index] = 101

@@ -300,6 +300,12 @@ type Transaction interface {
 	// instance scope, an nsfw label on subjectURI while the indexed CID was
 	// cid (the retraction's observed CID).
 	InstanceLabelRetractedAt(ctx context.Context, authorityDID, subjectURI, cid string) (bool, error)
+	// SubjectMarkedNSFW reports whether the indexed post or comment at
+	// subjectURI is self-labelled nsfw (a content_labels value "nsfw" whose
+	// neg is absent or false) or belongs to a community whose content warnings include
+	// "nsfw". A comment's community is its root post's; the root post's own
+	// self-label does not mark the comment. An unindexed URI is not marked.
+	SubjectMarkedNSFW(ctx context.Context, subjectURI string) (bool, error)
 	// ResolveGrantedAppeals resolves the open appeals of the label action
 	// labelActionID as granted by adminDID at now through the retraction
 	// retractActionID.

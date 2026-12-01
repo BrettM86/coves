@@ -128,6 +128,11 @@ type inMemoryModerationStore struct {
 	// hostedCommunities are the community DIDs whose PDS credentials this
 	// AppView holds.
 	hostedCommunities map[string]bool
+	// markedNSFW are the subject URIs SubjectMarkedNSFW reports as already
+	// marked nsfw (self-labelled or in an nsfw community).
+	markedNSFW map[string]bool
+	// failSubjectMarkedNSFW fails SubjectMarkedNSFW.
+	failSubjectMarkedNSFW error
 	// outboxNow is the clock the community record write rows are scheduled
 	// by; nil uses now.
 	outboxNow func() time.Time
@@ -233,6 +238,15 @@ type inMemoryModerationTransaction struct {
 // retraction history keyed by observed CID.
 func (*inMemoryModerationTransaction) InstanceLabelRetractedAt(context.Context, string, string, string) (bool, error) {
 	return false, nil
+}
+
+// SubjectMarkedNSFW reports the store's markedNSFW entry for subjectURI, or
+// failSubjectMarkedNSFW.
+func (transaction *inMemoryModerationTransaction) SubjectMarkedNSFW(_ context.Context, subjectURI string) (bool, error) {
+	if transaction.store.failSubjectMarkedNSFW != nil {
+		return false, transaction.store.failSubjectMarkedNSFW
+	}
+	return transaction.store.markedNSFW[subjectURI], nil
 }
 
 // ResolveGrantedAppeals returns the store's grantedAppeals: the appeals the

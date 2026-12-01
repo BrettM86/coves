@@ -16,7 +16,7 @@ const (
 	QuestionSexualSuggestive = "sexual_suggestive"
 	// AutoLabelThreshold is the score at or above which either question
 	// earns the label.
-	AutoLabelThreshold = 0.6
+	AutoLabelThreshold = 0.7
 )
 
 // Log codes of the automatic label hook.

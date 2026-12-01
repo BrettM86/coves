@@ -25,7 +25,10 @@ const (
 type suppressionWiringTransaction struct {
 	moderation.Transaction
 	retracted map[[3]string]bool
-	inserted  []moderation.Action
+	// marked holds the subject URIs already marked nsfw (self-labelled or in
+	// an nsfw community).
+	marked   map[string]bool
+	inserted []moderation.Action
 }
 
 func (*suppressionWiringTransaction) LockActor(context.Context, string) error { return nil }
@@ -63,6 +66,10 @@ func (*suppressionWiringTransaction) AutomaticLabelActionExists(context.Context,
 
 func (transaction *suppressionWiringTransaction) InstanceLabelRetractedAt(_ context.Context, authorityDID, uri, cid string) (bool, error) {
 	return transaction.retracted[[3]string{authorityDID, uri, cid}], nil
+}
+
+func (transaction *suppressionWiringTransaction) SubjectMarkedNSFW(_ context.Context, uri string) (bool, error) {
+	return transaction.marked[uri], nil
 }
 
 func (transaction *suppressionWiringTransaction) InsertAction(_ context.Context, action moderation.Action) (*moderation.Action, error) {
@@ -126,6 +133,48 @@ func TestBuildModerationSuppressesAutoLabelAtRetractedCID(t *testing.T) {
 			result, err := service.AutoLabelContent(t.Context(), moderation.AutoLabelRequest{
 				Subject:  moderation.StrongRef{URI: suppressionWiringSubjectURI, CID: suppressionWiringCID},
 				ResultID: 41, ModelID: "@cf/cloudflare/clef", PolicyVersion: "v3",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, test.wantOutcome, result.Outcome)
+			assert.Len(t, store.transaction.inserted, test.wantActions, "label actions written")
+		})
+	}
+}
+
+// TestBuildModerationSkipsAutoLabelForAlreadyMarkedSubject: the moderation
+// service the application builds leaves a subject already marked nsfw
+// unlabelled, and labels one that is not.
+func TestBuildModerationSkipsAutoLabelForAlreadyMarkedSubject(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		marked      map[string]bool
+		wantOutcome string
+		wantActions int
+	}{
+		{
+			name:        "subject already marked nsfw",
+			marked:      map[string]bool{suppressionWiringSubjectURI: true},
+			wantOutcome: moderation.OutcomeUnchanged, wantActions: 0,
+		},
+		{
+			name:        "subject not marked",
+			marked:      map[string]bool{"at://did:plc:suppressionauthor/social.coves.community.comment/3kother": true},
+			wantOutcome: moderation.OutcomeApplied, wantActions: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Instance:   config.InstanceConfig{DID: suppressionWiringInstanceDID},
+				Moderation: config.ModerationConfig{IdempotencyRetention: time.Hour, MaxLiveIdempotencyKeys: 10},
+			}
+			store := &suppressionWiringStore{transaction: &suppressionWiringTransaction{marked: test.marked}}
+			service, _, err := buildModeration(cfg, moderationDependencies{subjectReader: store, store: store})
+			require.NoError(t, err)
+
+			result, err := service.AutoLabelContent(t.Context(), moderation.AutoLabelRequest{
+				Subject:  moderation.StrongRef{URI: suppressionWiringSubjectURI, CID: suppressionWiringCID},
+				ResultID: 42, ModelID: "@cf/cloudflare/clef", PolicyVersion: "v3",
 			})
 			require.NoError(t, err)
 			require.NotNil(t, result)

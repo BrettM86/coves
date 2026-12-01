@@ -173,7 +173,7 @@ PRD chunk 6, the offline comparison (D15), is not built.
 
 ### Phase 3: automatic NSFW labels
 
-Built behind `CLASSIFIER_AUTO_LABEL_ENABLED` (default off). Images only: a post or comment result with at least one image sent and `sexual_explicit` or `sexual_suggestive` at 0.6 or more gets the instance NSFW label, applied by the instance DID and attributed to the result (migration 105). There is no hourly limit and no automatic retraction. Rules and operations are in [MODERATION.md](MODERATION.md) § Automatic NSFW labels.
+Built behind `CLASSIFIER_AUTO_LABEL_ENABLED` (default off). Images only: a post or comment result with at least one image sent and `sexual_explicit` or `sexual_suggestive` at 0.7 or more gets the instance NSFW label, applied by the instance DID and attributed to the result (migration 105). A subject already self-labelled `nsfw` or in a community whose `contentWarnings` include `nsfw` is skipped. There is no hourly limit and no automatic retraction. Rules and operations are in [MODERATION.md](MODERATION.md) § Automatic NSFW labels.
 
 ### Notes for maintainers
 

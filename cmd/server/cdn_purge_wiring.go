@@ -47,7 +47,10 @@ func buildModeration(cfg *config.Config, dependencies moderationDependencies) (m
 		Communities:            dependencies.communities,
 		BridgeTrust:            jetstream.NewBridgeTrust(cfg.Instance.TrustedBridgePDSHosts),
 		LabelSigningKey:        cfg.Labels.SigningKey,
-		AutoLabelPreChecks:     []moderation.AutoLabelPreCheck{moderation.RetractedLabelSuppression(cfg.Instance.DID)},
+		AutoLabelPreChecks: []moderation.AutoLabelPreCheck{
+			moderation.RetractedLabelSuppression(cfg.Instance.DID),
+			moderation.AlreadyMarkedNSFWSuppression(),
+		},
 	}
 	if dependencies.communityRecords != nil {
 		moderationConfig.CommunityRecordWrites = dependencies.communityRecords

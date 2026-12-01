@@ -1,8 +1,10 @@
 package moderation_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -319,4 +321,62 @@ func TestAdminActionViewAutomaticAttribution(t *testing.T) {
 	manual.Automatic = nil
 	manualObject, _ := modlogJSON(t, moderation.NewAdminActionView(manual))
 	assert.NotContains(t, manualObject, "automatic")
+}
+
+// TestAlreadyMarkedNSFWSuppression: with the pre-check registered, a subject
+// the transaction reports as already marked nsfw (self-labelled or in an nsfw
+// community) is left unlabelled and the skip is logged; an unmarked subject
+// is labelled; a failed check fails the call. Not parallel: it captures the
+// default logger.
+func TestAlreadyMarkedNSFWSuppression(t *testing.T) {
+	injected := errors.New("injected marked check failure")
+	for _, test := range []struct {
+		name        string
+		change      func(*autoLabelScenario)
+		marked      bool
+		checkErr    error
+		wantErr     error
+		wantOutcome string
+		wantActions int
+		wantLogged  bool
+	}{
+		{name: "post already marked", marked: true, wantOutcome: moderation.OutcomeUnchanged, wantLogged: true},
+		{name: "comment already marked", change: autoLabelTargetComment, marked: true, wantOutcome: moderation.OutcomeUnchanged, wantLogged: true},
+		{name: "post not marked", wantOutcome: moderation.OutcomeApplied, wantActions: 1},
+		{name: "marked check fails", checkErr: injected, wantErr: injected},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			scenario := newAutoLabelScenario(func(config *moderation.Config) {
+				config.AutoLabelPreChecks = []moderation.AutoLabelPreCheck{moderation.AlreadyMarkedNSFWSuppression()}
+			})
+			if test.change != nil {
+				test.change(&scenario)
+			}
+			scenario.store.markedNSFW = map[string]bool{scenario.request.Subject.URI: test.marked}
+			scenario.store.failSubjectMarkedNSFW = test.checkErr
+
+			result, err := scenario.service.AutoLabelContent(t.Context(), scenario.request)
+			if test.wantErr != nil {
+				require.ErrorIs(t, err, test.wantErr)
+				assert.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				assert.Equal(t, test.wantOutcome, result.Outcome)
+			}
+			assert.Len(t, scenario.store.state.actions, test.wantActions, "label actions written")
+			_, decided := autoLabelDecision(scenario.store, scenario.request.Subject.URI)
+			assert.Equal(t, test.wantActions == 1, decided, "label decision written")
+			if test.wantLogged {
+				assert.Contains(t, logged.String(), "auto_label_skipped_already_marked")
+			} else {
+				assert.NotContains(t, logged.String(), "auto_label_skipped_already_marked")
+			}
+		})
+	}
 }

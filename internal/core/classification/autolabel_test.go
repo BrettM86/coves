@@ -15,12 +15,12 @@ import (
 )
 
 // The automatic nsfw label rule: a post or comment result with at least one
-// image sent and sexual_explicit or sexual_suggestive at 0.6 or more.
+// image sent and sexual_explicit or sexual_suggestive at 0.7 or more.
 // sexual_minors never contributes, and a community is never labelled.
 func TestMeetsAutoLabelRule(t *testing.T) {
 	assert.Equal(t, "sexual_explicit", classification.QuestionSexualExplicit)
 	assert.Equal(t, "sexual_suggestive", classification.QuestionSexualSuggestive)
-	assert.Equal(t, 0.6, classification.AutoLabelThreshold)
+	assert.Equal(t, 0.7, classification.AutoLabelThreshold)
 
 	for _, test := range []struct {
 		name   string
@@ -29,14 +29,16 @@ func TestMeetsAutoLabelRule(t *testing.T) {
 		images int
 		want   bool
 	}{
-		{name: "post explicit at the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.6}, images: 1, want: true},
-		{name: "post explicit below the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.59}, images: 1, want: false},
-		{name: "post suggestive at the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_suggestive": 0.6}, images: 1, want: true},
-		{name: "post suggestive below the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_suggestive": 0.59}, images: 1, want: false},
-		{name: "post both below the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.59, "sexual_suggestive": 0.59}, images: 1, want: false},
+		{name: "post explicit at the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.7}, images: 1, want: true},
+		{name: "post explicit below the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.69}, images: 1, want: false},
+		{name: "post suggestive at the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_suggestive": 0.7}, images: 1, want: true},
+		{name: "post suggestive below the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_suggestive": 0.69}, images: 1, want: false},
+		{name: "post both below the threshold", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.69, "sexual_suggestive": 0.69}, images: 1, want: false},
 		{name: "post minors high, others low", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_minors": 0.99, "sexual_explicit": 0.1, "sexual_suggestive": 0.1}, images: 1, want: false},
 		{name: "community explicit high", kind: classification.SubjectKindCommunity, scores: map[string]float64{"sexual_explicit": 0.9}, images: 1, want: false},
-		{name: "comment explicit at the threshold", kind: classification.SubjectKindComment, scores: map[string]float64{"sexual_explicit": 0.6}, images: 1, want: true},
+		{name: "comment explicit at the threshold", kind: classification.SubjectKindComment, scores: map[string]float64{"sexual_explicit": 0.7}, images: 1, want: true},
+		{name: "comment explicit below the threshold", kind: classification.SubjectKindComment, scores: map[string]float64{"sexual_explicit": 0.69}, images: 1, want: false},
+		{name: "comment suggestive at the threshold", kind: classification.SubjectKindComment, scores: map[string]float64{"sexual_suggestive": 0.7}, images: 1, want: true},
 		{name: "post explicit high, no image sent", kind: classification.SubjectKindPost, scores: map[string]float64{"sexual_explicit": 0.9}, images: 0, want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

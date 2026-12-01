@@ -506,6 +506,47 @@ func (t *moderationTransaction) InstanceLabelRetractedAt(ctx context.Context, au
 	return retracted, nil
 }
 
+// SubjectMarkedNSFW reports whether the indexed post or comment at
+// subjectURI is self-labelled nsfw or belongs to an nsfw community.
+// A comment's community is its root post's; the root post's self-label does
+// not mark the comment. Self-labelled nsfw means content_labels is an object
+// whose values array holds an object with val exactly "nsfw" and neg absent
+// or false.
+// A NULL content_labels, or one without the selfLabels shape, counts as
+// unlabelled.
+func (t *moderationTransaction) SubjectMarkedNSFW(ctx context.Context, subjectURI string) (bool, error) {
+	var marked bool
+	if err := t.tx.QueryRowContext(ctx, `
+		WITH subject AS (
+		    SELECT p.content_labels, c.content_warnings
+		    FROM posts p
+		    LEFT JOIN communities c ON c.did = p.community_did
+		    WHERE p.uri = $1
+		    UNION ALL
+		    SELECT cm.content_labels, c.content_warnings
+		    FROM comments cm
+		    LEFT JOIN posts root ON root.uri = cm.root_uri
+		    LEFT JOIN communities c ON c.did = root.community_did
+		    WHERE cm.uri = $1
+		)
+		SELECT EXISTS (
+		    SELECT 1 FROM subject s
+		    WHERE 'nsfw' = ANY(s.content_warnings)
+		       OR EXISTS (
+		           SELECT 1
+		           FROM jsonb_array_elements(
+		               CASE WHEN jsonb_typeof(s.content_labels->'values') = 'array'
+		                    THEN s.content_labels->'values' END) AS label(entry)
+		           WHERE label.entry->'val' = '"nsfw"'
+		             AND (NOT label.entry ? 'neg' OR label.entry->'neg' = 'false')
+		       )
+		)
+	`, subjectURI).Scan(&marked); err != nil {
+		return false, fmt.Errorf("checking nsfw self-labels and community warnings: %w", err)
+	}
+	return marked, nil
+}
+
 // ResolveGrantedAppeals resolves the undecided (open or reviewing) appeals of
 // labelActionID as granted by adminDID at now, naming retractActionID as the
 // granting action.
