@@ -20,7 +20,9 @@ import (
 // the retention is deleted, unless it has a result or, under the current
 // evaluation only, is the newest job of its subject under that evaluation or
 // the newest such job that is not closed too_old (the age limit's "seen"
-// witness). Closed jobs under any other evaluation keep only their results.
+// witness). A closed job under any other evaluation is kept only when it has
+// a result or is its subject's newest job, under any evaluation, that is not
+// closed too_old: the age limit counts jobs under every evaluation as seen.
 // Jobs are seeded directly with literal ages relative to the database clock.
 
 const pruneRetention = 30 * 24 * time.Hour
@@ -144,8 +146,8 @@ func TestClassificationPruneDeletesOnlyOldRedundantClosedJobs(t *testing.T) {
 	currentEvaluation := seedPruneJob(t, db, repointJobSeed{subject: evaluations, cid: "bafy-cid-2", evaluation: v3, status: classification.StatusQueued}, 40)
 
 	// A job the stale-evaluation sweep closed, the newest of its subject
-	// under v2 and of the subject overall: deleted without a result, kept
-	// with one.
+	// under v2 and of the subject overall: kept with or without a result, as
+	// the subject's seen witness.
 	staleNoResult := seedPruneJob(t, db, closedSeed(pruneSubject("stalenoresult"), "bafy-cid-1", "stale_evaluation", v2), 40)
 	staleWithResultSubject := pruneSubject("stalewithresult")
 	staleWithResult := seedPruneJob(t, db, closedSeed(staleWithResultSubject, "bafy-cid-1", "stale_evaluation", v2), 40)
@@ -160,11 +162,11 @@ func TestClassificationPruneDeletesOnlyOldRedundantClosedJobs(t *testing.T) {
 
 	kept := append([]int64{
 		siblingWaiting, lone, resultJob, resultNewest, recent, recentNewest,
-		witness, newestTooOld, currentEvaluation, staleWithResult,
+		witness, newestTooOld, currentEvaluation, staleWithResult, staleNoResult,
 	}, otherStatuses...)
-	all := append([]int64{siblingOne, siblingTwo, beforeWitness, oldEvaluationOlder, oldEvaluationNewest, resultNewer, staleNoResult}, kept...)
+	all := append([]int64{siblingOne, siblingTwo, beforeWitness, oldEvaluationOlder, oldEvaluationNewest, resultNewer}, kept...)
 
-	assert.Equal(t, 7, prune(t, repo, pruneRetention, 5000, 10),
+	assert.Equal(t, 6, prune(t, repo, pruneRetention, 5000, 10),
 		"the old closed jobs with no result and, under the current evaluation, no replay or witness role are deleted")
 	assert.Equal(t, existingJobIDs(t, db, kept...), existingJobIDs(t, db, all...),
 		"only the redundant old closed jobs are gone")
@@ -235,4 +237,37 @@ func TestClassificationPruneKeepsAJobReopenedByAConcurrentEnqueue(t *testing.T) 
 	require.Len(t, states, 2)
 	assert.Equal(t, classification.StatusQueued, states[0].Status, "the replayed job is reopened, not deleted")
 	assert.Equal(t, classification.StatusClosed, states[1].Status, "the replay closed the other pending job")
+}
+
+// TestClassificationPruneKeepsTheSeenWitnessUnderEarlierEvaluations: the age
+// limit counts a job under any evaluation that is not closed too_old as
+// seen, so a subject's newest such job under an earlier evaluation is kept
+// even without a result; it is deleted once a newer such job of the subject
+// exists under any evaluation. An earlier evaluation's too_old jobs witness
+// nothing and are deleted.
+func TestClassificationPruneKeepsTheSeenWitnessUnderEarlierEvaluations(t *testing.T) {
+	db := testkit.DB(t)
+	repo := NewClassificationRepository(db, classificationInstanceDID)
+	current := sweepCurrent
+	earlier := sweepOldPolicy
+
+	// The subject's only job: closed not_visible under the earlier evaluation.
+	only := seedPruneJob(t, db, closedSeed(pruneSubject("earlieronly"), "bafy-cid-1", classification.CloseReasonNotVisible, earlier), 40)
+
+	// The earlier job is the witness: the newer current-evaluation job is too_old.
+	beforeTooOld := pruneSubject("earlierbeforetooold")
+	witness := seedPruneJob(t, db, closedSeed(beforeTooOld, "bafy-cid-1", classification.CloseReasonNotVisible, earlier), 40)
+	currentTooOld := seedPruneJob(t, db, closedSeed(beforeTooOld, "bafy-cid-2", classification.CloseReasonTooOld, current), 40)
+
+	// A newer earlier-evaluation job that is not too_old takes over the role.
+	superseded := pruneSubject("earliersuperseded")
+	older := seedPruneJob(t, db, closedSeed(superseded, "bafy-cid-1", classification.CloseReasonSuperseded, earlier), 40)
+	newer := seedPruneJob(t, db, closedSeed(superseded, "bafy-cid-2", classification.CloseReasonNotVisible, earlier), 40)
+
+	// An earlier evaluation's too_old job is no witness.
+	tooOld := seedPruneJob(t, db, closedSeed(pruneSubject("earliertooold"), "bafy-cid-1", classification.CloseReasonTooOld, earlier), 40)
+
+	kept := []int64{only, witness, currentTooOld, newer}
+	assert.Equal(t, 2, prune(t, repo, pruneRetention, 5000, 10), "the superseded witness and the too_old job are deleted")
+	assert.Equal(t, existingJobIDs(t, db, kept...), existingJobIDs(t, db, append([]int64{older, tooOld}, kept...)...))
 }

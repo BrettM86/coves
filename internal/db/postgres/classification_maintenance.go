@@ -260,8 +260,9 @@ func lockClassificationSubjectTx(ctx context.Context, tx *sql.Tx, subjectURI str
 // it deleted. It never deletes a job with a result. Under the current
 // evaluation it also keeps a subject's newest job (the replay target) and its
 // newest job that is not closed too_old (the age limit's "seen" witness); a
-// closed job under any other evaluation has neither role and is deleted once
-// past the cutoff. Each batch is one statement that skips rows another
+// closed job under any other evaluation is deleted once past the cutoff
+// unless it is its subject's newest job, under any evaluation, that is not
+// closed too_old: the age limit counts jobs under every evaluation as seen. Each batch is one statement that skips rows another
 // transaction holds and rechecks the closed status and cutoff on delete, so a
 // job a concurrent enqueue reopens is kept. The candidates are a materialized
 // CTE: as a plain IN-subquery the planner can rescan the LIMIT on the inner
@@ -284,7 +285,14 @@ func (r *ClassificationRepository) PruneClosedJobs(ctx context.Context, current 
 				  AND c.status = '`+classification.StatusClosed+`'
 				  AND c.updated_at < NOW() - $1 * interval '1 second'
 				  AND NOT EXISTS (SELECT 1 FROM classification_results r WHERE r.job_id = c.id)
-				  AND ((c.policy_version <> $4 OR c.text_model_id <> $5 OR c.image_model_id <> $6)
+				  AND (((c.policy_version <> $4 OR c.text_model_id <> $5 OR c.image_model_id <> $6)
+				      AND (c.close_reason IS NOT DISTINCT FROM '`+classification.CloseReasonTooOld+`'
+				           OR EXISTS (
+				             SELECT 1 FROM classification_jobs w
+				             WHERE w.subject_uri = c.subject_uri
+				               AND w.id > c.id
+				               AND NOT (w.status = '`+classification.StatusClosed+`'
+				                        AND w.close_reason IS NOT DISTINCT FROM '`+classification.CloseReasonTooOld+`'))))
 				    OR EXISTS (
 				      SELECT 1 FROM classification_jobs n
 				      WHERE n.subject_uri = c.subject_uri

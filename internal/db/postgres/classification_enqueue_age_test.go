@@ -16,7 +16,7 @@ import (
 )
 
 // The enqueue age limit applies only to a bridged author's never-seen subject: one with no job
-// under the evaluation other than closed too_old ones. With limits set, a
+// under any evaluation other than closed too_old ones. With limits set, a
 // create or classified-field edit of such a subject older than its kind's
 // limit records one job closed too_old and touches nothing else; any other
 // update of it does nothing. A subject within its limit, a subject that has
@@ -330,4 +330,56 @@ func TestClassificationEnqueueAgeLimitAppliesOnlyToBridgedAuthors(t *testing.T) 
 			{RecordCID: "bafy-cid-2", Status: classification.StatusQueued},
 		}, ageSubjectStates(t, db, repointPost))
 	})
+}
+
+// ageOlderEvaluation is a policy the suite's evaluation replaced: the same
+// models under an earlier policy version.
+var ageOlderEvaluation = classification.Evaluation{
+	PolicyVersion: "v0",
+	TextModelID:   repointEvaluation.TextModelID,
+	ImageModelID:  repointEvaluation.ImageModelID,
+}
+
+// TestClassificationEnqueueAgeLimitCountsJobsUnderEarlierEvaluations: a
+// subject queued under an earlier policy or model counts as seen after the
+// evaluation changes, so a classified-field edit of an old bridged subject
+// that was scored before is queued under the current evaluation rather than
+// recorded too_old. A subject whose only earlier jobs were closed too_old is
+// still never-seen.
+func TestClassificationEnqueueAgeLimitCountsJobsUnderEarlierEvaluations(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      string
+		closeReason string
+		want        ageJobState
+	}{
+		{
+			name:   "classified under the earlier evaluation",
+			status: classification.StatusClassified,
+			want:   ageJobState{RecordCID: "bafy-cid-2", Status: classification.StatusQueued},
+		},
+		{
+			name: "closed stale_evaluation under the earlier evaluation", status: classification.StatusClosed,
+			closeReason: classification.CloseReasonStaleEvaluation,
+			want:        ageJobState{RecordCID: "bafy-cid-2", Status: classification.StatusQueued},
+		},
+		{
+			name: "only closed too_old under the earlier evaluation", status: classification.StatusClosed,
+			closeReason: classification.CloseReasonTooOld,
+			want:        ageJobState{RecordCID: "bafy-cid-2", Status: classification.StatusClosed, CloseReason: ageTooOld},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testkit.DB(t)
+			seedRepointJob(t, db, repointJobSeed{
+				subject: repointPost, cid: "bafy-cid-1", evaluation: ageOlderEvaluation,
+				status: tc.status, closeReason: tc.closeReason,
+			})
+
+			ageEnqueue(t, db, ageTextLimit, repointPost, "bafy-cid-2", ageOldCreatedAt, false, true)
+
+			assert.Equal(t, []ageJobState{tc.want}, ageSubjectStates(t, db, repointPost),
+				"the edit's job under the current evaluation")
+		})
+	}
 }

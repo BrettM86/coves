@@ -58,8 +58,9 @@ func TestLoadPolicy_OnlySexualMinorsRequiresAnImage(t *testing.T) {
 	}, requiresImage)
 }
 
-// Policy v4 rewords sexual_explicit and sexual_suggestive (validated on the
-// 2026-12-01 offline eval sets) and keeps every other question exactly as v3
+// TestLoadPolicy_V4RewordsOnlyTheSexualQuestions pins that policy v4 rewords
+// sexual_explicit and sexual_suggestive (checked on the offline eval sets
+// reviewed 2026-11-30 Pacific) and keeps every other question exactly as v3
 // had it.
 func TestLoadPolicy_V4RewordsOnlyTheSexualQuestions(t *testing.T) {
 	policy, err := classification.LoadPolicy()
