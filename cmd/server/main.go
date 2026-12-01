@@ -153,6 +153,7 @@ func run() error {
 	if app.classificationWorker != nil {
 		startClassifierJob(backgroundCtx, &backgroundWG, app.classificationWorker, app.cfg.Classifier.WorkerInterval)
 	}
+	app.startClassificationMaintenanceJobs(backgroundCtx, &backgroundWG)
 	if app.classificationScoreAlertService != nil {
 		startScoreAlertSweepJob(backgroundCtx, &backgroundWG, app.classificationScoreAlertService,
 			app.cfg.Classifier.ScoreAlertSweepInterval)

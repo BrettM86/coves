@@ -13,6 +13,10 @@ const (
 	// CloseReasonNotVisible means the subject is missing or hidden.
 	CloseReasonNotVisible = "not_visible"
 	CloseReasonTooOld     = "too_old"
+	// CloseReasonStaleEvaluation means the job waited under an evaluation
+	// (policy or model) that is no longer current; the stale-evaluation sweep
+	// re-queued its subject under the current one.
+	CloseReasonStaleEvaluation = "stale_evaluation"
 )
 
 // Provider error codes, carried by ProviderError and stored in a job's
