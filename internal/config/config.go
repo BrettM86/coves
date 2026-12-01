@@ -209,12 +209,21 @@ type ClassifierConfig struct {
 	ScoreAlertAttemptLimit   int
 	ScoreAlertRetryBaseDelay time.Duration
 	ScoreAlertSweepInterval  time.Duration
+	// AutoLabelEnabled is CLASSIFIER_AUTO_LABEL_ENABLED: stored results
+	// meeting the automatic nsfw label rule are labelled by the instance.
+	// It requires LABEL_SIGNING_KEY.
+	AutoLabelEnabled bool
 	// ClosedJobRetentionDays is CLASSIFIER_CLOSED_JOB_RETENTION_DAYS: closed
 	// jobs last updated more than this many days ago are pruned, except one
 	// with a result and the newest jobs of a subject under the current
 	// evaluation. 0 disables the prune; at most maxClosedJobRetentionDays.
 	ClosedJobRetentionDays int
 }
+
+// ErrAutoLabelRequiresSigningKey is returned by Load when automatic
+// labels are enabled without LABEL_SIGNING_KEY: an automatic label must be
+// signed and published.
+var ErrAutoLabelRequiresSigningKey = errors.New("CLASSIFIER_AUTO_LABEL_ENABLED requires LABEL_SIGNING_KEY")
 
 // maxClosedJobRetentionDays is the largest CLASSIFIER_CLOSED_JOB_RETENTION_DAYS,
 // 100 years, well below the days a time.Duration can hold.
@@ -226,11 +235,11 @@ func (c ClassifierConfig) String() string {
 	return fmt.Sprintf("{Enabled:%t AccountID:%q APIToken:[REDACTED] TextModelID:%q ImageModelID:%q "+
 		"DailyRequestCap:%d WorkerInterval:%s Concurrency:%d TextCharLimit:%d AttemptLimit:%d "+
 		"RetryBaseDelay:%s PendingDeferral:%s ScoreAlerts:%q ScoreAlertAttemptLimit:%d "+
-		"ScoreAlertRetryBaseDelay:%s ScoreAlertSweepInterval:%s ClosedJobRetentionDays:%d}",
+		"ScoreAlertRetryBaseDelay:%s ScoreAlertSweepInterval:%s AutoLabelEnabled:%t ClosedJobRetentionDays:%d}",
 		c.Enabled, c.AccountID, c.TextModelID, c.ImageModelID, c.DailyRequestCap, c.WorkerInterval,
 		c.Concurrency, c.TextCharLimit, c.AttemptLimit, c.RetryBaseDelay, c.PendingDeferral,
 		c.ScoreAlerts, c.ScoreAlertAttemptLimit, c.ScoreAlertRetryBaseDelay, c.ScoreAlertSweepInterval,
-		c.ClosedJobRetentionDays)
+		c.AutoLabelEnabled, c.ClosedJobRetentionDays)
 }
 
 // GoString redacts the API token when a Config is formatted with %#v.
@@ -1401,6 +1410,13 @@ func (c *Config) loadClassifier() error {
 	}
 	if classifier.ImageMaxAgeDays, err = intVar("CLASSIFIER_IMAGE_MAX_AGE_DAYS", 0); err != nil {
 		return err
+	}
+	if classifier.AutoLabelEnabled, err = boolVar("CLASSIFIER_AUTO_LABEL_ENABLED", false); err != nil {
+		return err
+	}
+	// loadLabels has run, so the signing key is already read.
+	if classifier.AutoLabelEnabled && c.Labels.SigningKey == nil {
+		return ErrAutoLabelRequiresSigningKey
 	}
 	if classifier.ClosedJobRetentionDays, err = intVar("CLASSIFIER_CLOSED_JOB_RETENTION_DAYS", 30); err != nil {
 		return err

@@ -238,7 +238,7 @@ func TestViewerModerationCommentReadsAcceptance(t *testing.T) {
 
 	thread := "/xrpc/social.coves.community.comment.getComments?" + url.Values{"post": {postURI}, "sort": {"new"}}.Encode()
 	runViewerModerationRows(t, f, []viewerModerationRow{
-		{name: "thread live comment", target: thread, item: viewerModerationThreadComment(liveComment), want: []any{"remove"}},
+		{name: "thread live comment", target: thread, item: viewerModerationThreadComment(liveComment), want: []any{"remove", "label"}},
 		{
 			name: "thread removed placeholder", target: thread, want: []any{"restore"},
 			item: func(t *testing.T, body map[string]any) map[string]any {
@@ -250,7 +250,7 @@ func TestViewerModerationCommentReadsAcceptance(t *testing.T) {
 			},
 		},
 		{
-			name: "thread reply beneath removed placeholder", target: thread, want: []any{"remove"},
+			name: "thread reply beneath removed placeholder", target: thread, want: []any{"remove", "label"},
 			item: func(t *testing.T, body map[string]any) map[string]any {
 				t.Helper()
 				replies := moderationAcceptanceArray(t, viewerModerationThreadNode(t, body, removedComment)["replies"])
@@ -267,7 +267,7 @@ func TestViewerModerationCommentReadsAcceptance(t *testing.T) {
 		{
 			name:   "actor comments",
 			target: "/xrpc/social.coves.actor.getComments?" + url.Values{"actor": {f.authorDID}}.Encode(),
-			want:   []any{"remove"},
+			want:   []any{"remove", "label"},
 			item:   viewerModerationActorComment(liveComment),
 		},
 	})

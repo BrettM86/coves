@@ -50,7 +50,7 @@ type holdingLabelStore struct {
 func newHoldingLabelStore(t *testing.T, db *sql.DB, point labelHoldPoint, subjectURI string) *holdingLabelStore {
 	t.Helper()
 	store := &holdingLabelStore{
-		ModerationRepository: postgres.NewModerationRepository(db),
+		ModerationRepository: postgres.NewModerationRepository(db, "", nil),
 		point:                point, subjectURI: subjectURI,
 		reached: make(chan struct{}), released: make(chan struct{}),
 	}

@@ -49,20 +49,24 @@ type inMemoryModerationState struct {
 	// communityRecordWrites are the outbox rows, one per subject in a hosted
 	// community. They roll back with the transaction that wrote them.
 	communityRecordWrites map[moderation.CommunityRecordSubject]moderation.CommunityRecordWrite
+	// moderationNotifications are the contentLabeled and appealResolved
+	// notifications written, in write order.
+	moderationNotifications []moderation.ModerationNotification
 }
 
 func (state inMemoryModerationState) copy() inMemoryModerationState {
 	working := inMemoryModerationState{
-		indexedComments: make(map[string]moderation.IndexedComment, len(state.indexedComments)),
-		indexedPosts:    make(map[string]moderation.IndexedPost, len(state.indexedPosts)),
-		versions:        make(map[string]int64, len(state.versions)),
-		actions:         make(map[string]moderation.Action, len(state.actions)),
-		activeRemovals:  make(map[inMemoryModerationDecisionKey]string, len(state.activeRemovals)),
-		labelDecisions:  make(map[inMemoryModerationLabelKey]inMemoryModerationLabelDecision, len(state.labelDecisions)),
-		idempotency:     make(map[inMemoryModerationIdempotencyKey]moderation.IdempotencyRecord, len(state.idempotency)),
-		mediaBlocks:     make(map[moderation.MediaBlock]bool, len(state.mediaBlocks)),
-		cdnPurgeTargets: append([]imageproxy.BlockedBlob(nil), state.cdnPurgeTargets...),
-		nextActionID:    state.nextActionID,
+		indexedComments:         make(map[string]moderation.IndexedComment, len(state.indexedComments)),
+		indexedPosts:            make(map[string]moderation.IndexedPost, len(state.indexedPosts)),
+		versions:                make(map[string]int64, len(state.versions)),
+		actions:                 make(map[string]moderation.Action, len(state.actions)),
+		activeRemovals:          make(map[inMemoryModerationDecisionKey]string, len(state.activeRemovals)),
+		labelDecisions:          make(map[inMemoryModerationLabelKey]inMemoryModerationLabelDecision, len(state.labelDecisions)),
+		idempotency:             make(map[inMemoryModerationIdempotencyKey]moderation.IdempotencyRecord, len(state.idempotency)),
+		mediaBlocks:             make(map[moderation.MediaBlock]bool, len(state.mediaBlocks)),
+		cdnPurgeTargets:         append([]imageproxy.BlockedBlob(nil), state.cdnPurgeTargets...),
+		nextActionID:            state.nextActionID,
+		moderationNotifications: append([]moderation.ModerationNotification(nil), state.moderationNotifications...),
 		communityRecordWrites: make(map[moderation.CommunityRecordSubject]moderation.CommunityRecordWrite,
 			len(state.communityRecordWrites)),
 	}
@@ -133,6 +137,8 @@ type inMemoryModerationStore struct {
 	// failCommunityRecordOutcome fails the next Complete or Reschedule of a
 	// subject's row once, before anything is persisted.
 	failCommunityRecordOutcome map[moderation.CommunityRecordSubject]error
+	// grantedAppeals are the appeals ResolveGrantedAppeals reports resolved.
+	grantedAppeals []moderation.GrantedAppeal
 }
 
 func newInMemoryModerationStore(now time.Time) *inMemoryModerationStore {
@@ -221,6 +227,25 @@ type inMemoryModerationTransaction struct {
 	labelDecisionWritten bool
 	// lockedSubjects are the subject URIs LockSubject has locked.
 	lockedSubjects map[string]bool
+}
+
+// InstanceLabelRetractedAt reports no retraction; the fake keeps no
+// retraction history keyed by observed CID.
+func (*inMemoryModerationTransaction) InstanceLabelRetractedAt(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
+
+// ResolveGrantedAppeals returns the store's grantedAppeals: the appeals the
+// retraction resolves as granted.
+func (transaction *inMemoryModerationTransaction) ResolveGrantedAppeals(context.Context, string, string, string, time.Time) ([]moderation.GrantedAppeal, error) {
+	return append([]moderation.GrantedAppeal(nil), transaction.store.grantedAppeals...), nil
+}
+
+// WriteModerationNotification records the notification in the transaction's
+// state, so it commits or rolls back with the transaction.
+func (transaction *inMemoryModerationTransaction) WriteModerationNotification(_ context.Context, notification moderation.ModerationNotification) error {
+	transaction.state.moderationNotifications = append(transaction.state.moderationNotifications, notification)
+	return nil
 }
 
 func (*inMemoryModerationTransaction) LockActor(context.Context, string) error {
@@ -365,6 +390,15 @@ func (transaction *inMemoryModerationTransaction) InsertContentSnapshot(context.
 
 func (transaction *inMemoryModerationTransaction) DeleteSubjectContentSnapshots(context.Context, string) error {
 	return nil
+}
+
+func (transaction *inMemoryModerationTransaction) AutomaticLabelActionExists(_ context.Context, resultID int64, observedCID string) (bool, error) {
+	for _, action := range transaction.state.actions {
+		if action.Automatic != nil && action.Automatic.ResultID == resultID && action.ObservedCID == observedCID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (transaction *inMemoryModerationTransaction) InsertAction(_ context.Context, action moderation.Action) (*moderation.Action, error) {

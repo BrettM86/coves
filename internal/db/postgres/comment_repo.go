@@ -1352,6 +1352,44 @@ func (r *postgresCommentRepo) ActiveRemovalsByURIs(ctx context.Context, uris []s
 	return removals, nil
 }
 
+// ActiveLabelsByURIs returns the active label decisions of each URI, ordered
+// by value, each value's sources ordered by authority and scope, the order
+// post views serve active_content_labels in.
+func (r *postgresCommentRepo) ActiveLabelsByURIs(ctx context.Context, uris []string) (map[string][]comments.ContentLabelView, error) {
+	labels := make(map[string][]comments.ContentLabelView)
+	if len(uris) == 0 {
+		return labels, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT subject_uri, value, authority_did, scope_kind, COALESCE(scope_community_did, '')
+		FROM moderation_decisions
+		WHERE subject_uri = ANY($1) AND kind = 'label' AND active
+		ORDER BY subject_uri, value, authority_did, scope_kind, scope_community_did
+	`, pq.Array(uris))
+	if err != nil {
+		return nil, fmt.Errorf("fetch active comment labels: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uri, value string
+		var source comments.ModerationSourceView
+		if err := rows.Scan(&uri, &value, &source.AuthorityDID, &source.Scope.Kind, &source.Scope.CommunityDID); err != nil {
+			return nil, fmt.Errorf("scan active comment label: %w", err)
+		}
+		subjectLabels := labels[uri]
+		if last := len(subjectLabels) - 1; last >= 0 && subjectLabels[last].Value == value {
+			subjectLabels[last].Sources = append(subjectLabels[last].Sources, source)
+		} else {
+			subjectLabels = append(subjectLabels, comments.ContentLabelView{Value: value, Sources: []comments.ModerationSourceView{source}})
+		}
+		labels[uri] = subjectLabels
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active comment labels: %w", err)
+	}
+	return labels, nil
+}
+
 // GetLikedSubjectRefs returns one page of the subjects req.ActorDID upvoted:
 // the actor's active up votes on posts and comments visible to req.ViewerDID,
 // narrowed to one kind by req.Filter, ordered by vote created_at then vote URI,

@@ -308,3 +308,40 @@ func TestParseAlertReasons(t *testing.T) {
 		}
 	})
 }
+
+// An appeal alerts even when the operator restricted alerts to other reasons,
+// and its message identifies it as an appeal of a specific label action.
+func TestNotifyNewReport_AppealAlertsRegardlessOfReasonFilter(t *testing.T) {
+	appeal := testReport(ReasonAppeal)
+	subjectCID := "bafyreib6tbnql2ux3whnfysbzabthaj2vvck53nimhbi5g5a7jgvgr5eqm"
+	actionID := "3lnsfwlabelaction"
+	appeal.SubjectCID = &subjectCID
+	appeal.AppealedActionID = &actionID
+
+	for _, test := range []struct {
+		name         string
+		report       *Report
+		wantSends    int
+		wantContains []string
+	}{
+		{name: "appeal", report: appeal, wantSends: 1, wantContains: []string{"appeal", "3lnsfwlabelaction"}},
+		{name: "spam report under the same filter", report: testReport(ReasonSpam), wantSends: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sender := &stubSender{}
+			notifier := NewMessageNotifier(sender, []Reason{ReasonCSAM})
+
+			if err := notifier.NotifyNewReport(context.Background(), test.report); err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if len(sender.messages) != test.wantSends {
+				t.Fatalf("expected %d messages, got %d", test.wantSends, len(sender.messages))
+			}
+			for _, want := range test.wantContains {
+				if !strings.Contains(sender.messages[0], want) {
+					t.Errorf("alert does not contain %q:\n%s", want, sender.messages[0])
+				}
+			}
+		})
+	}
+}

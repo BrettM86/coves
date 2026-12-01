@@ -35,6 +35,7 @@ type Service interface {
 	RestoreContent(ctx context.Context, actorDID string, request RestoreContentRequest) (*MutationResult, error)
 	LabelContent(ctx context.Context, actorDID string, request LabelContentRequest) (*MutationResult, error)
 	RetractContentLabel(ctx context.Context, actorDID string, request RetractContentLabelRequest) (*MutationResult, error)
+	AutoLabelContent(ctx context.Context, request AutoLabelRequest) (*MutationResult, error)
 	BanAccount(ctx context.Context, actorDID string, request BanAccountRequest) (*MutationResult, error)
 	UnbanAccount(ctx context.Context, actorDID string, request UnbanAccountRequest) (*MutationResult, error)
 	RemoveCommunity(ctx context.Context, actorDID string, request RemoveCommunityRequest) (*MutationResult, error)

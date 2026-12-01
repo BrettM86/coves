@@ -133,6 +133,9 @@ func NewMessageNotifier(sender MessageSender, reasons []Reason) Notifier {
 }
 
 // NotifyNewReport sends the alert for report, unless its reason is filtered out.
+// Appeals always alert: the filter vocabulary is the report categories, and an
+// appeal is an author contesting an instance decision, which only an operator
+// can answer.
 func (n *messageNotifier) NotifyNewReport(ctx context.Context, report *Report) error {
 	if report == nil {
 		return ErrNilReport
@@ -140,7 +143,7 @@ func (n *messageNotifier) NotifyNewReport(ctx context.Context, report *Report) e
 	if n.sender == nil {
 		return ErrNoMessageSender
 	}
-	if len(n.reasons) > 0 && !n.reasons[report.Reason] {
+	if report.Reason != ReasonAppeal && len(n.reasons) > 0 && !n.reasons[report.Reason] {
 		return nil
 	}
 	return n.sender.SendMessage(ctx, FormatReportAlert(report))
@@ -159,9 +162,12 @@ func (n *messageNotifier) NotifyNewReport(ctx context.Context, report *Report) e
 func FormatReportAlert(report *Report) string {
 	var text strings.Builder
 
-	if urgentReasons[report.Reason] {
+	switch {
+	case urgentReasons[report.Reason]:
 		text.WriteString("\U0001F6A8 URGENT — new Coves report\n\n")
-	} else {
+	case report.Reason == ReasonAppeal:
+		text.WriteString("New Coves label appeal\n\n")
+	default:
 		text.WriteString("New Coves report\n\n")
 	}
 
@@ -169,6 +175,12 @@ func FormatReportAlert(report *Report) string {
 	fmt.Fprintf(&text, "Reason:  %s\n", report.Reason)
 	fmt.Fprintf(&text, "Target:  %s\n", report.TargetType)
 	fmt.Fprintf(&text, "URI:     %s\n", truncateRunes(report.TargetURI, maxAlertTargetURI))
+	if report.AppealedActionID != nil {
+		fmt.Fprintf(&text, "Action:  %s\n", truncateRunes(*report.AppealedActionID, maxAlertTargetURI))
+	}
+	if report.SubjectCID != nil {
+		fmt.Fprintf(&text, "CID:     %s\n", truncateRunes(*report.SubjectCID, maxAlertTargetURI))
+	}
 	fmt.Fprintf(&text, "Filed:   %s\n", report.CreatedAt.UTC().Format(time.RFC3339))
 
 	// TODO(admin-read-endpoints): until listReports/resolveReport exist, this

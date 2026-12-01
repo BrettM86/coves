@@ -167,7 +167,7 @@ func actorlessRoleAction(action, communityDID, subjectDID string) storedAction {
 func modlogServiceOn(db *sql.DB) moderation.Service {
 	return moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{
 			InstanceDID: rosterInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			CursorSecret: "community-modlog-cursor-secret",

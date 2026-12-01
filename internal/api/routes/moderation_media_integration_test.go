@@ -243,7 +243,7 @@ func newModerationMediaHarness(t *testing.T, blockFetch bool, configure ...func(
 			}
 		})
 	}
-	store := postgres.NewModerationRepository(db)
+	store := postgres.NewModerationRepository(db, "", nil)
 	var targets moderation.CDNPurgeTargets
 	if options.targets != nil {
 		targets = options.targets(db, options.now)

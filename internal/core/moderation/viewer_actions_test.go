@@ -88,13 +88,46 @@ func TestCommentViewerActions(t *testing.T) {
 		}
 	}
 	const commentURI = "at://did:plc:commenter/social.coves.community.comment/3kcomment"
+	nsfwFrom := func(source comments.ModerationSourceView) *comments.ModerationView {
+		return &comments.ModerationView{
+			State:         "clear",
+			ContentLabels: []comments.ContentLabelView{{Value: "nsfw", Sources: []comments.ModerationSourceView{source}}},
+		}
+	}
+	instanceSource := comments.ModerationSourceView{
+		AuthorityDID: viewerActionsInstanceDID,
+		Scope:        comments.ModerationScopeView{Kind: "instance"},
+	}
+	otherAuthoritySource := comments.ModerationSourceView{
+		AuthorityDID: viewerActionsOtherDID,
+		Scope:        comments.ModerationScopeView{Kind: "instance"},
+	}
+	communityScopedSource := comments.ModerationSourceView{
+		AuthorityDID: viewerActionsInstanceDID,
+		Scope:        comments.ModerationScopeView{Kind: "community", CommunityDID: viewerActionsCommunityDID},
+	}
 
 	for _, tc := range []struct {
 		name string
 		view *comments.CommentView
 		want []string
 	}{
-		{name: "live comment", view: &comments.CommentView{URI: commentURI}, want: []string{"remove"}},
+		{name: "live comment without labels", view: &comments.CommentView{URI: commentURI}, want: []string{"remove", "label"}},
+		{
+			name: "live comment labeled nsfw by this instance",
+			view: &comments.CommentView{URI: commentURI, Moderation: nsfwFrom(instanceSource)},
+			want: []string{"remove", "retract-label"},
+		},
+		{
+			name: "live comment labeled nsfw only by another authority",
+			view: &comments.CommentView{URI: commentURI, Moderation: nsfwFrom(otherAuthoritySource)},
+			want: []string{"remove", "label"},
+		},
+		{
+			name: "live comment labeled nsfw by this instance DID at community scope",
+			view: &comments.CommentView{URI: commentURI, Moderation: nsfwFrom(communityScopedSource)},
+			want: []string{"remove", "label"},
+		},
 		{
 			name: "comment removed by this instance",
 			view: &comments.CommentView{URI: commentURI, IsDeleted: true, DeletionReason: &moderator, Moderation: removedBy(viewerActionsInstanceDID)},

@@ -48,7 +48,7 @@ func readCDNPurgeRow(t *testing.T, db *sql.DB, blob imageproxy.BlockedBlob) cdnP
 // a completed pair goes back to pending and is reported.
 func TestModerationRepositoryRecordCDNPurgeTargetsLeavesPendingTargetsUntouched(t *testing.T) {
 	db := testkit.DB(t)
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	owner := fixtures.DID(testkit.UniqueIDWithPrefix(t, "cdnrec"))
 	backedOff := imageproxy.BlockedBlob{OwnerDID: owner, CID: moderationImageCIDOne}
 	completed := imageproxy.BlockedBlob{OwnerDID: owner, CID: moderationImageCIDTwo}

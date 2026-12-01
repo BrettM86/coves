@@ -9,16 +9,25 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
-func validateLabelRequest(request LabelContentRequest) error {
-	uri, err := syntax.ParseATURI(request.Subject.URI)
+func validateLabelSubject(subject StrongRef) error {
+	uri, err := syntax.ParseATURI(subject.URI)
 	if err != nil || !uri.Authority().IsDID() || uri.RecordKey().String() == "" {
-		return fmt.Errorf("%w: expected a post record URI with a DID authority", ErrInvalidSubject)
+		return fmt.Errorf("%w: expected a post or comment record URI with a DID authority", ErrInvalidSubject)
 	}
-	if uri.Collection().String() != PostV2Collection && uri.Collection().String() != LegacyPostCollection {
+	switch uri.Collection().String() {
+	case PostV2Collection, LegacyPostCollection, CommentCollection:
+	default:
 		return fmt.Errorf("%w: unsupported subject collection", ErrInvalidSubject)
 	}
-	if _, err := syntax.ParseCID(request.Subject.CID); err != nil {
+	if _, err := syntax.ParseCID(subject.CID); err != nil {
 		return fmt.Errorf("%w: invalid subject CID", ErrInvalidRequest)
+	}
+	return nil
+}
+
+func validateLabelRequest(request LabelContentRequest) error {
+	if err := validateLabelSubject(request.Subject); err != nil {
+		return err
 	}
 	if err := validateMutationBaseFields(request.IdempotencyKey, request.ExpectedVersion, request.PrivateNote); err != nil {
 		return err
@@ -29,15 +38,52 @@ func validateLabelRequest(request LabelContentRequest) error {
 	return validateOptionalReason(request.Reason)
 }
 
+// labelMutation is one nsfw label request, from an admin or from automatic
+// classification, as applyLabel runs it.
+type labelMutation struct {
+	actorDID       string
+	subject        StrongRef
+	labelValue     string
+	idempotencyKey string
+	fingerprint    string
+	// expectedVersion is the subject version the caller reviewed; nil skips
+	// the version check.
+	expectedVersion *string
+	// limitLiveKeys enforces Config.MaxLiveIdempotencyKeys for the actor.
+	limitLiveKeys bool
+	// preChecks run after the subject is locked and its CID matched, before
+	// the already-active check.
+	preChecks   []AutoLabelPreCheck
+	reason      string
+	privateNote string
+	automatic   *AutomaticAttribution
+}
+
 func (s *service) labelContent(ctx context.Context, actorDID string, request LabelContentRequest) (*MutationResult, error) {
 	if err := validateLabelRequest(request); err != nil {
 		return nil, err
 	}
+	expectedVersion := request.ExpectedVersion
+	return s.applyLabel(ctx, labelMutation{
+		actorDID:        actorDID,
+		subject:         request.Subject,
+		labelValue:      request.LabelValue,
+		idempotencyKey:  request.IdempotencyKey,
+		fingerprint:     mutationFingerprint(ActionLabel, "", request.Subject.URI, request.Subject.CID, request.ExpectedVersion, request.Reason, request.LabelValue, request.PrivateNote),
+		expectedVersion: &expectedVersion,
+		limitLiveKeys:   true,
+		reason:          request.Reason,
+		privateNote:     request.PrivateNote,
+	})
+}
+
+func (s *service) applyLabel(ctx context.Context, mutation labelMutation) (*MutationResult, error) {
 	now := time.Now()
 	if s.config.Now != nil {
 		now = s.config.Now()
 	}
-	fingerprint := mutationFingerprint(ActionLabel, "", request.Subject.URI, request.Subject.CID, request.ExpectedVersion, request.Reason, request.LabelValue, request.PrivateNote)
+	actorDID := mutation.actorDID
+	subjectURI := mutation.subject.URI
 	var result *MutationResult
 	var ruleError error
 	err := s.store.InTransaction(ctx, func(ctx context.Context, tx Transaction) error {
@@ -46,39 +92,47 @@ func (s *service) labelContent(ctx context.Context, actorDID string, request Lab
 			return err
 		}
 		unavailable := func(err error) error { return fmt.Errorf("%w: %w", ErrModerationUnavailable, err) }
+		saveIdempotency := func() error {
+			return tx.SaveIdempotencyRecord(ctx, IdempotencyRecord{
+				ActorDID: actorDID, AuthorityDID: s.config.InstanceDID, Key: mutation.idempotencyKey,
+				Fingerprint: mutation.fingerprint, Result: *result, CreatedAt: now, ExpiresAt: now.Add(s.config.IdempotencyRetention),
+			})
+		}
 		if err := tx.LockActor(ctx, actorDID); err != nil {
 			return unavailable(err)
 		}
-		stored, err := tx.LiveIdempotencyRecord(ctx, actorDID, s.config.InstanceDID, request.IdempotencyKey, now)
+		stored, err := tx.LiveIdempotencyRecord(ctx, actorDID, s.config.InstanceDID, mutation.idempotencyKey, now)
 		if err != nil {
 			return unavailable(err)
 		}
 		if stored != nil {
-			if stored.Fingerprint != fingerprint {
+			if stored.Fingerprint != mutation.fingerprint {
 				return fail(ErrIdempotencyConflict)
 			}
 			storedResult := stored.Result
 			result = &storedResult
 			return nil
 		}
-		if request.LabelValue != LabelNSFW {
+		if mutation.labelValue != LabelNSFW {
 			return fail(ErrUnsupportedLabel)
 		}
-		count, err := tx.CountLiveIdempotencyKeys(ctx, actorDID, now)
+		if mutation.limitLiveKeys {
+			count, err := tx.CountLiveIdempotencyKeys(ctx, actorDID, now)
+			if err != nil {
+				return unavailable(err)
+			}
+			if count >= s.config.MaxLiveIdempotencyKeys {
+				return fail(fmt.Errorf("%w: live idempotency key limit %d reached", ErrInvalidRequest, s.config.MaxLiveIdempotencyKeys))
+			}
+		}
+		version, err := tx.LockSubject(ctx, subjectURI)
 		if err != nil {
 			return unavailable(err)
 		}
-		if count >= s.config.MaxLiveIdempotencyKeys {
-			return fail(fmt.Errorf("%w: live idempotency key limit %d reached", ErrInvalidRequest, s.config.MaxLiveIdempotencyKeys))
-		}
-		version, err := tx.LockSubject(ctx, request.Subject.URI)
-		if err != nil {
-			return unavailable(err)
-		}
-		if request.ExpectedVersion != versionToken(version) {
+		if mutation.expectedVersion != nil && *mutation.expectedVersion != versionToken(version) {
 			return fail(ErrStateConflict)
 		}
-		subject, err := readIndexedSubject(ctx, tx, request.Subject.URI)
+		subject, err := readIndexedSubject(ctx, tx, subjectURI)
 		if errors.Is(err, ErrSubjectNotIndexed) {
 			return fail(ErrSubjectNotFound)
 		}
@@ -91,69 +145,97 @@ func (s *service) labelContent(ctx context.Context, actorDID string, request Lab
 		if subject.AuthorDeleted {
 			return fail(ErrSubjectNotFound)
 		}
-		if subject.CID != request.Subject.CID {
+		if subject.CID != mutation.subject.CID {
 			return fail(ErrContentChanged)
 		}
-		labels, err := tx.ActiveLabels(ctx, s.config.InstanceDID, request.Subject.URI)
+		labels, err := tx.ActiveLabels(ctx, s.config.InstanceDID, subjectURI)
 		if err != nil {
 			return unavailable(err)
 		}
-		active, err := tx.ActiveRemoval(ctx, s.config.InstanceDID, request.Subject.URI)
+		active, err := tx.ActiveRemoval(ctx, s.config.InstanceDID, subjectURI)
 		if err != nil {
 			return unavailable(err)
 		}
 		current := &StrongRef{URI: subject.URI, CID: subject.CID}
-		alreadyActive := false
-		for _, label := range labels {
-			if label.LabelValue == LabelNSFW {
-				alreadyActive = true
-				break
-			}
-		}
-		if alreadyActive {
-			state, err := newSubjectState(request.Subject.URI, version, RecordStatePresent, current, active, labels, s.config.InstanceDID)
+		unchanged := func() error {
+			state, err := newSubjectState(subjectURI, version, RecordStatePresent, current, active, labels, s.config.InstanceDID)
 			if err != nil {
 				return err
 			}
 			result = &MutationResult{Outcome: OutcomeUnchanged, State: state}
-		} else {
-			action, err := tx.InsertAction(ctx, Action{
-				ActorDID: actorDID, AuthorityDID: s.config.InstanceDID,
-				ScopeKind: ScopeInstance, SubjectURI: request.Subject.URI,
-				SubjectCollection: subject.Collection, SubjectCommunityDID: subject.CommunityDID,
-				ObservedCID: subject.CID, Action: ActionLabel, LabelValue: LabelNSFW,
-				Reason: request.Reason, PrivateNote: request.PrivateNote,
-				Origin: OriginLocal, CreatedAt: now,
-			})
-			if err != nil {
-				return unavailable(err)
-			}
-			if action == nil || action.ID == "" {
-				return unavailable(errors.New("action insert returned no identifier"))
-			}
-			if err := tx.SetLabelDecision(ctx, s.config.InstanceDID, request.Subject.URI, LabelNSFW, action.ID, true); err != nil {
-				return unavailable(err)
-			}
-			if err := s.publishLabel(ctx, tx, request.Subject.URI, LabelNSFW, false, action.ID, now); err != nil {
-				return unavailable(err)
-			}
-			if err := tx.SetSubjectVersion(ctx, request.Subject.URI, version+1); err != nil {
-				return unavailable(err)
-			}
-			appliedLabels, err := tx.ActiveLabels(ctx, s.config.InstanceDID, request.Subject.URI)
-			if err != nil {
-				return unavailable(err)
-			}
-			state, err := newSubjectState(request.Subject.URI, version+1, RecordStatePresent, current, active, appliedLabels, s.config.InstanceDID)
-			if err != nil {
-				return err
-			}
-			result = &MutationResult{Outcome: OutcomeApplied, State: state, Action: action}
+			return saveIdempotency()
 		}
-		return tx.SaveIdempotencyRecord(ctx, IdempotencyRecord{
-			ActorDID: actorDID, AuthorityDID: s.config.InstanceDID, Key: request.IdempotencyKey,
-			Fingerprint: fingerprint, Result: *result, CreatedAt: now, ExpiresAt: now.Add(s.config.IdempotencyRetention),
+		if mutation.automatic != nil {
+			// The idempotency record expires; the action does not. A result
+			// that already labelled this CID, retracted since or not, labels
+			// it no more.
+			labelled, err := tx.AutomaticLabelActionExists(ctx, mutation.automatic.ResultID, subject.CID)
+			if err != nil {
+				return unavailable(err)
+			}
+			if labelled {
+				return unchanged()
+			}
+		}
+		for _, preCheck := range mutation.preChecks {
+			proceed, err := preCheck(ctx, tx, mutation.subject)
+			if err != nil {
+				return unavailable(err)
+			}
+			if !proceed {
+				return unchanged()
+			}
+		}
+		for _, label := range labels {
+			if label.LabelValue == LabelNSFW {
+				return unchanged()
+			}
+		}
+		action, err := tx.InsertAction(ctx, Action{
+			ActorDID: actorDID, AuthorityDID: s.config.InstanceDID,
+			ScopeKind: ScopeInstance, SubjectURI: subjectURI,
+			SubjectCollection: subject.Collection, SubjectCommunityDID: subject.CommunityDID,
+			SubjectRootURI: subject.RootURI,
+			ObservedCID:    subject.CID, Action: ActionLabel, LabelValue: LabelNSFW,
+			Reason: mutation.reason, PrivateNote: mutation.privateNote,
+			Origin: OriginLocal, CreatedAt: now, Automatic: mutation.automatic,
 		})
+		if err != nil {
+			return unavailable(err)
+		}
+		if action == nil || action.ID == "" {
+			return unavailable(errors.New("action insert returned no identifier"))
+		}
+		if err := tx.SetLabelDecision(ctx, s.config.InstanceDID, subjectURI, LabelNSFW, action.ID, true); err != nil {
+			return unavailable(err)
+		}
+		// An automatic label tells the author, in the label's transaction:
+		// a failed notification write fails the label.
+		if mutation.automatic != nil {
+			if err := tx.WriteModerationNotification(ctx, ModerationNotification{
+				Reason: NotificationReasonContentLabeled, EventID: action.ID,
+				RecipientDID: subject.AuthorDID, SubjectURI: subjectURI, SubjectCID: subject.CID,
+				RootPostURI: subject.RootURI,
+			}); err != nil {
+				return unavailable(err)
+			}
+		}
+		if err := s.publishLabel(ctx, tx, subjectURI, LabelNSFW, false, action.ID, now); err != nil {
+			return unavailable(err)
+		}
+		if err := tx.SetSubjectVersion(ctx, subjectURI, version+1); err != nil {
+			return unavailable(err)
+		}
+		appliedLabels, err := tx.ActiveLabels(ctx, s.config.InstanceDID, subjectURI)
+		if err != nil {
+			return unavailable(err)
+		}
+		state, err := newSubjectState(subjectURI, version+1, RecordStatePresent, current, active, appliedLabels, s.config.InstanceDID)
+		if err != nil {
+			return err
+		}
+		result = &MutationResult{Outcome: OutcomeApplied, State: state, Action: action}
+		return saveIdempotency()
 	})
 	if err != nil {
 		if ruleError != nil && errors.Is(err, ruleError) {

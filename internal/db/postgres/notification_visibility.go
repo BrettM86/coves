@@ -28,6 +28,10 @@ const notificationRecipientSQL = "n.recipient_did"
 // (alias n), whose subject is at://<community DID>.
 const invitationCommunitySQL = "split_part(n.subject_uri, '/', 3)"
 
+// subjectReferenceReasons are the reasons whose subject is the recipient's
+// post or comment, whichever collection it names, with no producing record.
+const subjectReferenceReasons = "'upvote', 'contentLabeled', 'appealResolved'"
+
 type notificationVisibilitySQL struct {
 	joins               string
 	subjectPostState    string
@@ -126,12 +130,15 @@ func notificationVisibility(bridgedTotals bool, authorityExpr string) notificati
 			postLookup("root_post", "n.root_post_uri") +
 			commentLookup("record_comment", "n.record_uri") +
 			commentLookup("subject_comment", "n.subject_uri"),
-		subjectPostState: fmt.Sprintf("CASE WHEN n.reason = 'postReply' OR (n.reason = 'upvote' AND "+postCollection+") THEN %s END", "n.subject_uri", postState("subject_post")),
+		// An upvote, contentLabeled or appealResolved subject is a post or a
+		// comment.
+		subjectPostState: fmt.Sprintf("CASE WHEN n.reason = 'postReply' OR (n.reason IN ("+subjectReferenceReasons+") AND "+postCollection+") THEN %s END", "n.subject_uri", postState("subject_post")),
 		recordPostState:  fmt.Sprintf("CASE WHEN n.reason = 'mention' AND "+postCollection+" THEN %s END", "n.record_uri", postState("record_post")),
-		// A communityInvitation or communityReport has no root post.
-		rootPostState:       "CASE WHEN n.reason NOT IN ('communityInvitation', 'communityReport') THEN " + postState("root_post") + " END",
+		// A communityInvitation or communityReport has no root post; a
+		// contentLabeled or appealResolved has one only for a comment subject.
+		rootPostState:       "CASE WHEN n.reason NOT IN ('communityInvitation', 'communityReport') AND n.root_post_uri IS NOT NULL THEN " + postState("root_post") + " END",
 		recordCommentState:  fmt.Sprintf("CASE WHEN n.reason IN ('postReply', 'commentReply') OR (n.reason = 'mention' AND %s = 'social.coves.community.comment') THEN %s END", recordCollection, commentState("record_comment")),
-		subjectCommentState: fmt.Sprintf("CASE WHEN n.reason = 'commentReply' OR (n.reason = 'upvote' AND %s = 'social.coves.community.comment') THEN %s END", subjectCollection, commentState("subject_comment")),
+		subjectCommentState: fmt.Sprintf("CASE WHEN n.reason = 'commentReply' OR (n.reason IN ("+subjectReferenceReasons+") AND %s = 'social.coves.community.comment') THEN %s END", subjectCollection, commentState("subject_comment")),
 	}
 	// A non-null position with an unsupported collection is also hidden.
 	states := []string{
@@ -144,7 +151,7 @@ func notificationVisibility(bridgedTotals bool, authorityExpr string) notificati
 	}
 	references = append(references,
 		fmt.Sprintf("(n.reason <> 'mention' OR %s = 'social.coves.community.comment' OR "+postCollection+")", recordCollection, "n.record_uri"),
-		fmt.Sprintf("(n.reason <> 'upvote' OR %s = 'social.coves.community.comment' OR "+postCollection+")", subjectCollection, "n.subject_uri"),
+		fmt.Sprintf("(n.reason NOT IN ("+subjectReferenceReasons+") OR %s = 'social.coves.community.comment' OR "+postCollection+")", subjectCollection, "n.subject_uri"),
 		// A communityInvitation's subject is at://<community DID>: it reads
 		// hidden once the community is gone.
 		"(n.reason <> 'communityInvitation' OR EXISTS (SELECT 1 FROM communities invited WHERE invited.did = "+invitationCommunitySQL+"))")

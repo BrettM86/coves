@@ -80,6 +80,13 @@ func TestMigration040_RecountsVoteDriftAndSweepsLegacyOrphans(t *testing.T) {
 	// point of a repair migration and cannot be observed by seeding after it has
 	// run. Asserting the version that came off is the tripwire that keeps this
 	// pointed at 040 when later migrations land.
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),

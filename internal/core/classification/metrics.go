@@ -38,6 +38,11 @@ type Metrics struct {
 	// AuthPausedUntil is when the worker's provider auth pause ends, nil when
 	// the worker is not paused.
 	AuthPausedUntil *time.Time
+	// AutoLabelsApplied counts the automatic label actions ever recorded.
+	AutoLabelsApplied int64
+	// AutoLabelsFailed counts automatic label failures since this process
+	// started.
+	AutoLabelsFailed int64
 }
 
 // MetricsRepository reads the classifier metrics. With evaluation set, the
@@ -54,6 +59,9 @@ type MetricsService struct {
 	now        func() time.Time
 	// authPause is the worker's provider auth pause, nil when no worker runs.
 	authPause *ProviderAuthPause
+	// autoLabelFailures is the worker's automatic label failure counter, nil
+	// when no worker labels.
+	autoLabelFailures *AutoLabelFailureCounter
 }
 
 // MetricsOption configures a MetricsService.
@@ -87,6 +95,9 @@ func (s *MetricsService) Metrics(ctx context.Context) (Metrics, error) {
 			until = until.UTC()
 			metrics.AuthPausedUntil = &until
 		}
+	}
+	if s.autoLabelFailures != nil {
+		metrics.AutoLabelsFailed = s.autoLabelFailures.Load()
 	}
 	return metrics, nil
 }

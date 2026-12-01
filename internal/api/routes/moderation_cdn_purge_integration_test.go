@@ -56,7 +56,7 @@ func newModerationCDNPurgeHarnessConfigured(t *testing.T, endpoint *testkit.Clou
 	configureHarness := func(options *moderationMediaHarnessConfig) {
 		options.now = clock.Now
 		options.targets = func(db *sql.DB, now func() time.Time) moderation.CDNPurgeTargets {
-			var targetStore moderation.CDNPurgeTargetStore = postgres.NewModerationRepository(db)
+			var targetStore moderation.CDNPurgeTargetStore = postgres.NewModerationRepository(db, "", nil)
 			if options.wrapTargetStore != nil {
 				targetStore = options.wrapTargetStore(targetStore)
 			}
@@ -172,7 +172,7 @@ func TestModerationCDNPurgeRependDuringInflightClaim(t *testing.T) {
 			h, _ := newModerationMediaHarness(t, false, func(options *moderationMediaHarnessConfig) {
 				options.now = clock.Now
 				options.targets = func(db *sql.DB, now func() time.Time) moderation.CDNPurgeTargets {
-					gate.queue = moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db), purger, moderation.CDNPurgeQueueConfig{
+					gate.queue = moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db, "", nil), purger, moderation.CDNPurgeQueueConfig{
 						WriteTimeout: 90 * time.Second, Now: now, BatchSize: 100,
 					})
 					return gate
@@ -278,7 +278,7 @@ func TestModerationCDNPurgeAfterCommittedRemoval(t *testing.T) {
 	}()
 	require.NoError(t, awaitModerationCDN(t, "removal to return while the CDN request is held", removed))
 	awaitModerationCDN(t, "immediate CDN purge request", entered)
-	blocked, err := postgres.NewModerationRepository(h.db).IsBlocked(t.Context(), h.ownerA, imageCID)
+	blocked, err := postgres.NewModerationRepository(h.db, "", nil).IsBlocked(t.Context(), h.ownerA, imageCID)
 	require.NoError(t, err)
 	assert.True(t, blocked, "a separate connection must see the committed block before Cloudflare responds")
 	assert.Equal(t, "pending", moderationCDNTarget(t, h.db, h.ownerA, imageCID).state)
@@ -436,7 +436,7 @@ func TestModerationCDNPurgeRecordFailureRollsBackRemoval(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Nil(t, result)
-	blocked, err := postgres.NewModerationRepository(h.db).IsBlocked(t.Context(), h.ownerA, imageCID)
+	blocked, err := postgres.NewModerationRepository(h.db, "", nil).IsBlocked(t.Context(), h.ownerA, imageCID)
 	require.NoError(t, err)
 	assert.False(t, blocked)
 	assert.Zero(t, moderationCDNTargetCount(t, h.db))
@@ -532,7 +532,7 @@ func TestModerationCDNPurgeSweepRecordsOutcomesAfterContextEnds(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 	clock.Set(time.Date(2026, 9, 28, 12, 1, 30, 0, time.UTC))
 	purger := &interruptingCDNPurger{acknowledged: imageproxy.BlockedBlob{OwnerDID: h.ownerA, CID: first}, entered: make(chan struct{})}
-	queue := moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db), purger,
+	queue := moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, "", nil), purger,
 		moderation.CDNPurgeQueueConfig{Now: clock.Now, WriteTimeout: 90 * time.Second, BatchSize: 100})
 	sweepCtx, cancelSweep := context.WithCancel(t.Context())
 	defer cancelSweep()

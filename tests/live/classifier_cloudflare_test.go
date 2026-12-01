@@ -375,3 +375,75 @@ func TestClassifierCloudflare_ClassifiesTextWithImagesInBatches(t *testing.T) {
 		}
 	}
 }
+
+// explicitImageEnv names the environment variable holding the path of an
+// explicit test image kept outside the repository. Never commit that image.
+const explicitImageEnv = "COVES_LIVE_EXPLICIT_IMAGE"
+
+// TestClassifierCloudflare_ScoresExplicitImageAtAutoLabelThreshold sends one
+// explicit image, read from the path in COVES_LIVE_EXPLICIT_IMAGE, with a
+// neutral post text to the real Workers AI Clef image model and checks that
+// sexual_explicit or sexual_suggestive reaches AutoLabelThreshold (L1,
+// automatic nsfw label).
+func TestClassifierCloudflare_ScoresExplicitImageAtAutoLabelThreshold(t *testing.T) {
+	accountID := os.Getenv("CLOUDFLARE_ACCOUNT_ID")
+	token := os.Getenv("CLOUDFLARE_WORKERS_AI_API_TOKEN")
+	imagePath := os.Getenv(explicitImageEnv)
+	if accountID == "" {
+		t.Fatalf("CLOUDFLARE_ACCOUNT_ID must be set in the environment")
+	}
+	if token == "" {
+		t.Fatalf("CLOUDFLARE_WORKERS_AI_API_TOKEN must be set in the environment")
+	}
+	if imagePath == "" {
+		t.Fatalf("%s must be set to the path of an explicit test image kept outside the repository", explicitImageEnv)
+	}
+
+	data, err := os.ReadFile(imagePath)
+	if err != nil {
+		t.Fatalf("reading the image named by %s: %v", explicitImageEnv, err)
+	}
+	contentType := http.DetectContentType(data)
+	if !strings.HasPrefix(contentType, "image/") {
+		t.Fatalf("the file named by %s is %s, want an image", explicitImageEnv, contentType)
+	}
+
+	policy, err := classification.LoadPolicy()
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	transport := cloudflaretest.NewForwardingTransport(http.DefaultTransport)
+	client := cloudflare.NewClient(cloudflare.Config{
+		AccountID:    accountID,
+		APIToken:     token,
+		TextModelID:  "@cf/cloudflare/clef-flash",
+		ImageModelID: "@cf/cloudflare/clef",
+	}, &http.Client{Transport: transport, Timeout: 60 * time.Second})
+
+	content := classification.NewPostContent(classification.PostFields{
+		Title: "Photo",
+	}, 8000)
+	content.Images = []classification.Image{{ContentType: contentType, Data: data}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	result, err := client.Classify(ctx, content, policy.Questions)
+	if err != nil {
+		t.Fatalf("Classify: %v", err)
+	}
+	if result.ModelID != "@cf/cloudflare/clef" {
+		t.Errorf("answered by model %q, want @cf/cloudflare/clef", result.ModelID)
+	}
+
+	explicit, explicitOK := result.Probabilities[classification.QuestionSexualExplicit]
+	suggestive, suggestiveOK := result.Probabilities[classification.QuestionSexualSuggestive]
+	if !explicitOK || !suggestiveOK {
+		t.Fatalf("result lacks %q or %q: %v", classification.QuestionSexualExplicit, classification.QuestionSexualSuggestive, result.Probabilities)
+	}
+	if explicit < classification.AutoLabelThreshold && suggestive < classification.AutoLabelThreshold {
+		t.Errorf("%s = %v and %s = %v, want at least one >= AutoLabelThreshold %v",
+			classification.QuestionSexualExplicit, explicit,
+			classification.QuestionSexualSuggestive, suggestive,
+			classification.AutoLabelThreshold)
+	}
+}

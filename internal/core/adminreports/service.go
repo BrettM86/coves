@@ -2,6 +2,7 @@ package adminreports
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -30,8 +31,9 @@ const (
 
 // service implements the Service interface for admin reports
 type service struct {
-	repo     Repository
-	notifier Notifier
+	repo          Repository
+	notifier      Notifier
+	appealSubject AppealSubjectReader
 
 	// alertSlots is a counting semaphore enforcing maxConcurrentAlerts.
 	alertSlots chan struct{}
@@ -46,6 +48,13 @@ type ServiceOption func(*service)
 func WithNotifier(notifier Notifier) ServiceOption {
 	return func(s *service) {
 		s.notifier = notifier
+	}
+}
+
+// WithAppealSubjectReader supplies the subject reader SubmitAppeal uses.
+func WithAppealSubjectReader(reader AppealSubjectReader) ServiceOption {
+	return func(s *service) {
+		s.appealSubject = reader
 	}
 }
 
@@ -80,6 +89,60 @@ func (s *service) SubmitReport(ctx context.Context, req SubmitReportRequest) (*S
 	return &SubmitReportResult{
 		ReportID: report.ID,
 	}, nil
+}
+
+// SubmitAppeal validates and stores an appeal of an instance label.
+//
+// The checks run in a fixed order so a caller learns the most fundamental
+// refusal first: malformed input, then an unindexed subject, then authorship
+// (403), then whether there is anything to appeal, then whether the appealed
+// version is still the indexed one. The repository re-verifies the label and
+// CID inside its transaction; these reads only answer early with the named
+// refusal.
+func (s *service) SubmitAppeal(ctx context.Context, req AppealRequest) (*Report, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if s.appealSubject == nil {
+		return nil, ErrAppealsUnavailable
+	}
+
+	subject, err := s.appealSubject.AppealSubject(ctx, req.SubjectURI)
+	if err != nil {
+		return nil, fmt.Errorf("read appeal subject: %w", err)
+	}
+	if subject == nil {
+		return nil, ErrSubjectNotIndexed
+	}
+	if subject.AuthorDID != req.ReporterDID {
+		return nil, ErrNotSubjectAuthor
+	}
+	if subject.ActiveLabelActionID == "" {
+		return nil, ErrNoActiveLabel
+	}
+	if subject.CID != req.SubjectCID {
+		return nil, ErrSubjectChanged
+	}
+
+	subjectCID := req.SubjectCID
+	actionID := subject.ActiveLabelActionID
+	report := &Report{
+		ReporterDID:      req.ReporterDID,
+		TargetURI:        req.SubjectURI,
+		TargetType:       subject.TargetType,
+		Reason:           ReasonAppeal,
+		Explanation:      req.Reason,
+		Status:           StatusOpen,
+		CreatedAt:        time.Now().UTC(),
+		SubjectCID:       &subjectCID,
+		AppealedActionID: &actionID,
+	}
+	if err := s.repo.CreateAppeal(ctx, report); err != nil {
+		return nil, err
+	}
+
+	s.raiseAlert(ctx, report)
+	return report, nil
 }
 
 // raiseAlert tells an operator that a report has been filed.

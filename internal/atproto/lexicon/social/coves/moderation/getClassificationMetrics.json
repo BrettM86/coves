@@ -65,6 +65,30 @@
           "type": "string",
           "format": "datetime",
           "description": "Present while the worker is paused because Cloudflare refused the API token (HTTP 401 or 403): when the pause ends. The pause starts at 5 minutes and doubles, up to 1 hour, while the token keeps being refused; jobs wait and spend no attempt"
+        },
+        "autoLabels": {
+          "type": "ref",
+          "ref": "#autoLabelCounts"
+        }
+      }
+    },
+    "autoLabelCounts": {
+      "type": "object",
+      "description": "Automatic nsfw labels applied from classification results",
+      "required": [
+        "applied",
+        "failed"
+      ],
+      "properties": {
+        "applied": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Automatic label actions recorded, all time; a later retraction does not lower it"
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Automatic label attempts that failed since this server process started"
         }
       }
     },

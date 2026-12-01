@@ -192,7 +192,7 @@ func TestUserRepoErasureCDNPurgeConfiguredSweepPurgesEveryPresetAndCompletes(t *
 	})
 	require.NoError(t, err)
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
-	queue := moderation.NewCDNPurgeQueue(NewModerationRepository(db), purger,
+	queue := moderation.NewCDNPurgeQueue(NewModerationRepository(db, "", nil), purger,
 		moderation.CDNPurgeQueueConfig{WriteTimeout: time.Second, Now: func() time.Time { return now }})
 	t.Cleanup(queue.Close)
 

@@ -389,12 +389,12 @@ func TestModerationCDNPurgeOwnerlessIndexFailureRetainsBytesUntilSweep(t *testin
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	require.Error(t, h.proxyService.PurgeBlob(ctx, imageCID))
-	require.Error(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db)))
+	require.Error(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db, "", nil)))
 	requireOwnerlessCachedEntries(t, h, imageCID, h.ownerB)
 	assert.NotContains(t, ownerlessTargetOwners(t, h.db, imageCID), ownerC)
 
 	failing.Store(false)
-	require.NoError(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db)))
+	require.NoError(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db, "", nil)))
 	require.ElementsMatch(t, []string{ownerA, h.ownerB, ownerC}, ownerlessTargetOwners(t, h.db, imageCID))
 	h.assertNoCachedBlob(t, imageCID, "")
 }
@@ -421,7 +421,7 @@ func TestModerationCDNPurgeOwnerScopedIndexKeepsOtherOwnersCached(t *testing.T) 
 	h.remove(t, subject, "social.coves.moderation.defs#reasonSpam")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db)))
+	require.NoError(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db, "", nil)))
 	require.ElementsMatch(t, []string{ownerA}, ownerlessTargetOwners(t, h.db, imageCID))
 	h.assertNoCachedBlob(t, imageCID, ownerA)
 	requireOwnerlessCachedEntries(t, h, imageCID, h.ownerB)
@@ -446,7 +446,7 @@ func TestModerationCDNPurgeOwnerlessRecordingFailureRetainsBytesUntilSweep(t *te
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	repo := postgres.NewModerationRepository(h.db)
+	repo := postgres.NewModerationRepository(h.db, "", nil)
 	require.Error(t, h.proxyService.PurgeActiveBlocks(ctx, repo))
 	requireOwnerlessCachedEntries(t, h, imageCID, h.ownerB, ownerlessOwnerC)
 	failing.Store(false)
@@ -474,7 +474,7 @@ func TestModerationCDNPurgeOwnerlessRestartRecordsTargetsBeforeDeleting(t *testi
 
 	processor, err := imageproxy.NewProcessor(imageproxy.DefaultMaxSourceMegapixels)
 	require.NoError(t, err)
-	repo := postgres.NewModerationRepository(h.db)
+	repo := postgres.NewModerationRepository(h.db, "", nil)
 	restarted, err := imageproxy.NewService(fixture.boundary, processor,
 		imageproxy.NewPDSFetcher(30*time.Second, 10, imageproxy.WithPrivateHostsAllowed()),
 		repo, allowMediaReferences{}, imageproxy.DefaultConfig(), imageproxy.WithCDNPurgeRecorder(h.queue))
@@ -529,9 +529,9 @@ func TestModerationCDNPurgeOwnerlessUnconfiguredDeletesWithoutRecording(t *testi
 	require.NoError(t, err)
 	restarted, err := imageproxy.NewService(h.cache, processor,
 		imageproxy.NewPDSFetcher(30*time.Second, 10, imageproxy.WithPrivateHostsAllowed()),
-		postgres.NewModerationRepository(h.db), allowMediaReferences{}, imageproxy.DefaultConfig())
+		postgres.NewModerationRepository(h.db, "", nil), allowMediaReferences{}, imageproxy.DefaultConfig())
 	require.NoError(t, err)
-	require.NoError(t, restarted.PurgeActiveBlocks(t.Context(), postgres.NewModerationRepository(h.db)))
+	require.NoError(t, restarted.PurgeActiveBlocks(t.Context(), postgres.NewModerationRepository(h.db, "", nil)))
 	h.assertNoCachedBlob(t, imageCID, "")
 	assert.Zero(t, moderationCDNTargetCount(t, h.db))
 	assert.Empty(t, endpoint.Requests())
@@ -567,7 +567,7 @@ func TestModerationCDNPurgeOwnerlessSkipsNonCanonicalIndexOwner(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db)))
+	require.NoError(t, h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(h.db, "", nil)))
 	h.assertNoCachedBlob(t, imageCID, "")
 	assert.NotContains(t, ownerlessTargetOwners(t, h.db, imageCID), nonCanonicalOwner)
 }
@@ -620,7 +620,7 @@ func (block ownerlessCompletedBlock) sweep(t *testing.T, at time.Time) {
 	block.clock.Set(at)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, block.h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(block.h.db)))
+	require.NoError(t, block.h.proxyService.PurgeActiveBlocks(ctx, postgres.NewModerationRepository(block.h.db, "", nil)))
 	waitModerationCDN(t, block.h.queue)
 	block.clock.Set(at.Add(90 * time.Second))
 	require.NoError(t, block.h.queue.Sweep(ctx))

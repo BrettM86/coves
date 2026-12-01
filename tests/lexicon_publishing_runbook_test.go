@@ -141,6 +141,8 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 		"moderation/enqueueClassification.json",
 		"moderation/getCommunityClassificationSummary.json",
 		"moderation/getClassificationMetrics.json",
+		"moderation/listAppeals.json",
+		"moderation/denyAppeal.json",
 		"community/rules.json",
 		"community/moderator.json",
 	}

@@ -92,11 +92,11 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		if row.Reason == ReasonCommunityInvitation || row.Reason == ReasonCommunityReport {
 			continue
 		}
-		if row.RootPost.State == ReferenceLive {
+		if row.RootPostURI != "" && row.RootPost.State == ReferenceLive {
 			add(row.RootPostURI, postsSeen, &postURIs)
 		}
 		switch row.Reason {
-		case ReasonUpvote:
+		case ReasonUpvote, ReasonContentLabeled, ReasonAppealResolved:
 			if row.Subject.State == ReferenceLive {
 				if posts.IsPostCollection(posts.CollectionOfPostURI(row.SubjectURI)) {
 					add(row.SubjectURI, postsSeen, &postURIs)
@@ -174,24 +174,28 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		}
 		record, root := commentViews[row.RecordURI], postViews[row.RootPostURI]
 		postMention := row.Reason == ReasonMention && posts.IsPostCollection(posts.CollectionOfPostURI(row.RecordURI))
+		// An upvote group and a moderation outcome have no producing record;
+		// a moderation outcome has a root post only for a comment subject.
+		withRecord := row.Reason != ReasonUpvote && !IsModerationOutcome(row.Reason)
+		withRoot := row.RootPostURI != ""
 		switch {
-		case row.Reason != ReasonUpvote && row.Record.State == ReferenceLive && postMention && postViews[row.RecordURI] == nil:
+		case withRecord && row.Record.State == ReferenceLive && postMention && postViews[row.RecordURI] == nil:
 			omissions.add(row.Reason, &omissions.missingRecord)
 			continue
-		case row.Reason != ReasonUpvote && row.Record.State == ReferenceLive && !postMention && record == nil:
+		case withRecord && row.Record.State == ReferenceLive && !postMention && record == nil:
 			omissions.add(row.Reason, &omissions.missingRecord)
 			continue
 		// A comment re-created hidden after the row was selected is treated like
 		// one deleted before hydration (see hiddenFromRecipient).
-		case row.Reason != ReasonUpvote && row.Record.State == ReferenceLive && !postMention && hiddenFromRecipient(record, recipientDID):
+		case withRecord && row.Record.State == ReferenceLive && !postMention && hiddenFromRecipient(record, recipientDID):
 			omissions.add(row.Reason, &omissions.deletedRecord)
 			continue
-		case row.RootPost.State == ReferenceLive && root == nil:
+		case withRoot && row.RootPost.State == ReferenceLive && root == nil:
 			omissions.add(row.Reason, &omissions.missingRoot)
 			continue
 		}
 		var recordLabels *posts.SelfLabels
-		if row.Reason != ReasonUpvote && row.Record.State == ReferenceLive && !postMention {
+		if withRecord && row.Record.State == ReferenceLive && !postMention {
 			if recordLabels, err = notificationCommentLabels(record); err != nil {
 				omissions.add(row.Reason, &omissions.malformedLabels)
 				continue
@@ -199,7 +203,7 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		}
 		var subject *SubjectView
 		switch row.Reason {
-		case ReasonUpvote:
+		case ReasonUpvote, ReasonContentLabeled, ReasonAppealResolved:
 			subject = &SubjectView{URI: row.SubjectURI, CID: row.Subject.CID, Status: referenceStatus(row.Subject.State)}
 			if row.Subject.State == ReferenceLive {
 				if posts.IsPostCollection(posts.CollectionOfPostURI(row.SubjectURI)) {
@@ -265,8 +269,11 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 			continue
 		}
 
-		rootView := &RootPostView{URI: row.RootPostURI, CID: row.RootPost.CID, Status: referenceStatus(row.RootPost.State)}
-		if row.RootPost.State == ReferenceLive {
+		var rootView *RootPostView
+		if withRoot {
+			rootView = &RootPostView{URI: row.RootPostURI, CID: row.RootPost.CID, Status: referenceStatus(row.RootPost.State)}
+		}
+		if withRoot && row.RootPost.State == ReferenceLive {
 			if title := postRecordField(root, "title"); strings.TrimSpace(title) != "" {
 				rootView.Title = title
 			}
@@ -283,12 +290,15 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 			Reason: row.Reason, SortAt: notificationTime(row.SortAt), IsRead: row.IsRead,
 			RootPost: rootView, Subject: subject,
 		}
-		if row.Reason == ReasonUpvote {
+		switch {
+		case row.Reason == ReasonUpvote:
 			view.UpvoteCount = row.UpvoteCount
 			for _, voterDID := range row.RecentUpvoterDIDs {
 				view.RecentUpvoters = append(view.RecentUpvoters, notificationProfileView(voterDID, profiles))
 			}
-		} else {
+		case row.Reason == ReasonAppealResolved:
+			view.AppealOutcome = row.AppealOutcome
+		case withRecord:
 			author := notificationProfileView(row.ActorDID, profiles)
 			view.Author = &author
 			recordView := &RecordView{URI: row.RecordURI, CID: row.Record.CID, Status: referenceStatus(row.Record.State), CreatedAt: notificationTime(row.RecordCreatedAt)}

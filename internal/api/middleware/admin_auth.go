@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -37,23 +38,42 @@ func NewInstanceAdminMiddleware(unsealer SessionUnsealer, store oauthlib.ClientA
 // RequireInstanceAdmin refuses any request whose caller is not a verified
 // instance admin.
 func (m *InstanceAdminMiddleware) RequireInstanceAdmin(next http.Handler) http.Handler {
-	return m.gate(next, true)
+	return m.gate(next, true, nil)
 }
 
 // RequireAuthenticated authenticates the caller with the same credentials and
 // refusals as RequireInstanceAdmin, without requiring instance admin
 // authority. It serves endpoints that answer about the caller's own authority.
 func (m *InstanceAdminMiddleware) RequireAuthenticated(next http.Handler) http.Handler {
-	return m.gate(next, false)
+	return m.gate(next, false, nil)
+}
+
+// RequireAuthenticatedWithServiceValidators is RequireAuthenticated for a
+// route whose service JWTs may also be issued for other audiences: a JWT is
+// accepted when the gate's validator or any of additional accepts it.
+func (m *InstanceAdminMiddleware) RequireAuthenticatedWithServiceValidators(additional ...ServiceAuthValidator) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return m.gate(next, false, additional)
+	}
 }
 
 // gate authenticates the caller by service JWT bound to the request's XRPC
 // method or by sealed session, optionally requires instance admin authority,
-// and passes the authenticated DID to next.
-func (m *InstanceAdminMiddleware) gate(next http.Handler, requireAdmin bool) http.Handler {
+// and passes the authenticated DID to next. A service JWT is accepted when the
+// middleware's validator or any of additionalValidators accepts it.
+func (m *InstanceAdminMiddleware) gate(next http.Handler, requireAdmin bool, additionalValidators []ServiceAuthValidator) http.Handler {
 	refuse := refuseInstanceAdmin
 	if !requireAdmin {
 		refuse = refuseUnauthenticated
+	}
+	var validators []ServiceAuthValidator
+	if m.validator != nil {
+		validators = append(validators, m.validator)
+	}
+	for _, validator := range additionalValidators {
+		if validator != nil {
+			validators = append(validators, validator)
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var token string
@@ -75,7 +95,7 @@ func (m *InstanceAdminMiddleware) gate(next http.Handler, requireAdmin bool) htt
 		var did, authMethod string
 		ctx := r.Context()
 		if isJWTFormat(token) {
-			if m.validator == nil {
+			if len(validators) == 0 {
 				refuse(w, r, http.StatusInternalServerError, "InternalServerError", "Service authentication is not configured", "missing_service_validator", "", nil)
 				return
 			}
@@ -89,7 +109,7 @@ func (m *InstanceAdminMiddleware) gate(next http.Handler, requireAdmin bool) htt
 				refuse(w, r, http.StatusUnauthorized, "AuthRequired", "Invalid service method", "invalid_service_method", "", err)
 				return
 			}
-			issuer, err := m.validator.Validate(ctx, token, &method)
+			issuer, err := validateServiceJWT(ctx, validators, token, &method)
 			if err != nil {
 				refuse(w, r, http.StatusUnauthorized, "AuthRequired", "Invalid or expired service JWT", "invalid_service_jwt", "", err)
 				return
@@ -119,6 +139,21 @@ func (m *InstanceAdminMiddleware) gate(next http.Handler, requireAdmin bool) htt
 		ctx = context.WithValue(ctx, IsAggregatorAuthKey, false)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// validateServiceJWT returns the issuer from the first validator that accepts
+// token. When every validator refuses, the errors are joined so the refusal
+// log shows why each audience was rejected.
+func validateServiceJWT(ctx context.Context, validators []ServiceAuthValidator, token string, method *syntax.NSID) (syntax.DID, error) {
+	var refusals []error
+	for _, validator := range validators {
+		issuer, err := validator.Validate(ctx, token, method)
+		if err == nil {
+			return issuer, nil
+		}
+		refusals = append(refusals, err)
+	}
+	return "", errors.Join(refusals...)
 }
 
 // refuseInstanceAdmin logs and writes a refusal from the instance admin gate.

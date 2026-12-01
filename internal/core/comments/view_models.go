@@ -102,7 +102,15 @@ type GetActorCommentsResponse struct {
 // ModerationView is a comment's public removal state
 // (social.coves.moderation.defs#moderationView).
 type ModerationView struct {
-	State   string                 `json:"state"`
+	State         string                 `json:"state"`
+	Sources       []ModerationSourceView `json:"sources,omitempty"`
+	ContentLabels []ContentLabelView     `json:"contentLabels,omitempty"`
+}
+
+// ContentLabelView is one active moderator classification value
+// (social.coves.moderation.defs#contentLabelView).
+type ContentLabelView struct {
+	Value   string                 `json:"value"`
 	Sources []ModerationSourceView `json:"sources,omitempty"`
 }
 

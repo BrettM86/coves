@@ -24,6 +24,8 @@ type NotificationView struct {
 	Community *posts.CommunityRef `json:"community,omitempty"`
 	// ReportCount is a communityReport's open report count.
 	ReportCount int `json:"reportCount,omitempty"`
+	// AppealOutcome is an appealResolved's outcome: granted or denied.
+	AppealOutcome string `json:"appealOutcome,omitempty"`
 }
 
 // RootPostView is the thread's root post.

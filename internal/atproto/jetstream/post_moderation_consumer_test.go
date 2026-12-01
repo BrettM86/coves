@@ -95,7 +95,7 @@ func newPostModerationConsumerFixture(t *testing.T, targets ...func(*sql.DB) mod
 	db := testkit.DB(t)
 	f := newPV2Fixture(t, db)
 	postRepository := postgres.NewPostRepository(db)
-	moderationRepository := postgres.NewModerationRepository(db)
+	moderationRepository := postgres.NewModerationRepository(db, "", nil)
 	purger := &postModerationPurger{db: db}
 	var options []moderation.MediaReconcilerOption
 	var queue *moderation.CDNPurgeQueue
@@ -163,7 +163,7 @@ func newPostModerationCDNFixture(t *testing.T, endpoint *testkit.CloudflarePurge
 	})
 	require.NoError(t, err)
 	return newPostModerationConsumerFixture(t, func(db *sql.DB) moderation.CDNPurgeTargets {
-		return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db), cdn,
+		return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db, "", nil), cdn,
 			moderation.CDNPurgeQueueConfig{WriteTimeout: 90 * time.Second, Now: clock.Now})
 	})
 }
@@ -188,7 +188,7 @@ func postModerationCDNFiles(cid string) []string {
 
 func assertPostModerationCDNCommitted(t *testing.T, f postModerationConsumerFixture, cid string) {
 	t.Helper()
-	blocked, err := postgres.NewModerationRepository(f.db).IsBlocked(t.Context(), pv2Author, cid)
+	blocked, err := postgres.NewModerationRepository(f.db, "", nil).IsBlocked(t.Context(), pv2Author, cid)
 	require.NoError(t, err)
 	assert.True(t, blocked, "a separate connection must see the committed incoming image block")
 	var state string
@@ -293,12 +293,12 @@ func TestModerationPostConsumerCDNPurgeRecordFailureRollsBackEdit(t *testing.T) 
 	f := newPostModerationCDNFixture(t, endpoint)
 	f.remove(t, "social.coves.moderation.defs#reasonSpam")
 	f.consumer.mediaReconciler = moderation.NewMediaReconciler(
-		failingPostModerationCDNBinder{postgres.NewModerationRepository(f.db)}, fixtures.InstanceDID(), f.purger,
+		failingPostModerationCDNBinder{postgres.NewModerationRepository(f.db, "", nil)}, fixtures.InstanceDID(), f.purger,
 		moderation.WithCDNPurgeTargets(f.queue))
 	update := pv2Event(pv2Author, "update", f.rkey, f.revs[1], postModerationCIDOne,
 		f.createdAt+1_000_000, postModerationRecord(postModerationCIDOne, postModerationCIDTwo))
 	require.Error(t, f.consumer.HandleEvent(t.Context(), update), "record failure must abort the edit")
-	blocked, err := postgres.NewModerationRepository(f.db).IsBlocked(t.Context(), pv2Author, postModerationCIDTwo)
+	blocked, err := postgres.NewModerationRepository(f.db, "", nil).IsBlocked(t.Context(), pv2Author, postModerationCIDTwo)
 	require.NoError(t, err)
 	assert.False(t, blocked)
 	assert.Zero(t, postModerationCDNTargetCount(t, f.db))
@@ -427,7 +427,7 @@ func TestModerationPostConsumerEditReconcilesNewImages(t *testing.T) {
 				assert.Zero(t, ownerlessBlocks, "an edit must not add an ownerless image block")
 				assert.Equal(t, []postModerationPurgeCall{{ownerDID: pv2Author, blobCID: postModerationCIDTwo, committed: true}}, f.purger.calls,
 					"only the author's image cache is purged after commit")
-				blocked, checkErr := postgres.NewModerationRepository(f.db).IsBlocked(t.Context(), pv2Other, postModerationCIDTwo)
+				blocked, checkErr := postgres.NewModerationRepository(f.db, "", nil).IsBlocked(t.Context(), pv2Other, postModerationCIDTwo)
 				require.NoError(t, checkErr)
 				assert.False(t, blocked, "another owner's new image must remain available")
 			}
@@ -472,7 +472,7 @@ func TestModerationPostConsumerDeleteThenCreateRemainsNotFound(t *testing.T) {
 				`, removed.Action.ID, postModerationCIDTwo), "a recreate must not add an ownerless image block")
 				assert.Equal(t, []postModerationPurgeCall{{ownerDID: pv2Author, blobCID: postModerationCIDTwo, committed: true}}, f.purger.calls,
 					"only the author's image cache is purged after commit")
-				blocked, checkErr := postgres.NewModerationRepository(f.db).IsBlocked(t.Context(), pv2Other, postModerationCIDTwo)
+				blocked, checkErr := postgres.NewModerationRepository(f.db, "", nil).IsBlocked(t.Context(), pv2Other, postModerationCIDTwo)
 				require.NoError(t, checkErr)
 				assert.False(t, blocked, "another owner's recreated image must remain available")
 			}
@@ -510,7 +510,7 @@ func TestModerationPostConsumerAlreadyIndexedCreateBlocksIncomingImages(t *testi
 	assert.ElementsMatch(t, []postModerationPurgeCall{
 		{ownerDID: pv2Author, blobCID: postModerationCIDTwo, committed: true},
 	}, f.purger.calls)
-	blocked, checkErr := postgres.NewModerationRepository(f.db).IsBlocked(t.Context(), pv2Other, postModerationCIDTwo)
+	blocked, checkErr := postgres.NewModerationRepository(f.db, "", nil).IsBlocked(t.Context(), pv2Other, postModerationCIDTwo)
 	require.NoError(t, checkErr)
 	assert.False(t, blocked, "another owner's incoming image must remain available")
 }

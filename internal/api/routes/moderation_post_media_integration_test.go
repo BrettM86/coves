@@ -129,7 +129,7 @@ func TestModerationPostCDNFailureDoesNotUndoLocalRemoval(t *testing.T) {
 	assert.ElementsMatch(t, moderationCDNFiles(authorDID, imageCID), endpoint.Requests()[0].Files)
 	h.assertNoCachedBlob(t, imageCID, authorDID)
 	require.Equal(t, http.StatusNotFound, h.request(t, postMediaPreset, authorDID, imageCID))
-	blocked, err := postgres.NewModerationRepository(h.db).IsBlocked(t.Context(), authorDID, imageCID)
+	blocked, err := postgres.NewModerationRepository(h.db, "", nil).IsBlocked(t.Context(), authorDID, imageCID)
 	require.NoError(t, err)
 	assert.True(t, blocked)
 	first := moderationCDNTarget(t, h.db, authorDID, imageCID)
@@ -158,7 +158,7 @@ func TestModerationPostCDNFailureDoesNotUndoLocalRemoval(t *testing.T) {
 	slog.SetDefault(previousLogger)
 
 	newQueue := func() *moderation.CDNPurgeQueue {
-		return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db),
+		return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, "", nil),
 			newMediaCloudflarePurger(t, endpoint, token), moderation.CDNPurgeQueueConfig{WriteTimeout: 30 * time.Second, Now: clock.Now})
 	}
 	clock.Set(time.Date(2026, 9, 28, 12, 0, 59, 999999000, time.UTC))
@@ -357,7 +357,7 @@ func TestModerationPostV2RecreatedImageBlockedColdAndWarm(t *testing.T) {
 				users.NewUserService(postgres.NewUserRepository(h.db), nil, testkit.Endpoints().PDS.BaseURL, nil, ""), h.db,
 				jetstream.WithAdmissions(admissions),
 				jetstream.WithPostMediaReconciler(moderation.NewMediaReconciler(
-					postgres.NewModerationRepository(h.db), fixtures.InstanceDID(), h.proxyService)),
+					postgres.NewModerationRepository(h.db, "", nil), fixtures.InstanceDID(), h.proxyService)),
 			)
 			originalCID, recreatedCID := mediaImageCID("recreate original "+name), mediaImageCID("recreate new "+name)
 			rkey := testkit.TID()

@@ -63,6 +63,13 @@ func TestNotificationMigration053_ActivationSingleton(t *testing.T) {
 func TestNotificationMigration053_DownAndUpRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -178,6 +185,13 @@ func TestNotificationMigration053_DownAndUpRoundTrip(t *testing.T) {
 func TestNotificationMigration055_DownAndUpRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -428,6 +442,13 @@ func TestNotificationMigration093_DownAndUpRoundTrip(t *testing.T) {
 	}
 	require.NoError(t, insertMigrationNotification(db, group), "093 accepts a communityReport group")
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -457,4 +478,118 @@ func TestNotificationMigration093_DownAndUpRoundTrip(t *testing.T) {
 
 	testkit.MigrateUp(t, db)
 	require.NoError(t, insertMigrationNotification(db, group), "093 re-applied accepts a communityReport group again")
+}
+
+// moderationOutcomeNotification is a contentLabeled or appealResolved row as
+// migration 107 admits it: subject_cid, event_id and appeal_outcome beside
+// the 053 shape.
+type moderationOutcomeNotification struct {
+	migrationNotification
+	subjectCID    any
+	eventID       any
+	appealOutcome any
+}
+
+func insertModerationOutcomeNotification(db *sql.DB, notification moderationOutcomeNotification) error {
+	_, err := db.Exec(`INSERT INTO notifications
+		(recipient_did, reason, record_uri, record_cid, actor_did, subject_uri, subject_cid, root_post_uri, event_id, appeal_outcome)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, notification.recipientDID, notification.reason,
+		notification.recordURI, notification.recordCID, notification.actorDID, notification.subjectURI,
+		notification.subjectCID, notification.rootPostURI, notification.eventID, notification.appealOutcome)
+	return err
+}
+
+// Migration 107 admits contentLabeled and appealResolved: a subject and its
+// CID, no record or actor, an event id, and an appeal outcome only on
+// appealResolved.
+func TestNotificationMigration107_ModerationOutcomeShape(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+	suffix := testkit.UniqueID(t)
+	recipientDID := "did:plc:notificationoutcome" + suffix
+	createTestUser(t, db, "notificationoutcome"+suffix+".test", recipientDID)
+	subjectURI := "at://" + recipientDID + "/social.coves.community.comment/labelled"
+	rootPostURI := "at://" + recipientDID + "/social.coves.community.postv2/root"
+	labeled := moderationOutcomeNotification{
+		migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "contentLabeled", subjectURI: subjectURI, rootPostURI: rootPostURI},
+		subjectCID:            "bafylabelledcid",
+		eventID:               "3moderationaction" + suffix,
+	}
+	granted := moderationOutcomeNotification{
+		migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "appealResolved", subjectURI: subjectURI},
+		subjectCID:            "bafylabelledcid", eventID: "4101", appealOutcome: "granted",
+	}
+	denied := moderationOutcomeNotification{
+		migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "appealResolved", subjectURI: subjectURI, rootPostURI: rootPostURI},
+		subjectCID:            "bafylabelledcid", eventID: "4102", appealOutcome: "denied",
+	}
+	for _, notification := range []moderationOutcomeNotification{labeled, granted, denied} {
+		require.NoErrorf(t, insertModerationOutcomeNotification(db, notification), "%s %v valid shape", notification.reason, notification.appealOutcome)
+	}
+
+	for _, example := range []struct {
+		name   string
+		valid  moderationOutcomeNotification
+		change func(*moderationOutcomeNotification)
+	}{
+		{"appealResolved without appeal outcome", granted, func(row *moderationOutcomeNotification) { row.appealOutcome = nil }},
+		{"appealResolved with an unknown appeal outcome", granted, func(row *moderationOutcomeNotification) { row.appealOutcome = "withdrawn" }},
+		{"contentLabeled with appeal outcome", labeled, func(row *moderationOutcomeNotification) { row.appealOutcome = "granted" }},
+		{"contentLabeled without event id", labeled, func(row *moderationOutcomeNotification) { row.eventID = nil }},
+		{"appealResolved without event id", granted, func(row *moderationOutcomeNotification) { row.eventID = nil }},
+		{"contentLabeled without subject", labeled, func(row *moderationOutcomeNotification) { row.subjectURI = nil }},
+		{"contentLabeled without subject CID", labeled, func(row *moderationOutcomeNotification) { row.subjectCID = nil }},
+		{"appealResolved without subject CID", granted, func(row *moderationOutcomeNotification) { row.subjectCID = nil }},
+		{"appealResolved with actor", granted, func(row *moderationOutcomeNotification) { row.actorDID = "did:plc:notificationoutcomeactor" + suffix }},
+		{"upvote with event id", moderationOutcomeNotification{
+			migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "upvote", subjectURI: rootPostURI, rootPostURI: rootPostURI},
+		}, func(row *moderationOutcomeNotification) { row.eventID = "4103" }},
+		{"upvote with subject CID", moderationOutcomeNotification{
+			migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "upvote", subjectURI: rootPostURI, rootPostURI: rootPostURI},
+		}, func(row *moderationOutcomeNotification) { row.subjectCID = "bafyupvotecid" }},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			invalid := example.valid
+			example.change(&invalid)
+			invalid.eventID = uniqueOutcomeEventID(invalid.eventID, example.name)
+			requireNotificationSQLState(t, insertModerationOutcomeNotification(db, invalid), "23514")
+		})
+	}
+}
+
+// uniqueOutcomeEventID keeps a rejected row's event id from colliding with a
+// stored one, so the check constraint, not the unique index, rejects it.
+func uniqueOutcomeEventID(eventID any, name string) any {
+	if eventID == nil {
+		return nil
+	}
+	return eventID.(string) + "-" + name
+}
+
+func TestNotificationMigration107_ModerationEventUniqueIndex(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+	suffix := testkit.UniqueID(t)
+	recipientDID := "did:plc:notificationevent" + suffix
+	otherRecipientDID := "did:plc:notificationeventother" + suffix
+	createTestUser(t, db, "notificationevent"+suffix+".test", recipientDID)
+	createTestUser(t, db, "notificationeventother"+suffix+".test", otherRecipientDID)
+	subjectURI := "at://" + recipientDID + "/social.coves.community.postv2/labelled"
+	granted := moderationOutcomeNotification{
+		migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "appealResolved", subjectURI: subjectURI},
+		subjectCID:            "bafylabelledcid", eventID: "4201", appealOutcome: "granted",
+	}
+	require.NoError(t, insertModerationOutcomeNotification(db, granted))
+
+	duplicate := granted
+	duplicate.recipientDID = otherRecipientDID
+	require.Equal(t, "uq_notifications_moderation_event",
+		requireNotificationSQLError(t, insertModerationOutcomeNotification(db, duplicate), "23505").Constraint,
+		"one appealResolved per appeal, whoever the recipient")
+
+	labeled := moderationOutcomeNotification{
+		migrationNotification: migrationNotification{recipientDID: recipientDID, reason: "contentLabeled", subjectURI: subjectURI},
+		subjectCID:            "bafylabelledcid", eventID: "4201",
+	}
+	require.NoError(t, insertModerationOutcomeNotification(db, labeled), "the same event id is reusable under the other reason")
 }

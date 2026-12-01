@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -134,7 +135,8 @@ func (s *service) retractContentLabel(ctx context.Context, actorDID string, requ
 			ActorDID: actorDID, AuthorityDID: s.config.InstanceDID,
 			ScopeKind: ScopeInstance, SubjectURI: label.SubjectURI,
 			SubjectCollection: label.SubjectCollection, SubjectCommunityDID: label.SubjectCommunityDID,
-			ObservedCID: observedCID, Action: ActionRetractLabel, LabelValue: label.LabelValue,
+			SubjectRootURI: label.SubjectRootURI,
+			ObservedCID:    observedCID, Action: ActionRetractLabel, LabelValue: label.LabelValue,
 			Reason: request.Reason, PrivateNote: request.PrivateNote, ReversesActionID: label.ID,
 			ReversedActionReason: label.Reason,
 			Origin:               OriginLocal, CreatedAt: now,
@@ -147,6 +149,21 @@ func (s *service) retractContentLabel(ctx context.Context, actorDID string, requ
 		}
 		if err := tx.SetLabelDecision(ctx, s.config.InstanceDID, label.SubjectURI, label.LabelValue, label.ID, false); err != nil {
 			return unavailable(err)
+		}
+		// Retracting an appealed label grants its open appeal in the same
+		// transaction: both commit or neither does.
+		granted, err := tx.ResolveGrantedAppeals(ctx, label.ID, action.ID, actorDID, now)
+		if err != nil {
+			return unavailable(err)
+		}
+		for _, appeal := range granted {
+			if err := tx.WriteModerationNotification(ctx, ModerationNotification{
+				Reason: NotificationReasonAppealResolved, EventID: strconv.FormatInt(appeal.ID, 10),
+				RecipientDID: appeal.AppellantDID, SubjectURI: label.SubjectURI, SubjectCID: label.ObservedCID,
+				RootPostURI: label.SubjectRootURI, AppealOutcome: AppealOutcomeGranted,
+			}); err != nil {
+				return unavailable(err)
+			}
 		}
 		// A subject whose indexed row is gone is restricted: its retraction is
 		// not published.

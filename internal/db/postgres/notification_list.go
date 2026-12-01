@@ -52,7 +52,8 @@ func buildListNotificationsSQL(bridgedTotals bool) string {
 		) END AS is_read,
 		` + visibility.rootPostState + ` AS root_state, root_post.cid,
 		COALESCE(` + visibility.subjectPostState + `, ` + visibility.subjectCommentState + `) AS subject_state,
-		COALESCE(subject_post.cid, subject_comment.cid) AS subject_cid,
+		CASE WHEN n.reason IN ('contentLabeled', 'appealResolved') THEN n.subject_cid
+		ELSE COALESCE(subject_post.cid, subject_comment.cid) END AS subject_cid,
 		COALESCE(` + visibility.recordPostState + `, ` + visibility.recordCommentState + `) AS record_state,
 		COALESCE(record_post.cid, record_comment.cid) AS record_cid
 	FROM notifications n` + visibility.joins + `
@@ -123,11 +124,15 @@ func (r *postgresNotificationRepo) List(ctx context.Context, recipientDID, curso
 			page.Notifications = append(page.Notifications, notification)
 			continue
 		}
-		notification.RootPost, err = listedReference(rootState, rootCID)
-		if err != nil {
-			return notifications.ListPage{}, fmt.Errorf("listed notification root post: %w", err)
+		// A contentLabeled or appealResolved names a root post only for a
+		// comment subject.
+		if rootPostURI.Valid {
+			notification.RootPost, err = listedReference(rootState, rootCID)
+			if err != nil {
+				return notifications.ListPage{}, fmt.Errorf("listed notification root post: %w", err)
+			}
 		}
-		if notification.Reason != notifications.ReasonUpvote {
+		if hasRecord(notification.Reason) {
 			notification.Record, err = listedReference(recordState, recordCID)
 			if err != nil {
 				return notifications.ListPage{}, fmt.Errorf("listed notification record: %w", err)
@@ -163,6 +168,9 @@ func (r *postgresNotificationRepo) List(ctx context.Context, recipientDID, curso
 	if err := listCommunityReportCounts(ctx, transaction, page.Notifications); err != nil {
 		return notifications.ListPage{}, err
 	}
+	if err := listAppealOutcomes(ctx, transaction, page.Notifications); err != nil {
+		return notifications.ListPage{}, err
+	}
 	var subjects []string
 	indices := make(map[string]int)
 	for index, notification := range page.Notifications {
@@ -193,6 +201,12 @@ func (r *postgresNotificationRepo) List(ctx context.Context, recipientDID, curso
 		}
 	}
 	return page, nil
+}
+
+// hasRecord reports whether a notification of reason names the record that
+// produced it; an upvote group and a moderation outcome have none.
+func hasRecord(reason notifications.Reason) bool {
+	return reason != notifications.ReasonUpvote && !notifications.IsModerationOutcome(reason)
 }
 
 // namesCommunity reports whether a notification of reason has subject
@@ -279,6 +293,44 @@ func listCommunityReportCounts(ctx context.Context, transaction *sql.Tx, listed 
 		notification := &listed[index]
 		if notification.Reason == notifications.ReasonCommunityReport {
 			notification.ReportCount = counts[strings.TrimPrefix(notification.SubjectURI, "at://")]
+		}
+	}
+	return nil
+}
+
+// listAppealOutcomes sets the AppealOutcome of each appealResolved in listed,
+// read in the list's snapshot.
+func listAppealOutcomes(ctx context.Context, transaction *sql.Tx, listed []notifications.ListedNotification) error {
+	var ids []int64
+	for _, notification := range listed {
+		if notification.Reason == notifications.ReasonAppealResolved {
+			ids = append(ids, notification.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := transaction.QueryContext(ctx, `SELECT id, appeal_outcome FROM notifications WHERE id = ANY($1)`, pq.Array(ids))
+	if err != nil {
+		return fmt.Errorf("list appeal notification outcomes: %w", err)
+	}
+	defer rows.Close()
+	outcomes := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var outcome string
+		if err := rows.Scan(&id, &outcome); err != nil {
+			return fmt.Errorf("scan appeal notification outcome: %w", err)
+		}
+		outcomes[id] = outcome
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate appeal notification outcomes: %w", err)
+	}
+	for index := range listed {
+		notification := &listed[index]
+		if notification.Reason == notifications.ReasonAppealResolved {
+			notification.AppealOutcome = outcomes[notification.ID]
 		}
 	}
 	return nil

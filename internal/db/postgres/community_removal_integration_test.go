@@ -32,7 +32,7 @@ func newCommunityRemovalHarness(t *testing.T, store func(repository *postgres.Mo
 	name := testkit.UniqueIDWithPrefix(t, "removedcomm")
 	community, err := fixtures.Community(t.Context(), db, name, "owner"+name)
 	require.NoError(t, err)
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	var moderationStore moderation.Store = repository
 	if store != nil {
 		moderationStore = store(repository, community)
@@ -214,7 +214,7 @@ func TestCommunityRemovalAndRestore(t *testing.T) {
 			}
 		}},
 		{name: "a fresh publisher exports a takedown for an active community removal", run: func(t *testing.T, h *communityRemovalHarness) {
-			unpublished := newPostgresAccountModerationService(h.db, postgres.NewModerationRepository(h.db), nil, nil)
+			unpublished := newPostgresAccountModerationService(h.db, postgres.NewModerationRepository(h.db, "", nil), nil, nil)
 			removed, err := unpublished.RemoveCommunity(t.Context(), h.actor, h.removeRequest("remove-unpublished", "v0"))
 			require.NoError(t, err)
 			require.NotNil(t, removed, "removeCommunity returned no mutation result")

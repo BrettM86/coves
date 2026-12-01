@@ -27,7 +27,7 @@ func NewCommunityReportQueueRepository(db *sql.DB) adminreports.CommunityQueueRe
 // communityReportSQL is the predicate that the admin_reports row aliased
 // reportAlias is one of the community-visible open reports of the community
 // bound to communityParam: it is open, its reason is not admin-only (csam,
-// illegal), the community is hosted here, and the reported content is indexed
+// illegal, and appeal, an author contesting an instance label), the community is hosted here, and the reported content is indexed
 // in that community. A post's community is posts.community_did; a comment's is
 // the community of the indexed post its parent chain reaches. The community is
 // never read from the reported URI's authority or from the report request.
@@ -35,7 +35,7 @@ func NewCommunityReportQueueRepository(db *sql.DB) adminreports.CommunityQueueRe
 // reportAlias and communityParam are fixed SQL fragments, never caller input.
 func communityReportSQL(reportAlias, communityParam string) string {
 	return `(` + reportAlias + `.status = 'open'
-		AND ` + reportAlias + `.reason NOT IN ('csam', 'illegal')
+		AND ` + reportAlias + `.reason NOT IN ('csam', 'illegal', 'appeal')
 		AND EXISTS (SELECT 1 FROM communities report_community
 			WHERE report_community.did = ` + communityParam + `
 			  AND report_community.pds_refresh_token_encrypted IS NOT NULL)

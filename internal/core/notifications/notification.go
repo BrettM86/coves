@@ -18,7 +18,19 @@ const (
 	// ReasonCommunityReport: the community's report queue holds open reports;
 	// the subject is at://<community DID>.
 	ReasonCommunityReport Reason = "communityReport"
+	// ReasonContentLabeled: the instance automatically labelled the
+	// recipient's post or comment.
+	ReasonContentLabeled Reason = "contentLabeled"
+	// ReasonAppealResolved: an admin decided the recipient's label appeal.
+	ReasonAppealResolved Reason = "appealResolved"
 )
+
+// IsModerationOutcome reports whether reason is a moderation outcome
+// notification (contentLabeled or appealResolved): the recipient's post or
+// comment as subject, no actor and no record.
+func IsModerationOutcome(reason Reason) bool {
+	return reason == ReasonContentLabeled || reason == ReasonAppealResolved
+}
 
 // CommunityReportGroupIntent is one recipient's communityReport group to bump.
 type CommunityReportGroupIntent struct {

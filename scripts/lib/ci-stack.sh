@@ -302,7 +302,7 @@ stack_start() {
     # Staged deliberately: the AppView is NOT started with the rest. It
     # authenticates to the PDS as SERVER_HANDLE, and in a fresh PDS that
     # account and the moderation admins do not exist yet.
-    step "Starting infrastructure (Postgres ×4, PLC, PDS ×2, relay, Turnstile stub)"
+    step "Starting infrastructure (Postgres ×4, PLC, PDS ×2, relay, Turnstile stub, coves.social TLS front)"
     # Jetstream is deliberately absent from this --wait list. `up --wait` fails
     # outright — "has no healthcheck configured" — for any service it is asked
     # to wait on that cannot report health, and the Jetstream image ships no
@@ -313,9 +313,12 @@ stack_start() {
     # Jetstream's depends_on handle it is what makes the next step possible:
     # the crawl announcement is an HTTP call against a relay that has to be
     # serving already.
+    #
+    # labeler-tls-cert is a one-shot job and is not listed: `pds` and
+    # labeler-front depend on it completing, which starts it and waits for it.
     compose up -d --wait \
         netns postgres postgres-test postgres-plc postgres-relay \
-        plc-directory pds pds2 relay turnstile-stub
+        plc-directory pds pds2 relay turnstile-stub labeler-front
     ok "infrastructure healthy"
 
     # Started only after the relay is healthy, since it consumes the relay's

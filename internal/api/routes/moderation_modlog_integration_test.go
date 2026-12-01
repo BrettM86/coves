@@ -103,7 +103,7 @@ func newModlogFixture(t *testing.T) *modlogFixture {
 	f.oauthStore.AddSession(f.outsider, "log-session-outsider", "log-access-outsider")
 	f.service = moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{
 			InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour,
 			MaxLiveIdempotencyKeys: 1000, CursorSecret: "modlog-integration-cursor-secret",
@@ -612,7 +612,7 @@ func TestModerationModlogFiltersReturnOnlyTheirOwnRows(t *testing.T) {
 	f.resolver["authority-b.test"] = secondAuthority
 	secondService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(f.db), postgres.NewCommentRepository(f.db)),
-		postgres.NewModerationRepository(f.db),
+		postgres.NewModerationRepository(f.db, "", nil),
 		moderation.Config{InstanceDID: secondAuthority, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	secondResult, err := secondService.RemoveContent(ctx, f.adminA, moderation.RemoveContentRequest{

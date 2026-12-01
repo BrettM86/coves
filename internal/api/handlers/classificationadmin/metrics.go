@@ -46,6 +46,7 @@ func (h *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		WorkerLagSeconds:       int64(metrics.WorkerLag.Seconds()),
 		UndeliveredFlagEvents:  metrics.UndeliveredFlagEvents,
 		UndeliveredScoreAlerts: metrics.UndeliveredScoreAlerts,
+		AutoLabels:             autoLabelCountsView{Applied: metrics.AutoLabelsApplied, Failed: metrics.AutoLabelsFailed},
 	}
 	if metrics.AuthPausedUntil != nil {
 		output.AuthPausedUntil = formatDatetime(*metrics.AuthPausedUntil)
@@ -77,10 +78,16 @@ type usageDayView struct {
 }
 
 type metricsOutput struct {
-	Jobs                   jobCountsView  `json:"jobs"`
-	Usage                  []usageDayView `json:"usage"`
-	WorkerLagSeconds       int64          `json:"workerLagSeconds"`
-	UndeliveredFlagEvents  int64          `json:"undeliveredFlagEvents"`
-	UndeliveredScoreAlerts int64          `json:"undeliveredScoreAlerts"`
-	AuthPausedUntil        string         `json:"authPausedUntil,omitempty"`
+	Jobs                   jobCountsView       `json:"jobs"`
+	Usage                  []usageDayView      `json:"usage"`
+	WorkerLagSeconds       int64               `json:"workerLagSeconds"`
+	UndeliveredFlagEvents  int64               `json:"undeliveredFlagEvents"`
+	UndeliveredScoreAlerts int64               `json:"undeliveredScoreAlerts"`
+	AuthPausedUntil        string              `json:"authPausedUntil,omitempty"`
+	AutoLabels             autoLabelCountsView `json:"autoLabels"`
+}
+
+type autoLabelCountsView struct {
+	Applied int64 `json:"applied"`
+	Failed  int64 `json:"failed"`
 }

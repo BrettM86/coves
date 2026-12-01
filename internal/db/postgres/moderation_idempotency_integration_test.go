@@ -56,7 +56,7 @@ func TestModerationRepositoryReplaysOriginalRemovalAfterRestore(t *testing.T) {
 func TestModerationRepositorySweepsExpiredIdempotencyKeyWithoutResettingVersion(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, _ := indexedModerationComment(t, db, true, "")
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	now := time.Now().UTC().Truncate(time.Second)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
@@ -123,7 +123,7 @@ func TestModerationRepositoryEnforcesLiveKeyCapWithoutChangingSecondSubject(t *t
 	secondSubject, _, _ := indexedModerationComment(t, db, true, "")
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: time.Hour, MaxLiveIdempotencyKeys: 1},
 	)
 	actor := fixtures.DID("singlekeyadmin")
@@ -156,7 +156,7 @@ func TestModerationRepositoryReplacesOnlyExpiredUnsweptIdempotencyKey(t *testing
 	db := testkit.DB(t)
 	firstSubject, _, _ := indexedModerationComment(t, db, true, "")
 	secondSubject, _, _ := indexedModerationComment(t, db, true, "")
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	now := time.Now().UTC().Truncate(time.Second)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),

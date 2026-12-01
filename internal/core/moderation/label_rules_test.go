@@ -43,10 +43,6 @@ func TestLabelContentRejectsInvalidFieldsWithoutWrites(t *testing.T) {
 		change func(*removeRulesScenario, *moderation.LabelContentRequest)
 		want   error
 	}{
-		{"comment subject", func(_ *removeRulesScenario, request *moderation.LabelContentRequest) {
-			request.Subject.URI = removeRulesURI
-			request.Subject.CID = removeRulesCID
-		}, moderation.ErrInvalidSubject},
 		{"non-content collection", func(_ *removeRulesScenario, request *moderation.LabelContentRequest) {
 			request.Subject.URI = "at://did:plc:postauthor/social.coves.actor.profile/self"
 		}, moderation.ErrInvalidSubject},
@@ -208,7 +204,16 @@ func TestLabelContentIdempotencyReplayAndChangedValue(t *testing.T) {
 	assert.Len(t, scenario.store.state.actions, 1)
 }
 
-func TestLabelContentRejectsStaleMissingAndDeletedPostsWithoutWrites(t *testing.T) {
+// labelRulesTargetComment points the label scenario at an indexed comment.
+func labelRulesTargetComment(scenario *removeRulesScenario, request *moderation.LabelContentRequest) {
+	scenario.store.state.indexedComments[removeRulesURI] = moderation.IndexedComment{
+		URI: removeRulesURI, CID: removeRulesCID, OwnerDID: removeRulesAuthorDID, CommunityDID: removeRulesCommunityDID,
+	}
+	scenario.reader.record = &moderation.IndexedRecord{URI: removeRulesURI, CID: removeRulesCID}
+	request.Subject = moderation.StrongRef{URI: removeRulesURI, CID: removeRulesCID}
+}
+
+func TestLabelContentRejectsStaleMissingAndDeletedSubjectsWithoutWrites(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		change func(*removeRulesScenario, *moderation.LabelContentRequest)
@@ -231,6 +236,14 @@ func TestLabelContentRejectsStaleMissingAndDeletedPostsWithoutWrites(t *testing.
 			scenario.store.state.indexedPosts[postRulesURI] = post
 			scenario.reader.record.Deleted = true
 		}, moderation.ErrSubjectNotFound},
+		{"comment with changed CID", func(scenario *removeRulesScenario, request *moderation.LabelContentRequest) {
+			labelRulesTargetComment(scenario, request)
+			request.Subject.CID = "bafyreidifferentcommentcid"
+		}, moderation.ErrContentChanged},
+		{"comment with unsupported value porn", func(scenario *removeRulesScenario, request *moderation.LabelContentRequest) {
+			labelRulesTargetComment(scenario, request)
+			request.LabelValue = "porn"
+		}, moderation.ErrUnsupportedLabel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scenario, request := newLabelRulesScenario()

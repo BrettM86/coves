@@ -68,7 +68,7 @@ func TestModerationPostRemovalAcceptance(t *testing.T) {
 	instanceDID := fixtures.InstanceDID()
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepo, commentRepo),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	pdsURL := testkit.Endpoints().PDS.BaseURL

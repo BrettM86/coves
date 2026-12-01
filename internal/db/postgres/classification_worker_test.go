@@ -262,6 +262,16 @@ func (f *classificationFixture) enqueueCommunity(t *testing.T, communityDID, rec
 // due.
 func (f *classificationFixture) enqueueJob(t *testing.T, kind classification.SubjectKind, subjectURI, cid, authorDID, communityDID string, due time.Time) {
 	t.Helper()
+	f.enqueueJobUnder(t, classification.Evaluation{
+		PolicyVersion: "v1",
+		TextModelID:   "@cf/cloudflare/clef-flash",
+		ImageModelID:  "@cf/cloudflare/clef",
+	}, kind, subjectURI, cid, authorDID, communityDID, due)
+}
+
+// enqueueJobUnder is enqueueJob under evaluation.
+func (f *classificationFixture) enqueueJobUnder(t *testing.T, evaluation classification.Evaluation, kind classification.SubjectKind, subjectURI, cid, authorDID, communityDID string, due time.Time) {
+	t.Helper()
 	ctx := t.Context()
 	tx, err := f.db.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -271,11 +281,7 @@ func (f *classificationFixture) enqueueJob(t *testing.T, kind classification.Sub
 		RecordCID:    cid,
 		AuthorDID:    authorDID,
 		CommunityDID: communityDID,
-		Evaluation: classification.Evaluation{
-			PolicyVersion: "v1",
-			TextModelID:   "@cf/cloudflare/clef-flash",
-			ImageModelID:  "@cf/cloudflare/clef",
-		},
+		Evaluation:   evaluation,
 	}, true)
 	if err != nil {
 		_ = tx.Rollback()
@@ -284,8 +290,9 @@ func (f *classificationFixture) enqueueJob(t *testing.T, kind classification.Sub
 	require.NoError(t, tx.Commit())
 
 	result, err := f.db.ExecContext(ctx,
-		`UPDATE classification_jobs SET next_attempt_at = $3 WHERE subject_uri = $1 AND record_cid = $2`,
-		subjectURI, cid, due)
+		`UPDATE classification_jobs SET next_attempt_at = $3
+		 WHERE subject_uri = $1 AND record_cid = $2 AND policy_version = $4 AND text_model_id = $5 AND image_model_id = $6`,
+		subjectURI, cid, due, evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID)
 	require.NoError(t, err)
 	affected, err := result.RowsAffected()
 	require.NoError(t, err)

@@ -64,6 +64,10 @@ func (r *countingRepo) UpdateStatus(ctx context.Context, id int64, status, resol
 	return nil
 }
 
+func (r *countingRepo) CreateAppeal(ctx context.Context, report *Report) error {
+	return nil
+}
+
 func (r *countingRepo) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

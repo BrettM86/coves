@@ -6,6 +6,21 @@ AT Protocol network as `com.atproto.lexicon.schema` records, resolvable through
 atproto evolution rules apply: additive changes only (new optional fields, new
 `knownValues`). Anything breaking needs a new NSID.
 
+The `com.atproto.*` files under `internal/atproto/lexicon/com/atproto/` let the
+catalog resolve the upstream types Coves serves or references
+(`com.atproto.moderation.createReport` for appeals, labels, strongRefs). They
+are never published from here.
+
+- `admin/defs.json`, `moderation/createReport.json`, `moderation/defs.json`,
+  `repo/strongRef.json` and `server/defs.json` are byte-for-byte copies of the
+  same paths under `lexicons/` in the indigo module pinned in `go.mod`. Update
+  them only by copying the upstream files again.
+- `label/defs.json` is a deliberate divergence: its `labelValue` `knownValues`
+  are Coves' label vocabulary, not upstream's. It adds `!no-promote`,
+  `dmca-violation`, `doxxing`, `nsfl` and `gore`, and drops upstream's
+  `graphic-media` and `bot`. Never overwrite it with the upstream file; edit it
+  by hand.
+
 `tests/lexicon_publishing_runbook_test.go` pins the executable parts of this
 file: the held-back list, that every `goat lex publish` operand is an explicit
 `.json` file (never a directory, never a held-back file), that every
@@ -165,8 +180,12 @@ ban procedures and query `community/banAccount.json`,
 Additive change awaiting publication: `notification/defs.json` gained the
 `communityReport` value in `#reason` `knownValues` and the optional
 `notificationView.reportCount` (integer, minimum 1), the open report count of
-the community a `communityReport` names. Both are additive, so step 4b's
-`--update` republish of `notification/defs.json` carries them; it has not run.
+the community a `communityReport` names. It also gained the `contentLabeled`
+and `appealResolved` values in `#reason` `knownValues` and the optional
+`notificationView.appealOutcome` (string, `knownValues` `granted` and
+`denied`), the outcome an `appealResolved` reports. All are additive, so step
+4b's `--update` republish of `notification/defs.json` carries them; it has not
+run.
 
 Held back, because the governance and tribunal design has not landed. Paths
 are relative to `internal/atproto/lexicon/social/coves/`, and the test fails if
@@ -190,6 +209,12 @@ endpoints, which only this instance's admins call
 - `moderation/enqueueClassification.json`
 - `moderation/getCommunityClassificationSummary.json`
 - `moderation/getClassificationMetrics.json`
+
+Also held back: the nsfw label appeal queue endpoints, which only this
+instance's admins call:
+
+- `moderation/listAppeals.json`
+- `moderation/denyAppeal.json`
 
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.

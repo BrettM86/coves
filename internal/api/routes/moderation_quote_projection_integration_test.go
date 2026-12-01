@@ -59,7 +59,7 @@ func TestModerationCovesQuoteProjectionAcrossReadPaths(t *testing.T) {
 			communityRepo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
 			instanceDID := fixtures.InstanceDID()
 			moderationService := moderation.NewService(
-				moderation.NewRepositorySubjectReader(postRepo, commentRepo), postgres.NewModerationRepository(db),
+				moderation.NewRepositorySubjectReader(postRepo, commentRepo), postgres.NewModerationRepository(db, "", nil),
 				moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 			)
 			pdsURL := testkit.Endpoints().PDS.BaseURL

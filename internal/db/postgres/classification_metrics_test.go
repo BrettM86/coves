@@ -202,3 +202,44 @@ func TestClassificationMetricsCountsClosedTooOld(t *testing.T) {
 		ClosedTooOld:     3,
 	}, metrics.Jobs)
 }
+
+// TestClassificationMetricsCountsAutomaticLabels: the metrics count every
+// automatic label action, and not an admin's label action (I9).
+func TestClassificationMetricsCountsAutomaticLabels(t *testing.T) {
+	db := testkit.DB(t)
+	for _, action := range []struct {
+		id, actorDID string
+		resultID     sql.NullInt64
+		modelID      sql.NullString
+		policy       sql.NullString
+	}{
+		{
+			id: "clsmetrics-auto-1", actorDID: classificationInstanceDID,
+			resultID: sql.NullInt64{Int64: 101, Valid: true},
+			modelID:  sql.NullString{String: "@cf/cloudflare/clef", Valid: true},
+			policy:   sql.NullString{String: "v1", Valid: true},
+		},
+		{
+			id: "clsmetrics-auto-2", actorDID: classificationInstanceDID,
+			resultID: sql.NullInt64{Int64: 102, Valid: true},
+			modelID:  sql.NullString{String: "@cf/cloudflare/clef", Valid: true},
+			policy:   sql.NullString{String: "v1", Valid: true},
+		},
+		{id: "clsmetrics-admin", actorDID: "did:plc:clsmetricsadmin"},
+	} {
+		_, err := db.ExecContext(t.Context(), `
+			INSERT INTO moderation_actions
+			    (id, actor_did, authority_did, scope_kind, subject_uri, subject_collection, action, label_value, origin,
+			     created_at, classification_result_id, classification_model_id, classification_policy_version)
+			VALUES ($1, $2, $3, 'instance', $4, 'social.coves.community.postv2', 'label', 'nsfw', 'local',
+			        NOW(), $5, $6, $7)
+		`, action.id, action.actorDID, classificationInstanceDID,
+			"at://did:plc:clsmetricsauthor/social.coves.community.postv2/"+action.id,
+			action.resultID, action.modelID, action.policy)
+		require.NoErrorf(t, err, "inserting label action %s", action.id)
+	}
+
+	metrics, err := NewClassificationMetricsRepository(db).ReadMetrics(t.Context(), nil, classificationMetricsNow)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, metrics.AutoLabelsApplied)
+}

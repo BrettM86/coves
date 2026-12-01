@@ -15,6 +15,9 @@ Notifications are AppView-local derived state, as in Bluesky. A user reading thr
 - `communityInvitation`: an invitation to moderate or own a community ([COMMUNITIES.md § Invitations and ownership transfer](COMMUNITIES.md#invitations-and-ownership-transfer)), to the invitee. The author is the inviter, `community` names the community, and there is no `rootPost`, `subject` or `record`. The row is written in the invitation's transaction with `subject_uri` `at://<community DID>`. The invitee gets nothing when it has no `users` row or is an aggregator, or when either party blocks the other; the invitation is still created. When the inviter or the invitee is erased, nothing is created ([COMMUNITIES.md § Account erasure](COMMUNITIES.md#account-erasure)). The trusted-bridge-PDS exclusion does not apply to this reason. The row stays after the invitation is accepted, declined, replaced or lapses, and reads hidden once the community is deleted. It is not one of the reasons `putPreferences` can turn off.
 - `communityReport`: one group per hosted community, to each usable member of its roster, announcing open reports in its moderator queue ([§ Community report groups](#community-report-groups)). `community` names the community and `reportCount` counts its open reports; there is no `author`, `rootPost`, `subject` or `record`, and nothing names the reporter. It is not one of the reasons `putPreferences` can turn off.
 
+- `contentLabeled`: the instance automatically labelled the recipient's post or comment `nsfw` ([§ Moderation outcomes](#moderation-outcomes)), to its author. `subject` is the labelled post or comment and `rootPost` the thread post for a comment; there is no `author` or `record`.
+- `appealResolved`: an admin decided the recipient's appeal of an instance `nsfw` label (automatic or admin-applied) ([§ Moderation outcomes](#moderation-outcomes)), to the appellant. `appealOutcome` is `granted` (the label was retracted) or `denied`; `subject` and `rootPost` are as for `contentLabeled`.
+
 `reason` is an open set on the wire.
 
 ## Recipients
@@ -70,6 +73,18 @@ Bump: `adminReportRepo.Create` resolves, in the report's own transaction, the co
 Count: `reportCount` is the queue's community-visible open report count at read time, counting reports, not subjects, and including the recipient's own reports.
 
 Clear: nothing deletes the row when the queue empties. `communityReportGroupAliveSQL` is the read rule for the list and the unread count: the community is hosted and not removed by the instance, the recipient still holds a role on its roster and is not suspended, and the queue holds at least one community-visible open report the recipient did not file. A dismissal, a resolution or the subject's deletion that empties the queue hides the group; a later report bumps the same row again.
+
+## Moderation outcomes
+
+`contentLabeled` and `appealResolved` (migration 107) have a `subject_uri`, a `subject_cid`, an optional `root_post_uri` (a comment's thread post) and no record or actor. `subject_cid` is the CID the label or appeal was at, and the list serves it as `subject.cid` in place of the subject's current CID; `rootPost` is served live, as for other reasons. `event_id` is the moderation event: the label's `moderation_actions.id` for `contentLabeled`, the appeal's `admin_reports.id` in decimal for `appealResolved`. They deduplicate on `(reason, event_id)` (unique index `uq_notifications_moderation_event`), not on the record key, so a replayed event writes nothing, while label, grant, edit, label, grant on one post writes two of each. `appeal_outcome` is `granted` or `denied` on `appealResolved` and NULL otherwise.
+
+Each row is written in the transaction of the outcome it reports, never after commit, so a failed write fails the outcome:
+
+- `contentLabeled`: the automatic label (`AutoLabelContent`) when it applies, to the subject's author (`posts.author_did` for a legacy post). An admin `labelContent`, an unchanged label or a replayed result writes nothing.
+- `appealResolved` `granted`: `retractContentLabel`, one row per appeal `ResolveGrantedAppeals` resolves. A retraction with no open appeal writes nothing.
+- `appealResolved` `denied`: `DenyOpenAppeal`, in one transaction with the appeal's resolution. A replayed denial resolves nothing and writes nothing.
+
+`writeModerationNotificationTx` applies the recipient exclusions: no `users` row, erased, an aggregator, a trusted-bridge PDS, or an account restricted under the configured instance (`accountRestrictedSQL`). A gated recipient gets no row and the outcome still commits. These transactions already hold content and report row locks, so the erasure gate is a non-blocking `pg_try_advisory_xact_lock_shared` on the recipient's erasure key: when an erasure holds it, the recipient is treated as erased. A row is written for a subject deleted before the outcome, and listed with `subject.status` `deleted` like other reasons. Neither reason can be turned off with `putPreferences`.
 
 ## Bridged upvote totals
 
@@ -169,7 +184,7 @@ Decided 2026-10-03.
 
 ## Preferences
 
-Each reason can be turned off. Preferences are AppView-local, not a PDS record, and default to all on. `putPreferences` takes a partial update and returns the full object. They filter at read time only: rows are still written while a reason is off, so turning it back on shows them again.
+Each reason but `communityInvitation`, `communityReport`, `contentLabeled` and `appealResolved` can be turned off. Preferences are AppView-local, not a PDS record, and default to all on. `putPreferences` takes a partial update and returns the full object. They filter at read time only: rows are still written while a reason is off, so turning it back on shows them again.
 
 ## Retention
 

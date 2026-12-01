@@ -777,6 +777,23 @@ func (r *ClassificationRepository) StorePartialResult(ctx context.Context, job c
 	return r.storeResult(ctx, job, result, &failure)
 }
 
+// StoredResultForJob reads the persisted result of jobID: its ID and the
+// subject CID it scored. A job with no stored result returns an error
+// wrapping classification.ErrResultNotFound.
+func (r *ClassificationRepository) StoredResultForJob(ctx context.Context, jobID int64) (classification.StoredResultRef, error) {
+	var ref classification.StoredResultRef
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, subject_cid FROM classification_results WHERE job_id = $1`, jobID).
+		Scan(&ref.ID, &ref.SubjectCID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return classification.StoredResultRef{}, fmt.Errorf("classification job %d: %w", jobID, classification.ErrResultNotFound)
+	}
+	if err != nil {
+		return classification.StoredResultRef{}, fmt.Errorf("reading stored classification result for job %d: %w", jobID, err)
+	}
+	return ref, nil
+}
+
 // storeResult is StoreResult, or with failure set StorePartialResult.
 func (r *ClassificationRepository) storeResult(ctx context.Context, job classification.ClaimedJob, result classification.Result, failure *classification.Failure) (bool, error) {
 	probabilities, err := json.Marshal(result.Probabilities)

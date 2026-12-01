@@ -123,6 +123,7 @@ func moderationObjectExpectations() map[string]moderationDefinitionExpectation {
 				"privateSubject":  reference("#subjectRef"),
 				"privateNote":     {schemaType: "string", maxLength: 10000, maxGraphemes: 1000},
 				"contentSnapshot": reference("#contentSnapshot"),
+				"automatic":       reference("#automaticAttribution"),
 			},
 		},
 		"contentSnapshot": {

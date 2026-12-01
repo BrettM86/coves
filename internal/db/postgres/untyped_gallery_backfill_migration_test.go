@@ -44,6 +44,13 @@ func untypedGalleryStoredEmbed(t *testing.T, db *sql.DB, table, uri string) stri
 
 func TestUntypedGalleryBackfill078_StampsTypeAndBackfillsReferences(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -211,6 +218,13 @@ func TestUntypedGalleryBackfill078_StampsTypeAndBackfillsReferences(t *testing.T
 	for _, table := range []string{"posts", "comments", "blob_references", "moderation_media_blocks"} {
 		snapshots[table] = nestedBackfillSnapshot(t, db, table, "")
 	}
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),

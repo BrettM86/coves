@@ -56,7 +56,7 @@ func newSelfIndexScene(t *testing.T) selfIndexScene {
 		users: userService,
 		moderation: moderation.NewService(
 			moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-			postgres.NewModerationRepository(db),
+			postgres.NewModerationRepository(db, "", nil),
 			moderation.Config{
 				InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 				Communities: communityRepository,

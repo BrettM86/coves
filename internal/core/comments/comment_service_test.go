@@ -26,6 +26,8 @@ type mockCommentRepo struct {
 	activeRemovalsByURI           map[string][]RemovalSource
 	activeRemovalsErr             error
 	activeRemovalsErrFor          map[string]error // fails a lookup that includes the key URI
+	activeLabelsByURI             map[string][]ContentLabelView
+	activeLabelsErr               error
 	listByParentWithHotRankFunc   func(ctx context.Context, parentURI, sort, timeframe string, limit int, cursor *string, viewerDID string) ([]*Comment, *string, error)
 	listByParentsBatchFunc        func(ctx context.Context, parentURIs []string, sort string, limitPerParent int) (map[string][]*Comment, error)
 	listByCommenterWithCursorFunc func(ctx context.Context, req ListByCommenterRequest) ([]*Comment, *string, error)
@@ -290,6 +292,19 @@ func (m *mockCommentRepo) ActiveRemovalsByURIs(ctx context.Context, uris []strin
 	for _, uri := range uris {
 		if sources := m.activeRemovalsByURI[uri]; len(sources) > 0 {
 			result[uri] = sources
+		}
+	}
+	return result, nil
+}
+
+func (m *mockCommentRepo) ActiveLabelsByURIs(ctx context.Context, uris []string) (map[string][]ContentLabelView, error) {
+	if m.activeLabelsErr != nil {
+		return nil, m.activeLabelsErr
+	}
+	result := make(map[string][]ContentLabelView)
+	for _, uri := range uris {
+		if labels := m.activeLabelsByURI[uri]; len(labels) > 0 {
+			result[uri] = labels
 		}
 	}
 	return result, nil
@@ -2429,6 +2444,26 @@ func TestCommentService_GetActorComments_RepositoryError(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "failed to fetch comments")
+}
+
+// A failed label lookup must fail the request: serving the comments
+// unlabelled would show labelled content unblurred.
+func TestCommentService_GetActorComments_FailsClosedOnLabelLookupError(t *testing.T) {
+	actorDID := "did:plc:actor123"
+	postURI := "at://did:plc:post123/app.bsky.feed.post/test"
+	commentRepo := newMockCommentRepo()
+	comment := createTestComment("at://did:plc:actor123/comment/1", actorDID, "actor.test", postURI, postURI, 0)
+	commentRepo.listByCommenterWithCursorFunc = func(ctx context.Context, req ListByCommenterRequest) ([]*Comment, *string, error) {
+		return []*Comment{comment}, nil, nil
+	}
+	lookupError := errors.New("label lookup unavailable")
+	commentRepo.activeLabelsErr = lookupError
+	service := NewCommentService(commentRepo, newMockUserRepo(), newMockPostRepo(), newMockCommunityRepo(), nil, nil, nil)
+
+	resp, err := service.GetActorComments(context.Background(), &GetActorCommentsRequest{ActorDID: actorDID, Limit: 50})
+
+	require.ErrorIs(t, err, lookupError)
+	assert.Nil(t, resp, "unlabelled content must never be returned")
 }
 
 func TestCommentService_GetActorComments_LimitBoundsNormalization(t *testing.T) {

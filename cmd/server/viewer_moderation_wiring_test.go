@@ -105,7 +105,7 @@ func TestRegisterCommentQueryRouteHydratesViewerModeration(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	require.Len(t, body.Comments, 1)
 	if assert.NotNil(t, body.Comments[0].Comment.Viewer, "admin viewer must get viewer state on a live comment") {
-		assert.Equal(t, []string{"remove"}, body.Comments[0].Comment.Viewer.Moderation)
+		assert.Equal(t, []string{"remove", "label"}, body.Comments[0].Comment.Viewer.Moderation)
 	}
 }
 

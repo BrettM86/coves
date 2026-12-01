@@ -81,6 +81,10 @@ type Repository interface {
 	// each URI that has at least one.
 	ActiveRemovalsByURIs(ctx context.Context, uris []string) (map[string][]RemovalSource, error)
 
+	// ActiveLabelsByURIs returns the active moderator label decisions of each
+	// URI that has at least one, ordered by value, each with its sources.
+	ActiveLabelsByURIs(ctx context.Context, uris []string) (map[string][]ContentLabelView, error)
+
 	// HydrateComments returns the comments at uris in input order, dropping
 	// URIs that are not indexed or whose author viewerDID has blocked.
 	HydrateComments(ctx context.Context, uris []string, viewerDID string) ([]*Comment, error)

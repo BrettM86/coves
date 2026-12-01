@@ -60,7 +60,8 @@ func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evalu
 		    COALESCE(FLOOR(EXTRACT(EPOCH FROM ($1::timestamptz - MIN(next_attempt_at)
 		        FILTER (WHERE status IN ('queued', 'deferred', 'retrying') AND active AND next_attempt_at <= $1)))), 0)::BIGINT,
 		    (SELECT COUNT(*) FROM community_nsfw_flag_events WHERE delivered_at IS NULL),
-		    (SELECT COUNT(*) FROM classification_score_alerts WHERE delivered_at IS NULL)
+		    (SELECT COUNT(*) FROM classification_score_alerts WHERE delivered_at IS NULL),
+		    (SELECT COUNT(*) FROM moderation_actions WHERE classification_result_id IS NOT NULL)
 		FROM jobs
 	`, now, policyVersion, textModelID, imageModelID).Scan(
 		&metrics.Jobs.Queued,
@@ -74,6 +75,7 @@ func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evalu
 		&lagSeconds,
 		&metrics.UndeliveredFlagEvents,
 		&metrics.UndeliveredScoreAlerts,
+		&metrics.AutoLabelsApplied,
 	)
 	if err != nil {
 		return classification.Metrics{}, fmt.Errorf("read classification job metrics: %w", err)

@@ -202,7 +202,7 @@ func TestModerationPostRepositoryReconcilesEditedImagesInTransaction(t *testing.
 	thirdImage := fmt.Sprintf(`{"$type":"social.coves.embed.images","images":[{"image":{"ref":{"$link":"%s"}}},{"image":{"ref":{"$link":"%s"}}},{"image":{"ref":{"$link":"%s"}}}]}`, moderationImageCIDOne, moderationImageCIDTwo, thirdCID)
 	_, err = tx.ExecContext(t.Context(), `UPDATE posts SET embed = $1::jsonb WHERE uri = $2`, thirdImage, subject.URI)
 	require.NoError(t, err)
-	reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(db), fixtures.InstanceDID(), nil)
+	reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(db, "", nil), fixtures.InstanceDID(), nil)
 	blocks, err := reconciler.ReconcileTx(t.Context(), tx, subject.URI)
 	require.NoError(t, err, "the consumer's post media seam must read the edited post inside its transaction")
 	require.Len(t, blocks, 1)

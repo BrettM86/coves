@@ -21,6 +21,13 @@ func TestClassificationMigration095_DownDropsTablesAndUpRestoresThem(t *testing.
 	t.Parallel()
 	db := testkit.DB(t)
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -65,6 +72,13 @@ func TestClassificationMigration096_DownDropsBatchTableAndUpRestoresIt(t *testin
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -120,6 +134,13 @@ func TestClassificationMigration097_DownDropsVerdictTableAndUpRestoresIt(t *test
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -153,6 +174,13 @@ func TestClassificationMigration098_DownDropsScoreAlertTableAndUpRestoresIt(t *t
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -190,6 +218,13 @@ func TestClassificationMigration099_DownDropsDeferralCountAndUpRestoresIt(t *tes
 	}
 	require.True(t, columnExists(), "099's Up must add classification_jobs.deferral_count")
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),
@@ -223,6 +258,13 @@ func TestClassificationMigration100_DownDropsPartialAndUpRestoresIt(t *testing.T
 	}
 	require.True(t, columnExists(), "100's Up must add classification_results.partial")
 
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),

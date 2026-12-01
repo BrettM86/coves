@@ -105,6 +105,12 @@ services:
       interval: 2s
       timeout: 2s
       retries: 3
+    # Every service joins this namespace and so reads this container's
+    # /etc/hosts. coves.social is the instance's did:web host; mapping it to
+    # loopback sends the PDS's https://coves.social requests to labeler-front.
+    # See labeler-front below.
+    extra_hosts:
+      - "coves.social:127.0.0.1"
     networks:
       - ci
 
@@ -251,8 +257,13 @@ services:
       NODE_ENV: development
       LOG_ENABLED: "false"
       LOG_LEVEL: warn
+      # Trusts the test CA that signs labeler-front's coves.social certificate,
+      # so the PDS can resolve did:web:coves.social and proxy
+      # `atproto-proxy: did:web:coves.social#atproto_labeler` requests.
+      NODE_EXTRA_CA_CERTS: /labeler-tls/ca.crt
     volumes:
       - pds-data:/pds
+      - labeler-tls:/labeler-tls:ro
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3001/xrpc/_health"]
       interval: 3s
@@ -260,6 +271,10 @@ services:
       retries: 30
     depends_on:
       plc-directory:
+        condition: service_healthy
+      labeler-tls-cert:
+        condition: service_completed_successfully
+      labeler-front:
         condition: service_healthy
 
   # The SECOND PDS: the one the AppView does not front.
@@ -540,6 +555,132 @@ services:
       netns:
         condition: service_healthy
 
+  # A test-only HTTPS front for did:web:coves.social, the instance DID in
+  # .env.ci. Production has no equivalent in this file: coves.social is served
+  # by the production Caddy.
+  #
+  # The PDS (0.4.5044) resolves did:web:coves.social only by fetching
+  # https://coves.social/.well-known/did.json; it uses plain http only for the
+  # hostname localhost. When it proxies a request with
+  # `atproto-proxy: did:web:coves.social#atproto_labeler`, it sends it to the
+  # #atproto_labeler serviceEndpoint in that document, and its fetch refuses an
+  # IP-literal host even in dev mode. The AppView advertises APPVIEW_PUBLIC_URL
+  # (http://127.0.0.1:8081) there, which local OAuth needs and which therefore
+  # stays as it is.
+  #
+  # So this front, together with netns's extra_hosts entry and the PDS's
+  # NODE_EXTRA_CA_CERTS:
+  #   * serves https://coves.social with a certificate signed by a test CA that
+  #     labeler-tls-cert generates and only the PDS trusts;
+  #   * proxies /.well-known/did.json to the AppView and rewrites the
+  #     serviceEndpoint "http://127.0.0.1:8081" to "https://coves.social";
+  #   * proxies everything else to the AppView unchanged, so the forwarded
+  #     createReport reaches the AppView with the PDS's service JWT.
+  #
+  # Its healthcheck does not touch the AppView, which starts after the PDS.
+
+  # Writes the test CA and the coves.social leaf certificate into the
+  # labeler-tls volume. Skips the work when they are already there. Uses the
+  # postgres image the stack already pulls, which ships the openssl CLI.
+  labeler-tls-cert:
+    image: postgres:15
+    network_mode: "service:netns"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        dir=/labeler-tls
+        if [ -s "$$dir/ca.crt" ] && [ -s "$$dir/coves.social.crt" ] && [ -s "$$dir/coves.social.key" ]; then
+            echo "test certificates already present"
+            exit 0
+        fi
+        work=$$(mktemp -d)
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+            -subj "/CN=Coves CI test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout "$$work/ca.key" -out "$$work/ca.crt"
+        openssl req -newkey rsa:2048 -nodes -subj "/CN=coves.social" \
+            -keyout "$$work/coves.social.key" -out "$$work/coves.social.csr"
+        printf '%s\n' \
+            'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' \
+            'extendedKeyUsage=serverAuth' \
+            'subjectAltName=DNS:coves.social' >"$$work/leaf.ext"
+        openssl x509 -req -days 825 -in "$$work/coves.social.csr" \
+            -CA "$$work/ca.crt" -CAkey "$$work/ca.key" -CAcreateserial \
+            -extfile "$$work/leaf.ext" -out "$$work/coves.social.crt"
+        openssl verify -CAfile "$$work/ca.crt" "$$work/coves.social.crt"
+        chmod 0644 "$$work/ca.crt" "$$work/coves.social.crt" "$$work/coves.social.key"
+        # The CA goes last: its presence is what the check above treats as done.
+        mv "$$work/coves.social.key" "$$work/coves.social.crt" "$$dir/"
+        mv "$$work/ca.crt" "$$dir/"
+        rm -rf "$$work"
+    volumes:
+      - labeler-tls:/labeler-tls
+    depends_on:
+      netns:
+        condition: service_healthy
+
+  # Same pinned nginx image as turnstile-stub. Listens on 127.0.0.1:443, which
+  # is what coves.social resolves to inside the namespace.
+  labeler-front:
+    image: nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    network_mode: "service:netns"
+    init: true
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        cat >/etc/nginx/conf.d/default.conf <<'CONF'
+        server {
+            listen 127.0.0.1:443 ssl;
+            server_name coves.social;
+            ssl_certificate /labeler-tls/coves.social.crt;
+            ssl_certificate_key /labeler-tls/coves.social.key;
+
+            # Answered here, so the healthcheck does not depend on the AppView.
+            location = /_labeler_front_health {
+                default_type text/plain;
+                return 200 'ok';
+            }
+
+            # The AppView serves this as compact JSON with Content-Type
+            # application/json. Accept-Encoding is cleared because sub_filter
+            # cannot rewrite a compressed body.
+            location = /.well-known/did.json {
+                proxy_pass http://127.0.0.1:8081;
+                proxy_set_header Host $$host;
+                proxy_set_header Accept-Encoding "";
+                sub_filter '"http://127.0.0.1:8081"' '"https://coves.social"';
+                sub_filter_once off;
+                sub_filter_types application/json application/did+ld+json;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8081;
+                proxy_set_header Host $$host;
+            }
+        }
+        CONF
+        exec nginx -g 'daemon off;'
+    volumes:
+      - labeler-tls:/labeler-tls:ro
+    healthcheck:
+      # Verifies the certificate against the test CA and the coves.social
+      # mapping in /etc/hosts, which is what the PDS relies on.
+      test:
+        - CMD-SHELL
+        - curl -fsS --cacert /labeler-tls/ca.crt https://coves.social/_labeler_front_health | grep -qx ok
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    depends_on:
+      labeler-tls-cert:
+        condition: service_completed_successfully
+
   # ---------------------------------------------------------------------------
   # The system under test
   # ---------------------------------------------------------------------------
@@ -689,6 +830,9 @@ volumes:
   # the relay re-reads each repo from seq 0.
   relay-data:
   jetstream-data:
+  # The test CA and coves.social certificate for labeler-front. Removed with the
+  # other state volumes, so every stack generates its own.
+  labeler-tls:
 
   # The Go caches are deliberately the exception: external, so the teardown that
   # wipes state cannot wipe them. This is what separates "every run starts from

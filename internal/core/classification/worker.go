@@ -135,6 +135,9 @@ type WorkerConfig struct {
 	// the deadline does not cut it off and count it as a failed attempt. Zero
 	// starts every request whatever the deadline.
 	RequestTimeout time.Duration
+	// AutoLabelEnabled turns on the automatic nsfw label for stored results
+	// meeting MeetsAutoLabelRule (CLASSIFIER_AUTO_LABEL_ENABLED).
+	AutoLabelEnabled bool
 }
 
 // Worker classifies due jobs from the queue.
@@ -153,6 +156,10 @@ type Worker struct {
 	scoreAlertNotifier   ScoreAlertNotifier
 	// authPause stops claiming while the provider refuses the API token.
 	authPause *ProviderAuthPause
+	// autoLabeler applies the automatic nsfw label; nil when not installed.
+	// autoLabelFailures counts its failures.
+	autoLabeler       AutoLabeler
+	autoLabelFailures *AutoLabelFailureCounter
 
 	// capLoggedDate is the UTC date the daily cap was last logged, so the cap
 	// is logged once per day however many runs it stops.
@@ -669,7 +676,8 @@ func (w *Worker) buildResult(current subject, progress []BatchProgress) Result {
 }
 
 // resultStored follows a result write: a result with nowhere to go is
-// logged, and a stored one with met score alerts has them delivered.
+// logged, a stored one with met score alerts has them delivered, and a stored
+// one meeting the automatic label rule is labelled.
 func (w *Worker) resultStored(ctx context.Context, job ClaimedJob, result Result, stored bool) {
 	if !stored {
 		w.logJobEnded(job)
@@ -678,6 +686,7 @@ func (w *Worker) resultStored(ctx context.Context, job ClaimedJob, result Result
 	if len(result.AlertQuestions) > 0 && w.scoreAlertNotifier != nil {
 		w.scoreAlertNotifier.DeliverPending(ctx, job.ID)
 	}
+	w.autoLabel(ctx, job, result)
 }
 
 // logJobEnded logs an answer with nowhere to go: the job was erased with its

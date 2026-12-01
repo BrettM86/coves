@@ -159,7 +159,7 @@ func publishTemporaryAccountBanLabel(t *testing.T, db *sql.DB) labels.Label {
 	name := testkit.UniqueIDWithPrefix(t, "rotateban")
 	account := fixtures.DID(name)
 	fixtures.User(t, db, name+".test", account)
-	service := newPostgresAccountModerationService(db, postgres.NewModerationRepository(db), issuanceLabelSigningKey(t), time.Now)
+	service := newPostgresAccountModerationService(db, postgres.NewModerationRepository(db, "", nil), issuanceLabelSigningKey(t), time.Now)
 	expiresAt := time.Now().Add(24 * time.Hour)
 	_, err := service.BanAccount(t.Context(), fixtures.DID("labelrotationbanadmin"), moderation.BanAccountRequest{
 		Subject: account, ExpectedVersion: "v0", IdempotencyKey: "rotation-temporary-ban", Reason: accountBanSpam, ExpiresAt: &expiresAt,
@@ -260,7 +260,7 @@ func TestLabelPublisherRotationResignsStoredLabels(t *testing.T) {
 			assert.Equal(t, []int64{before[2].Seq, before[3].Seq, before[4].Seq}, continuedSeqs, "a cursor taken before rotation continues with the remaining labels exactly once")
 
 			live := indexedLabelPost(t, db)
-			service := newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db), labelPrivateKey(t, rotationLabelKeyPrivateMultibase))
+			service := newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, "", nil), labelPrivateKey(t, rotationLabelKeyPrivateMultibase))
 			_, err = service.RemoveContent(t.Context(), fixtures.DID("labelrotationadmin"), moderation.RemoveContentRequest{
 				Subject: live, ExpectedVersion: "v0", IdempotencyKey: "rotation-live-remove", Reason: moderationConcurrencyReason,
 			})
@@ -383,7 +383,7 @@ func TestLabelPublisherBootWithNewKeyRetiresAnUnusedCurrentKey(t *testing.T) {
 // lapsed one.
 func TestLabelPublisherBootExportsInForceAccountBans(t *testing.T) {
 	db := testkit.DB(t)
-	unpublished := newPostgresAccountModerationService(db, postgres.NewModerationRepository(db), nil, nil)
+	unpublished := newPostgresAccountModerationService(db, postgres.NewModerationRepository(db, "", nil), nil, nil)
 	actor := fixtures.DID("labelexportbanadmin")
 	account := func(prefix string) string {
 		name := testkit.UniqueIDWithPrefix(t, prefix)

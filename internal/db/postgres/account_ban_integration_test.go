@@ -70,7 +70,7 @@ func newAccountBanHarness(t *testing.T, store func(repository *postgres.Moderati
 	name := testkit.UniqueIDWithPrefix(t, "banned")
 	account := fixtures.DID(name)
 	fixtures.User(t, db, name+".test", account)
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	var moderationStore moderation.Store = repository
 	if store != nil {
 		moderationStore = store(repository, account)

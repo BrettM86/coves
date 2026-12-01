@@ -61,7 +61,7 @@ func indexedModerationComment(t *testing.T, db *sql.DB, indexedRoot bool, embed 
 }
 
 func newPostgresModerationService(db *sql.DB) moderation.Service {
-	return newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db), nil)
+	return newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, "", nil), nil)
 }
 
 // newPostgresModerationServiceWith is newPostgresModerationService over store,
@@ -89,11 +89,7 @@ func postgresModerationConfig(labelSigningKey atcrypto.PrivateKey) moderation.Co
 }
 
 func newPostgresModerationServiceWithConfig(db *sql.DB, store moderation.Store, config moderation.Config) moderation.Service {
-	return moderation.NewService(
-		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		store,
-		config,
-	)
+	return postgres.NewIndexedModerationServiceForTest(db, store, config)
 }
 
 func TestModerationRepositoryPersistsRemovalAndAssociation(t *testing.T) {

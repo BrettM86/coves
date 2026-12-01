@@ -580,8 +580,9 @@ func (s *commentService) loadReplyLevel(
 }
 
 // buildLevelViews hydrates one depth of a comment thread: active moderation
-// removals and author profiles for every comment, each in a
-// single batched query. Replies
+// removals, active content labels and author profiles for every comment, each
+// in a single batched query. A live comment carries its content labels; a
+// placeholder never does. Replies
 // are left for buildThreadViews to attach. remainingDepth is the depth still
 // available BELOW these comments, which decides whether a comment with replies
 // reports HasMore.
@@ -607,6 +608,10 @@ func (s *commentService) buildLevelViews(
 	removals, err := s.commentRepo.ActiveRemovalsByURIs(ctx, commentURIs)
 	if err != nil {
 		return nil, fmt.Errorf("checking active comment removals: %w", err)
+	}
+	contentLabels, err := s.activeContentLabels(ctx, commentURIs)
+	if err != nil {
+		return nil, err
 	}
 
 	// Batch fetch user data for all comment authors
@@ -666,6 +671,7 @@ func (s *commentService) buildLevelViews(
 		} else {
 			// Active comment - build full view with author info and stats
 			commentView = s.buildCommentView(comment, usersByDID)
+			commentView.Moderation = labelledModerationView(contentLabels[comment.URI])
 		}
 
 		threadViews = append(threadViews, &ThreadViewComment{
@@ -689,6 +695,27 @@ func (s *commentService) withAccountRestrictionSource(sources []RemovalSource) [
 		}
 	}
 	return append(slices.Clip(sources), RemovalSource{AuthorityDID: s.instanceDID, ScopeKind: "instance"})
+}
+
+// activeContentLabels reads the active moderator content labels of uris.
+func (s *commentService) activeContentLabels(ctx context.Context, uris []string) (map[string][]ContentLabelView, error) {
+	if len(uris) == 0 {
+		return nil, nil
+	}
+	labels, err := s.commentRepo.ActiveLabelsByURIs(ctx, uris)
+	if err != nil {
+		return nil, fmt.Errorf("checking active comment labels: %w", err)
+	}
+	return labels, nil
+}
+
+// labelledModerationView is a live comment's moderation view: state clear
+// with its active content labels, or nil when it has none.
+func labelledModerationView(labels []ContentLabelView) *ModerationView {
+	if len(labels) == 0 {
+		return nil
+	}
+	return &ModerationView{State: "clear", ContentLabels: labels}
 }
 
 // removedModerationView attributes a comment's active removals.
@@ -1655,16 +1682,20 @@ func (s *commentService) GetActorComments(ctx context.Context, req *GetActorComm
 
 	// The repository returns the author's own community-removed comments only
 	// to the author; attribute those removals so the author sees why.
+	commentURIs := make([]string, 0, len(dbComments))
+	for _, comment := range dbComments {
+		commentURIs = append(commentURIs, comment.URI)
+	}
 	var removals map[string][]RemovalSource
 	if viewerDID == req.ActorDID && len(dbComments) > 0 {
-		commentURIs := make([]string, 0, len(dbComments))
-		for _, comment := range dbComments {
-			commentURIs = append(commentURIs, comment.URI)
-		}
 		removals, err = s.commentRepo.ActiveRemovalsByURIs(ctx, commentURIs)
 		if err != nil {
 			return nil, fmt.Errorf("checking active comment removals: %w", err)
 		}
+	}
+	contentLabels, err := s.activeContentLabels(ctx, commentURIs)
+	if err != nil {
+		return nil, err
 	}
 
 	// Build comment views
@@ -1672,7 +1703,11 @@ func (s *commentService) GetActorComments(ctx context.Context, req *GetActorComm
 	for _, comment := range dbComments {
 		commentView := s.buildCommentView(comment, usersByDID)
 		if sources := removals[comment.URI]; len(sources) > 0 {
+			// The author still reads the body, so its active labels stay.
 			commentView.Moderation = removedModerationView(sources)
+			commentView.Moderation.ContentLabels = contentLabels[comment.URI]
+		} else {
+			commentView.Moderation = labelledModerationView(contentLabels[comment.URI])
 		}
 		commentViews = append(commentViews, commentView)
 	}

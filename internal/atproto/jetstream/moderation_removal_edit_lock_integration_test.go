@@ -51,7 +51,7 @@ func (tx *pausingModerationTransaction) InsertAction(ctx context.Context, action
 // one image, and another post the rejected events re-parent it to.
 func rejectedLockCommentConsumer(t *testing.T, f postModerationConsumerFixture, rev string, now time.Time) (*CommentEventConsumer, moderation.StrongRef, moderation.StrongRef, string) {
 	t.Helper()
-	reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(f.db), fixtures.InstanceDID(), nil)
+	reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(f.db, "", nil), fixtures.InstanceDID(), nil)
 	consumer := NewCommentEventConsumer(postgres.NewCommentRepository(f.db), f.db, WithCommentMediaReconciler(reconciler))
 	otherRkey := testkit.TID()
 	otherPost := moderation.StrongRef{URI: pv2URI(pv2Author, otherRkey), CID: editMediaCID("locked other post " + otherRkey)}
@@ -96,7 +96,7 @@ func TestModerationRemovalHoldsContentRowAgainstAuthorEdit(t *testing.T) {
 				func(ctx context.Context) error { return f.consumer.HandleEvent(ctx, update) }
 		}},
 		{name: "comment", setup: func(t *testing.T, f postModerationConsumerFixture) (moderation.StrongRef, func(context.Context) error) {
-			reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(f.db), fixtures.InstanceDID(), nil)
+			reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(f.db, "", nil), fixtures.InstanceDID(), nil)
 			consumer := NewCommentEventConsumer(postgres.NewCommentRepository(f.db), f.db, WithCommentMediaReconciler(reconciler))
 			root := moderation.StrongRef{URI: f.uri, CID: postModerationRecordCID}
 			rkey := testkit.TID()
@@ -140,7 +140,7 @@ func TestModerationRemovalHoldsContentRowAgainstAuthorEdit(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = observer.Close() })
 			store := &pausingModerationStore{
-				Store:  postgres.NewModerationRepository(f.db),
+				Store:  postgres.NewModerationRepository(f.db, "", nil),
 				paused: make(chan struct{}), release: make(chan struct{}),
 			}
 			moderator := moderation.NewService(
@@ -215,7 +215,7 @@ func TestModerationRemovalHoldsContentRowAgainstAuthorEdit(t *testing.T) {
 			} else {
 				assert.NotEqual(t, subject.CID, indexedCID, "the edit must be indexed after the removal commits")
 			}
-			blocked, err := postgres.NewModerationRepository(f.db).IsBlocked(t.Context(), pv2Author, imageY)
+			blocked, err := postgres.NewModerationRepository(f.db, "", nil).IsBlocked(t.Context(), pv2Author, imageY)
 			require.NoError(t, err)
 			assert.True(t, blocked, "the image the edit added must be blocked under the removal")
 			var ownerless int

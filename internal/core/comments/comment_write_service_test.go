@@ -10,9 +10,12 @@ import (
 
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/blobs"
+	coreerrors "Coves/internal/core/errors"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ================================================================================
@@ -1563,5 +1566,86 @@ func TestCreateComment_ImageOnlyContentRefusesFacets(t *testing.T) {
 				t.Errorf("a refused create wrote %d comment records, want 0", len(client.records[commentCollection]))
 			}
 		})
+	}
+}
+
+func TestWriteComment_SelfLabelValues(t *testing.T) {
+	const (
+		commenterDID = "did:plc:test123"
+		collection   = "social.coves.community.comment"
+		rkey         = "labelledcomment"
+		rootURI      = "at://did:plc:author/social.coves.community.post/root123"
+	)
+	for _, operation := range []string{"create", "update"} {
+		for _, tc := range []struct {
+			name     string
+			values   []string
+			rejected bool
+		}{
+			{name: "porn is rejected", values: []string{"porn"}, rejected: true},
+			{name: "nsfw is accepted", values: []string{"nsfw"}},
+			{name: "spoiler and violence are accepted", values: []string{"spoiler", "violence"}},
+		} {
+			t.Run(operation+" "+tc.name, func(t *testing.T) {
+				mockClient := newMockPDSClient(commenterDID)
+				factory := &mockPDSClientFactory{client: mockClient}
+				service := NewCommentServiceWithPDSFactory(newMockCommentRepo(), newMockUserRepo(), newMockPostRepo(),
+					newMockCommunityRepo(), nil, factory.create)
+				labels := &SelfLabels{}
+				for _, value := range tc.values {
+					labels.Values = append(labels.Values, SelfLabel{Val: value})
+				}
+				existingRecord := map[string]interface{}{
+					"$type":   collection,
+					"content": "Original content",
+					"reply": map[string]interface{}{
+						"root":   map[string]interface{}{"uri": rootURI, "cid": "bafyroot"},
+						"parent": map[string]interface{}{"uri": rootURI, "cid": "bafyroot"},
+					},
+					"createdAt": time.Now().Format(time.RFC3339),
+				}
+				session := createTestSession(commenterDID)
+
+				var err error
+				if operation == "create" {
+					_, err = service.CreateComment(context.Background(), session, CreateCommentRequest{
+						Reply: ReplyRef{
+							Root:   StrongRef{URI: rootURI, CID: "bafyroot"},
+							Parent: StrongRef{URI: rootURI, CID: "bafyroot"},
+						},
+						Content: "A labelled comment",
+						Labels:  labels,
+					})
+				} else {
+					mockClient.records[collection] = map[string]interface{}{rkey: existingRecord}
+					_, err = service.UpdateComment(context.Background(), session, UpdateCommentRequest{
+						URI:     "at://" + commenterDID + "/" + collection + "/" + rkey,
+						Content: "An updated labelled comment",
+						Labels:  labels,
+					})
+				}
+
+				if !tc.rejected {
+					require.NoError(t, err)
+					require.Len(t, mockClient.records[collection], 1, "the accepted write must reach the PDS")
+					if operation == "update" {
+						assert.NotEqual(t, existingRecord, mockClient.records[collection][rkey], "the accepted update must replace the record")
+					}
+					return
+				}
+				var validationErr *coreerrors.ValidationError
+				require.ErrorAs(t, err, &validationErr)
+				assert.Equal(t, "labels", validationErr.Field)
+				for _, value := range []string{"nsfw", "spoiler", "violence"} {
+					assert.Contains(t, validationErr.Message, value)
+				}
+				if operation == "create" {
+					assert.Empty(t, mockClient.records[collection], "a rejected create must not write to the PDS")
+				} else {
+					assert.Equal(t, map[string]interface{}{rkey: existingRecord}, mockClient.records[collection],
+						"a rejected update must not write to the PDS")
+				}
+			})
+		}
 	}
 }

@@ -52,7 +52,7 @@ func (purger *moderationCDNScriptedPurger) Calls() [][]imageproxy.BlockedBlob {
 }
 
 func moderationCDNRetryQueue(h *moderationMediaHarness, clock *moderationCDNClock, purger moderation.CDNPurger, timeout time.Duration, batchSize int) *moderation.CDNPurgeQueue {
-	return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db), purger,
+	return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, "", nil), purger,
 		moderation.CDNPurgeQueueConfig{Now: clock.Now, WriteTimeout: timeout, BatchSize: batchSize})
 }
 
@@ -311,7 +311,7 @@ func TestModerationCDNPurgeAnchorIsSampledAfterRemovalCommit(t *testing.T) {
 	})
 	cid := mediaImageCID("cdn after commit anchor")
 	subject = h.comment(t, h.ownerA, cid)
-	queue := moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db),
+	queue := moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, "", nil),
 		newMediaCloudflarePurger(t, endpoint, "anchor-token"),
 		moderation.CDNPurgeQueueConfig{Now: now, WriteTimeout: 90 * time.Second, BatchSize: 100})
 	armed.Store(true)

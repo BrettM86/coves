@@ -240,7 +240,7 @@ func TestModerationLabelPostgresActivateRejectsAlreadyActiveDecision(t *testing.
 	first := labelPost(t, service, actor, subject, "v0", "double-activate")
 	var activateErr error
 	var secondID string
-	require.NoError(t, postgres.NewModerationRepository(db).InTransaction(t.Context(), func(ctx context.Context, tx moderation.Transaction) error {
+	require.NoError(t, postgres.NewModerationRepository(db, "", nil).InTransaction(t.Context(), func(ctx context.Context, tx moderation.Transaction) error {
 		second, err := tx.InsertAction(ctx, moderation.Action{
 			ActorDID: actor, AuthorityDID: fixtures.InstanceDID(), ScopeKind: moderation.ScopeInstance,
 			SubjectURI: subject.URI, SubjectCollection: first.Action.SubjectCollection,
@@ -264,4 +264,58 @@ func TestModerationLabelPostgresActivateRejectsAlreadyActiveDecision(t *testing.
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT active, active_action_id FROM moderation_decisions WHERE subject_uri = $1 AND kind = 'label' AND value = 'nsfw'`, subject.URI).Scan(&active, &activeAction))
 	assert.True(t, active)
 	assert.Equal(t, first.Action.ID, activeAction, "the already-active decision must keep its original action")
+}
+
+func TestModerationLabelPostgresCommentLabelAndRetract(t *testing.T) {
+	db := testkit.DB(t)
+	subject, _, communityDID := indexedModerationComment(t, db, true, "")
+	service := newPostgresModerationService(db)
+	actor := fixtures.DID("commentlabeladmin")
+	first := labelPost(t, service, actor, subject, "v0", "comment-label-first")
+	id := first.Action.ID
+	requirePersistedLabelState(t, first.State, id, "v1", moderation.ModerationStateClear)
+	var kind, value, collection, subjectCommunity string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT action, label_value, subject_collection, subject_community_did FROM moderation_actions WHERE id = $1 AND subject_uri = $2`, id, subject.URI).Scan(&kind, &value, &collection, &subjectCommunity))
+	assert.Equal(t, moderation.ActionLabel, kind)
+	assert.Equal(t, moderation.LabelNSFW, value)
+	assert.Equal(t, moderation.CommentCollection, collection)
+	assert.Equal(t, communityDID, subjectCommunity)
+	assert.Equal(t, 1, countModerationActions(t, db, subject.URI, moderation.ActionLabel))
+	var commentRootURI string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT root_uri FROM comments WHERE uri = $1`, subject.URI).Scan(&commentRootURI))
+	require.NotEmpty(t, commentRootURI)
+	var labelRootURI string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(subject_root_uri, '') FROM moderation_actions WHERE id = $1`, id).Scan(&labelRootURI))
+	assert.Equal(t, commentRootURI, labelRootURI, "label action on a comment must record the comment's root post URI")
+	var active bool
+	var activeAction string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT active, active_action_id FROM moderation_decisions WHERE subject_uri = $1 AND kind = 'label' AND value = 'nsfw'`, subject.URI).Scan(&active, &activeAction))
+	assert.True(t, active)
+	assert.Equal(t, id, activeAction)
+
+	again, err := service.LabelContent(t.Context(), actor, moderation.LabelContentRequest{
+		Subject: subject, LabelValue: moderation.LabelNSFW, ExpectedVersion: "v1", IdempotencyKey: "comment-label-again",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, again)
+	assert.Equal(t, moderation.OutcomeUnchanged, again.Outcome)
+	assert.Equal(t, 1, countModerationActions(t, db, subject.URI, moderation.ActionLabel))
+
+	retracted, err := service.RetractContentLabel(t.Context(), actor, moderation.RetractContentLabelRequest{
+		ActionID: id, ReviewedSubject: &subject, ExpectedVersion: "v1", IdempotencyKey: "comment-label-retract",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, retracted)
+	require.Equal(t, moderation.OutcomeApplied, retracted.Outcome)
+	require.NotNil(t, retracted.Action)
+	assert.Empty(t, retracted.State.Moderation.ContentLabels)
+	var reverses string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT label_value, reverses_action_id FROM moderation_actions WHERE id = $1 AND action = 'retract-label'`, retracted.Action.ID).Scan(&value, &reverses))
+	assert.Equal(t, moderation.LabelNSFW, value)
+	assert.Equal(t, id, reverses)
+	var retractRootURI string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(subject_root_uri, '') FROM moderation_actions WHERE id = $1`, retracted.Action.ID).Scan(&retractRootURI))
+	assert.Equal(t, commentRootURI, retractRootURI, "retract-label action on a comment must record the comment's root post URI")
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT active FROM moderation_decisions WHERE subject_uri = $1 AND kind = 'label' AND value = 'nsfw'`, subject.URI).Scan(&active))
+	assert.False(t, active)
 }

@@ -89,7 +89,7 @@ func TestCommunityRecordWriteQueue_NeverAcceptedPostReturnsToTheBacklogAfterRest
 					require.NoError(t, err, "fixture: the engine rejected the post")
 				}
 
-				moderationRepository := postgres.NewModerationRepository(db)
+				moderationRepository := postgres.NewModerationRepository(db, "", nil)
 				removedAt := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 				var actionID string
 				require.NoError(t, moderationRepository.InTransaction(ctx, func(ctx context.Context, tx moderation.Transaction) error {

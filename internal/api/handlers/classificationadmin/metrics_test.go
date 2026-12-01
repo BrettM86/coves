@@ -156,3 +156,23 @@ func TestMetricsHandlerAnswersServiceErrorWith500(t *testing.T) {
 		assert.NotContains(t, body["message"], "metrics store unavailable", "an internal error's detail stays out of the response")
 	}
 }
+
+// TestMetricsHandlerReportsAutoLabels answers the automatic labels applied
+// and failed from the service's metrics as autoLabels.
+func TestMetricsHandlerReportsAutoLabels(t *testing.T) {
+	service := &metricsServiceFake{metrics: classification.Metrics{AutoLabelsApplied: 5, AutoLabelsFailed: 2}}
+
+	response := serve(classificationadmin.NewMetricsHandler(service), metricsRequest())
+
+	require.Equal(t, http.StatusOK, response.Code, "body: %s", response.Body.String())
+	var output struct {
+		AutoLabels *struct {
+			Applied int64 `json:"applied"`
+			Failed  int64 `json:"failed"`
+		} `json:"autoLabels"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &output), "body: %q", response.Body.String())
+	require.NotNil(t, output.AutoLabels, "body has no autoLabels: %s", response.Body.String())
+	assert.EqualValues(t, 5, output.AutoLabels.Applied)
+	assert.EqualValues(t, 2, output.AutoLabels.Failed)
+}

@@ -94,6 +94,9 @@ type Action struct {
 	SubjectKind SubjectKind `json:"-"`
 	AdminActing bool        `json:",omitempty"`
 	Role        string      `json:",omitempty"`
+	// Automatic is set on a label the instance applied from a classification
+	// result; nil for every admin action.
+	Automatic *AutomaticAttribution `json:",omitempty"`
 }
 
 // SubjectKind is the kind of an at://<did> moderation subject, recorded on
@@ -240,6 +243,32 @@ type ActionKey struct {
 	ID        string
 }
 
+// Notification reasons of moderation outcome notifications (wire strings).
+const (
+	NotificationReasonContentLabeled = "contentLabeled"
+	NotificationReasonAppealResolved = "appealResolved"
+)
+
+// Appeal outcomes an appealResolved notification carries.
+const (
+	AppealOutcomeGranted = "granted"
+	AppealOutcomeDenied  = "denied"
+)
+
+// ModerationNotification is a contentLabeled or appealResolved notification a
+// moderation transaction writes.
+type ModerationNotification struct {
+	Reason                                                           string
+	EventID                                                          string
+	RecipientDID, SubjectURI, SubjectCID, RootPostURI, AppealOutcome string
+}
+
+// GrantedAppeal is an appeal ResolveGrantedAppeals resolved as granted.
+type GrantedAppeal struct {
+	ID           int64
+	AppellantDID string
+}
+
 // Transaction is the set of operations a mutation performs atomically.
 type Transaction interface {
 	// LockActor serializes idempotency admission for one actor.
@@ -264,6 +293,20 @@ type Transaction interface {
 	// ActiveLabels returns active instance-scope label actions, ordered by value.
 	ActiveLabels(ctx context.Context, authorityDID, subjectURI string) ([]Action, error)
 	InsertAction(ctx context.Context, action Action) (*Action, error)
+	// AutomaticLabelActionExists reports whether an automatic label action
+	// from classification result resultID observed observedCID.
+	AutomaticLabelActionExists(ctx context.Context, resultID int64, observedCID string) (bool, error)
+	// InstanceLabelRetractedAt reports whether authorityDID retracted, at
+	// instance scope, an nsfw label on subjectURI while the indexed CID was
+	// cid (the retraction's observed CID).
+	InstanceLabelRetractedAt(ctx context.Context, authorityDID, subjectURI, cid string) (bool, error)
+	// ResolveGrantedAppeals resolves the open appeals of the label action
+	// labelActionID as granted by adminDID at now through the retraction
+	// retractActionID.
+	ResolveGrantedAppeals(ctx context.Context, labelActionID, retractActionID, adminDID string, now time.Time) ([]GrantedAppeal, error)
+	// WriteModerationNotification writes a contentLabeled or appealResolved
+	// notification in the mutation's transaction.
+	WriteModerationNotification(ctx context.Context, n ModerationNotification) error
 	// InsertContentSnapshot stores the snapshot of a removal's subject,
 	// written by authorDID, keyed to the removal's action.
 	InsertContentSnapshot(ctx context.Context, actionID, authorDID string, snapshot ContentSnapshot) error

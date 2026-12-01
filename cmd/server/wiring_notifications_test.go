@@ -72,6 +72,27 @@ func TestApplication_WiresPostNotifications(t *testing.T) {
 		"the post consumer registered for the feed must carry the notification repository")
 }
 
+// Without the instance DID and bridge trust, moderation outcome and appeal
+// denial notifications would reach banned, restricted and bridged recipients.
+func TestApplication_WiresModerationNotificationGates(t *testing.T) {
+	const trustedBridgeHost = "https://bridge.test"
+	app := &application{
+		cfg: &config.Config{Instance: config.InstanceConfig{
+			DID:                   "did:web:coves.test",
+			TrustedBridgePDSHosts: []string{trustedBridgeHost},
+		}},
+		credentialCipher: credentialciphertest.Fixed(),
+	}
+	app.buildRepositories()
+
+	require.True(t, app.buildModerationStore().NotificationGatesWired(),
+		"the moderation store must carry the instance DID and bridge trust")
+	adminReportRepository, ok := app.buildAdminReportRepository().(interface{ NotificationGatesWired() bool })
+	require.True(t, ok, "the admin report repository must report its notification gates")
+	require.True(t, adminReportRepository.NotificationGatesWired(),
+		"the admin report repository's appeal denial path must carry the instance DID and bridge trust")
+}
+
 func TestApplication_WiresCommentErasureGate(t *testing.T) {
 	app := &application{cfg: &config.Config{}, credentialCipher: credentialciphertest.Fixed()}
 	app.buildRepositories()

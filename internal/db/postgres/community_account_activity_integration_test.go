@@ -340,7 +340,7 @@ func TestModerationTransactionAccountSubjectFacts(t *testing.T) {
 func readAccountSubjectFacts(t *testing.T, db *sql.DB, did string) moderation.AccountSubjectFacts {
 	t.Helper()
 	var facts moderation.AccountSubjectFacts
-	require.NoError(t, postgres.NewModerationRepository(db).InTransaction(t.Context(), func(ctx context.Context, tx moderation.Transaction) error {
+	require.NoError(t, postgres.NewModerationRepository(db, "", nil).InTransaction(t.Context(), func(ctx context.Context, tx moderation.Transaction) error {
 		if _, err := tx.LockSubject(ctx, "at://"+did); err != nil {
 			return err
 		}

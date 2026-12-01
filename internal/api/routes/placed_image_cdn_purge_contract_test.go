@@ -25,7 +25,7 @@ func TestPlacedImageModerationDurableCDNPurge(t *testing.T) {
 	require.NoError(t, err)
 	h, _ := newModerationMediaHarness(t, false, func(options *moderationMediaHarnessConfig) {
 		options.targets = func(db *sql.DB, now func() time.Time) moderation.CDNPurgeTargets {
-			return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db), purger,
+			return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db, "", nil), purger,
 				moderation.CDNPurgeQueueConfig{Now: now, WriteTimeout: 90 * time.Second, BatchSize: 100})
 		}
 	})

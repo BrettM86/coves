@@ -134,7 +134,7 @@ func TestCommunityRecordWriteQueue_OutboxRemovalEchoesLogNoCommunityAction(t *te
 			const cid = "bafyreioutboxecho"
 			uri := f.indexPV2(t, "outboxecho", cid, base)
 
-			moderationRepository := postgres.NewModerationRepository(db)
+			moderationRepository := postgres.NewModerationRepository(db, "", nil)
 			var actionID string
 			require.NoError(t, moderationRepository.InTransaction(ctx, func(ctx context.Context, tx moderation.Transaction) error {
 				action, err := tx.InsertAction(ctx, moderation.Action{

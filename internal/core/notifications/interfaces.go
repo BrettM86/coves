@@ -151,6 +151,8 @@ type ListedNotification struct {
 	Community *ListedCommunity
 	// ReportCount is a communityReport's open community-visible report count.
 	ReportCount int
+	// AppealOutcome is an appealResolved's outcome: granted or denied.
+	AppealOutcome string
 }
 
 // ListedCommunity is the indexed community a communityInvitation names.

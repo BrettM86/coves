@@ -190,6 +190,53 @@ func TestClearEnvForTestClearsClassifierAgeLimits(t *testing.T) {
 	}
 }
 
+// TestLoadClassifierAutoLabelConfig: CLASSIFIER_AUTO_LABEL_ENABLED defaults
+// to off, and turning it on without LABEL_SIGNING_KEY fails startup, since an
+// automatic label must be signed and published.
+func TestLoadClassifierAutoLabelConfig(t *testing.T) {
+	enabledClassifier := map[string]string{
+		"CLASSIFIER_ENABLED":              "true",
+		"CLOUDFLARE_ACCOUNT_ID":           "acct-123",
+		"CLOUDFLARE_WORKERS_AI_API_TOKEN": classifierTestToken,
+		"CLASSIFIER_AUTO_LABEL_ENABLED":   "",
+	}
+	with := func(extra map[string]string) map[string]string {
+		values := map[string]string{}
+		for name, value := range enabledClassifier {
+			values[name] = value
+		}
+		for name, value := range extra {
+			values[name] = value
+		}
+		return values
+	}
+
+	t.Run("enabled without a signing key fails", func(t *testing.T) {
+		classifierEnv(t, with(map[string]string{"CLASSIFIER_AUTO_LABEL_ENABLED": "true"}))
+		_, err := Load()
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrAutoLabelRequiresSigningKey)
+	})
+
+	t.Run("enabled with a signing key loads", func(t *testing.T) {
+		classifierEnv(t, with(map[string]string{
+			"CLASSIFIER_AUTO_LABEL_ENABLED": "true",
+			"LABEL_SIGNING_KEY":             labelSigningKeyPrivateMultibase,
+			"SERVER_ATPROTO_PUBLIC_KEY":     instanceAtprotoPublicMultibase,
+		}))
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.True(t, cfg.Classifier.AutoLabelEnabled)
+	})
+
+	t.Run("unset is off", func(t *testing.T) {
+		classifierEnv(t, with(nil))
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.False(t, cfg.Classifier.AutoLabelEnabled)
+	})
+}
+
 // TestLoadClassifierClosedJobRetention pins CLASSIFIER_CLOSED_JOB_RETENTION_DAYS
 // (P3): 30 days by default, 0 disables the prune and loads, an explicit value
 // loads, and a negative value fails naming the variable.

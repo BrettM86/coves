@@ -317,7 +317,7 @@ func TestModerationRestoreRacesCommentConsumer(t *testing.T) {
 			}
 
 			gate := &gatedMediaReconciler{
-				inner:      moderation.NewMediaReconciler(postgres.NewModerationRepository(db), fixtures.InstanceDID(), nil),
+				inner:      moderation.NewMediaReconciler(postgres.NewModerationRepository(db, "", nil), fixtures.InstanceDID(), nil),
 				reconciled: make(chan struct{}), release: make(chan struct{}),
 			}
 			consumer := jetstream.NewCommentEventConsumer(postgres.NewCommentRepository(db), db, jetstream.WithCommentMediaReconciler(gate))
@@ -412,7 +412,7 @@ func TestModerationRestoreRacesCommentConsumer(t *testing.T) {
 			assert.Equal(t, moderation.OutcomeApplied, restored.result.Outcome)
 			assert.False(t, decisionActive)
 			assert.Zero(t, activeBlocks, "no active media block may remain tied to a restored action")
-			blocked, err := postgres.NewModerationRepository(db).IsBlocked(t.Context(), authorDID, moderationImageCIDTwo)
+			blocked, err := postgres.NewModerationRepository(db, "", nil).IsBlocked(t.Context(), authorDID, moderationImageCIDTwo)
 			require.NoError(t, err)
 			assert.False(t, blocked, "the restored comment's image must be servable")
 		})
@@ -480,7 +480,7 @@ func TestModerationConcurrentNewKeysCannotExceedActorCap(t *testing.T) {
 	db := testkit.DB(t)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 2},
 	)
 	actor := fixtures.DID("capraceadmin")

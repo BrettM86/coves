@@ -161,7 +161,7 @@ func nestedBackfillSnapshot(t *testing.T, db *sql.DB, table, predicate string, a
 // at another. Those columns are unset on the rows these tests seed.
 var laterMigrationColumns = map[string]string{
 	"comments":           ` - 'hide_reason' - 'coves_index_order' - 'coves_index_time'`,
-	"moderation_actions": ` - 'expires_at' - 'subject_kind' - 'admin_acting' - 'role_record_key' - 'role_record_cid' - 'role'`,
+	"moderation_actions": ` - 'expires_at' - 'subject_kind' - 'admin_acting' - 'role_record_key' - 'role_record_cid' - 'role' - 'classification_result_id' - 'classification_model_id' - 'classification_policy_version'`,
 }
 
 func TestNestedBlobReferencesBackfill065_InsertOnlyDownAndRerun(t *testing.T) {
@@ -229,6 +229,13 @@ func TestNestedBlobReferencesBackfill065_InsertOnlyDownAndRerun(t *testing.T) {
 			assert.Equal(t, before, nestedBackfillSnapshot(t, db, table, ""), "%s changed on Down or rerun", table)
 		}
 	}
+	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
+		"107 (moderation outcome notifications) must be rolled back first")
+	require.EqualValues(t, 106, testkit.MigrateDownOne(t, db, 106), "106 (appeal outcomes) must be rolled back first")
+	require.EqualValues(t, 105, testkit.MigrateDownOne(t, db, 105),
+		"105 (automatic moderation actions) must be rolled back first")
+	require.EqualValues(t, 104, testkit.MigrateDownOne(t, db, 104),
+		"104 (admin report appeals) must be rolled back first")
 	require.EqualValues(t, 103, testkit.MigrateDownOne(t, db, 103),
 		"103 (discover hot hosted floor) must be rolled back first")
 	require.EqualValues(t, 102, testkit.MigrateDownOne(t, db, 102),

@@ -569,3 +569,105 @@ func TestRequireAuthenticated(t *testing.T) {
 		})
 	}
 }
+
+// TestRequireAuthenticatedWithServiceValidatorsCreateReport covers the gate in
+// front of com.atproto.moderation.createReport: service JWTs bound to that
+// method are accepted for the instance DID and for its #atproto_labeler
+// service, which is the audience a PDS uses when it proxies the call.
+func TestRequireAuthenticatedWithServiceValidatorsCreateReport(t *testing.T) {
+	const (
+		instanceDID     = "did:web:appview.test"
+		labelerAudience = "did:web:appview.test#atproto_labeler"
+		createReport    = "/xrpc/com.atproto.moderation.createReport"
+	)
+	method := syntax.NSID("com.atproto.moderation.createReport")
+	otherMethod := syntax.NSID("social.coves.admin.submitReport")
+
+	privateKey, err := atcrypto.GeneratePrivateKeyP256()
+	require.NoError(t, err)
+	publicKey, err := privateKey.PublicKey()
+	require.NoError(t, err)
+	directory := identity.NewMockDirectory()
+	directory.Insert(identity.Identity{
+		DID: syntax.DID(otherActorDID),
+		Keys: map[string]identity.VerificationMethod{
+			"atproto": {Type: "Multikey", PublicKeyMultibase: publicKey.Multibase()},
+		},
+	})
+	instanceValidator := &indigoauth.ServiceAuthValidator{Audience: instanceDID, Dir: directory, TimestampLeeway: 30 * time.Second}
+	labelerValidator := &indigoauth.ServiceAuthValidator{Audience: labelerAudience, Dir: directory, TimestampLeeway: 30 * time.Second}
+
+	signed := func(t *testing.T, audience string, lexMethod *syntax.NSID, lifetime time.Duration) string {
+		t.Helper()
+		token, err := indigoauth.SignServiceAuth(syntax.DID(otherActorDID), audience, lifetime, lexMethod, privateKey)
+		require.NoError(t, err)
+		return token
+	}
+	bearer := func(token string) *http.Request {
+		request := httptest.NewRequest(http.MethodPost, createReport, nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		return request
+	}
+
+	for _, test := range []struct {
+		name       string
+		request    func(t *testing.T, f *instanceAdminFixture) *http.Request
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name: "instance DID audience", wantStatus: http.StatusNoContent,
+			request: func(t *testing.T, _ *instanceAdminFixture) *http.Request {
+				return bearer(signed(t, instanceDID, &method, time.Minute))
+			},
+		},
+		{
+			name: "atproto_labeler service audience", wantStatus: http.StatusNoContent,
+			request: func(t *testing.T, _ *instanceAdminFixture) *http.Request {
+				return bearer(signed(t, labelerAudience, &method, time.Minute))
+			},
+		},
+		{
+			name: "instance DID audience bound to another method", wantStatus: http.StatusUnauthorized, wantCode: "AuthRequired",
+			request: func(t *testing.T, _ *instanceAdminFixture) *http.Request {
+				return bearer(signed(t, instanceDID, &otherMethod, time.Minute))
+			},
+		},
+		{
+			name: "atproto_labeler audience bound to another method", wantStatus: http.StatusUnauthorized, wantCode: "AuthRequired",
+			request: func(t *testing.T, _ *instanceAdminFixture) *http.Request {
+				return bearer(signed(t, labelerAudience, &otherMethod, time.Minute))
+			},
+		},
+		{
+			name: "another DID audience", wantStatus: http.StatusUnauthorized, wantCode: "AuthRequired",
+			request: func(t *testing.T, _ *instanceAdminFixture) *http.Request {
+				return bearer(signed(t, "did:web:other.test", &method, time.Minute))
+			},
+		},
+		{
+			name: "expired well past the leeway", wantStatus: http.StatusUnauthorized, wantCode: "AuthRequired",
+			request: func(t *testing.T, _ *instanceAdminFixture) *http.Request {
+				return bearer(signed(t, instanceDID, &method, -2*time.Minute))
+			},
+		},
+		{
+			name: "sealed session in coves_session cookie", wantStatus: http.StatusNoContent,
+			request: func(t *testing.T, f *instanceAdminFixture) *http.Request {
+				request := httptest.NewRequest(http.MethodPost, createReport, nil)
+				request.AddCookie(&http.Cookie{Name: "coves_session", Value: f.sealedToken(t, otherActorDID)})
+				return request
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newInstanceAdminFixture()
+			fixture.validator = instanceValidator
+			request := test.request(t, fixture)
+			result := fixture.serveThrough(func(m *InstanceAdminMiddleware, next http.Handler) http.Handler {
+				return m.RequireAuthenticatedWithServiceValidators(labelerValidator)(next)
+			}, request)
+			assertInstanceAdminResult(t, result, test.wantStatus, test.wantCode, test.wantStatus == http.StatusNoContent, otherActorDID)
+		})
+	}
+}

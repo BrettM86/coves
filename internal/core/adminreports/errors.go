@@ -27,6 +27,32 @@ var (
 
 	// ErrInvalidTargetType indicates the target type is not a valid value
 	ErrInvalidTargetType = errors.New("invalid target type: must be one of post, comment")
+
+	// ErrInvalidAppeal indicates an appeal request failed input validation.
+	ErrInvalidAppeal = errors.New("invalid appeal request")
+
+	// ErrAppealsUnavailable indicates the service was built without an
+	// appeal subject reader, a wiring fault rather than a caller error.
+	ErrAppealsUnavailable = errors.New("appeal intake is not configured")
+
+	// ErrSubjectNotIndexed indicates the appealed subject is not indexed.
+	ErrSubjectNotIndexed = errors.New("appeal subject is not indexed")
+
+	// ErrNotSubjectAuthor indicates the appellant did not author the subject.
+	ErrNotSubjectAuthor = errors.New("caller is not the author of the appealed subject")
+
+	// ErrNoActiveLabel indicates the subject carries no active instance nsfw label.
+	ErrNoActiveLabel = errors.New("appeal subject has no active instance nsfw label")
+
+	// ErrSubjectChanged indicates the appealed CID is not the indexed CID.
+	ErrSubjectChanged = errors.New("appeal subject has changed since the given CID")
+
+	// ErrAppealAlreadyOpen indicates an appeal for the subject URI is still
+	// undecided (open or reviewing).
+	ErrAppealAlreadyOpen = errors.New("an appeal for this subject is already open")
+
+	// ErrAlreadyAppealed indicates this subject version was already appealed.
+	ErrAlreadyAppealed = errors.New("this subject version has already been appealed")
 )
 
 // IsValidationError checks if an error is a validation error
@@ -36,7 +62,8 @@ func IsValidationError(err error) bool {
 		errors.Is(err, ErrInvalidTarget) ||
 		errors.Is(err, ErrExplanationTooLong) ||
 		errors.Is(err, ErrReporterRequired) ||
-		errors.Is(err, ErrInvalidTargetType)
+		errors.Is(err, ErrInvalidTargetType) ||
+		errors.Is(err, ErrInvalidAppeal)
 }
 
 // IsNotFound checks if an error is a "not found" error

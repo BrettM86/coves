@@ -157,7 +157,7 @@ func newEditMediaHarnessWithTargets(t *testing.T, withBlobReferences bool, targe
 	require.NoError(t, err)
 	processor, err := imageproxy.NewProcessor(imageproxy.DefaultMaxSourceMegapixels)
 	require.NoError(t, err)
-	store := postgres.NewModerationRepository(db)
+	store := postgres.NewModerationRepository(db, "", nil)
 	proxyService, err := imageproxy.NewService(cache, processor,
 		imageproxy.NewPDSFetcher(30*time.Second, 10, imageproxy.WithPrivateHostsAllowed()),
 		store, allowEditMediaReferences{}, imageproxy.DefaultConfig())

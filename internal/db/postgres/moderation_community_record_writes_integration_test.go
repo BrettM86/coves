@@ -61,7 +61,7 @@ func newRecordWritesFixture(t *testing.T) recordWritesFixture {
 	communityDID, err := fixtures.Community(t.Context(), db, name, "owner"+name)
 	require.NoError(t, err)
 	return recordWritesFixture{
-		db: db, repository: postgres.NewModerationRepository(db), communityDID: communityDID,
+		db: db, repository: postgres.NewModerationRepository(db, "", nil), communityDID: communityDID,
 		dueAt: time.Now().UTC().Add(time.Minute),
 	}
 }
@@ -463,7 +463,7 @@ func TestModerationCommunityRecordWritesRollBackWithTheTransaction(t *testing.T)
 // indexed community copies that claim from its own profile) is not hosted.
 func TestModerationCommunityRecordWritesIsHostedCommunityIsCredentialPresence(t *testing.T) {
 	db := testkit.DB(t)
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	communityRepository := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
 	id := testkit.UniqueID(t)
 	hostedDID := "did:plc:recordhosted" + id
@@ -557,7 +557,7 @@ func newRecordWritesModerationService(db *sql.DB, store moderation.Store, hook m
 // it was.
 func TestModerationCommunityRecordWritesThroughTheModerationService(t *testing.T) {
 	db := testkit.DB(t)
-	repository := postgres.NewModerationRepository(db)
+	repository := postgres.NewModerationRepository(db, "", nil)
 	fixture := recordWritesFixture{db: db, repository: repository, dueAt: time.Now().UTC().Add(time.Minute)}
 	subject, communityDID := credentialedModerationPost(t, db)
 	fixture.communityDID = communityDID

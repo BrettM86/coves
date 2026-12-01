@@ -225,11 +225,17 @@ func TestClassificationWorkerRewriteDuringTheRequest(t *testing.T) {
 // rewrites postURI (rewritePost) while the first request is in flight. The
 // returned error is the rewrite's, read after the run.
 func (f *classificationFixture) rewriteDuringFirstRequest(postURI, newCID, newContent string, classifiedFieldsChanged bool) *error {
+	return f.rewriteDuringFirstRequestAnswering(postURI, newCID, newContent, classifiedFieldsChanged, classificationCanned)
+}
+
+// rewriteDuringFirstRequestAnswering is rewriteDuringFirstRequest answering
+// every request with answer.
+func (f *classificationFixture) rewriteDuringFirstRequestAnswering(postURI, newCID, newContent string, classifiedFieldsChanged bool, answer map[string]float64) *error {
 	var (
 		once sync.Once
 		err  error
 	)
-	canned := cloudflaretest.Canned(classificationCanned, classificationCannedInputTokens)
+	canned := cloudflaretest.Canned(answer, classificationCannedInputTokens)
 	f.transport = cloudflaretest.NewTransport(func(req *http.Request) (*http.Response, error) {
 		once.Do(func() {
 			err = rewritePost(context.Background(), f.db, f.repo, postURI, newCID, newContent, classifiedFieldsChanged)
@@ -400,4 +406,25 @@ func enqueueWhileHeld(ctx context.Context, t *testing.T, db *sql.DB, holder *sql
 		}
 	}
 	return waited, enqueueErr
+}
+
+// TestClassificationWorkerAutoLabelsARepointedJobAtItsNewCID: a one-image
+// post rewritten with unchanged classified fields while its request is in
+// flight is classified at the new CID, and its qualifying score labels the
+// post as observed at that CID, not the CID the job was claimed at (I4b).
+func TestClassificationWorkerAutoLabelsARepointedJobAtItsNewCID(t *testing.T) {
+	f := newClassificationFixture(t, nil)
+	pds := &classificationImagePDS{}
+	postURI := f.seedGalleryPost(t, pds, "clsrpautolabel", 1, 461)
+	f.enqueue(t, postURI, classificationT0)
+	jobID := f.jobIDAt(t, postURI, "bafypostv23lclsrpautolabel")
+	rewriteErr := f.rewriteDuringFirstRequestAnswering(postURI, "bafyclsrpautolabelcid2", "", false, autoLabelAnswer(0.7, 0.02))
+	option, _ := f.autoLabelOption(t, f.repo)
+
+	f.run(t, f.imageWorker(t, pds, enableAutoLabel, option), classificationT0)
+	require.NoError(t, *rewriteErr, "fixture: the rewrite applies")
+
+	require.Equal(t, "classified", f.jobByID(t, jobID).Status)
+	require.Equal(t, []string{"bafyclsrpautolabelcid2"}, f.resultCIDs(t, postURI), "one result, scoring the new CID")
+	f.requireAutoLabelled(t, postURI, "bafyclsrpautolabelcid2")
 }

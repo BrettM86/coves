@@ -66,6 +66,7 @@ type contentLabelRouteFixture struct {
 	// The services and middleware behind the fixture's routes, for tests that
 	// mount handlers the routes do not yet configure.
 	optionalAuth     *middleware.OAuthAuthMiddleware
+	adminAuth        *middleware.InstanceAdminMiddleware
 	authority        moderation.Authority
 	postService      posts.Service
 	communityService communities.Service
@@ -89,7 +90,7 @@ func newContentLabelRouteFixture(t *testing.T) contentLabelRouteFixture {
 	postRepo := postgres.NewPostRepository(db, accountRestriction)
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepo, postgres.NewCommentRepository(db, accountRestriction)),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000, CursorSecret: "content-label-acceptance-secret"},
 	)
 	communityRepo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed(), accountRestriction)
@@ -200,7 +201,7 @@ func newContentLabelRouteFixture(t *testing.T) contentLabelRouteFixture {
 		adminToken: adminToken, nonAdminDID: nonAdminDID, nonAdminToken: nonAdminToken, postCID: postCID,
 		pdsRequests: &pdsRequests, insertPost: insertAcceptedPost, insertPostBy: insertAcceptedPostBy,
 		insertPostIn: insertAcceptedPostIn, signIn: signIn,
-		optionalAuth: optionalAuth, authority: authority, postService: postService, communityService: communityService,
+		optionalAuth: optionalAuth, adminAuth: adminAuth, authority: authority, postService: postService, communityService: communityService,
 		commentService: commentService, userService: userService,
 	}
 }
@@ -551,4 +552,56 @@ func TestModerationContentLabelOnRemovedPostAppearsAfterRestore(t *testing.T) {
 	require.Equal(t, []any{map[string]any{
 		"value": "nsfw", "action": map[string]any{"serviceDid": f.instanceDID, "actionId": labelID},
 	}}, state["localLabels"])
+}
+
+func TestModerationContentLabelOnCommentAcceptance(t *testing.T) {
+	f := newContentLabelRouteFixture(t)
+	postURI := f.insertPost("post whose comment an admin labels")
+	const commentCID = "bafyreicommentlabelacceptance"
+	commentURI := moderationAcceptanceInsertComment(t, f.db, f.authorDID, postURI, f.postCID, postURI, f.postCID,
+		commentCID, "comment an admin labels nsfw")
+	threadURL := f.server.URL + "/xrpc/social.coves.community.comment.getComments?" +
+		url.Values{"post": {postURI}, "sort": {"new"}}.Encode()
+	getComment := func() map[string]any {
+		t.Helper()
+		comment := viewerModerationThreadComment(commentURI)(t, moderationAcceptanceBody(t,
+			moderationAcceptanceRequest(t, f.client, http.MethodGet, threadURL, f.adminToken, nil)))
+		require.Equal(t, commentURI, comment["uri"])
+		return comment
+	}
+
+	labelResult := moderationAcceptanceBody(t, f.post(t, contentLabelRouteLabelPath, f.adminToken, map[string]any{
+		"subject":    map[string]string{"uri": commentURI, "cid": commentCID},
+		"labelValue": "nsfw", "expectedVersion": "v0", "idempotencyKey": testkit.UniqueIDWithPrefix(t, "label"),
+	}))
+	require.Equal(t, "applied", labelResult["outcome"])
+	labelID := modlogID(t, modlogAction(t, labelResult["action"], true))
+	labelState := moderationAcceptanceObject(t, labelResult["state"])
+	require.Equal(t, []any{map[string]any{
+		"value": "nsfw", "action": map[string]any{"serviceDid": f.instanceDID, "actionId": labelID},
+	}}, labelState["localLabels"])
+	labelVersion, ok := labelState["version"].(string)
+	require.True(t, ok)
+
+	labelled := getComment()
+	require.Equal(t, map[string]any{
+		"state": "clear",
+		"contentLabels": []any{map[string]any{
+			"value": "nsfw", "sources": []any{map[string]any{
+				"authorityDid": f.instanceDID, "scope": map[string]any{"kind": "instance"},
+			}},
+		}},
+	}, labelled["moderation"])
+	require.Equal(t, []any{"remove", "retract-label"}, moderationAcceptanceObject(t, labelled["viewer"])["moderation"])
+
+	retractResult := moderationAcceptanceBody(t, f.post(t, contentLabelRouteRetractPath, f.adminToken, map[string]any{
+		"actionId": labelID, "expectedVersion": labelVersion,
+		"idempotencyKey":  testkit.UniqueIDWithPrefix(t, "retract"),
+		"reviewedSubject": map[string]string{"uri": commentURI, "cid": commentCID},
+	}))
+	require.Equal(t, "applied", retractResult["outcome"])
+
+	retracted := getComment()
+	require.NotContains(t, retracted, "moderation")
+	require.Equal(t, []any{"remove", "label"}, moderationAcceptanceObject(t, retracted["viewer"])["moderation"])
 }

@@ -22,6 +22,14 @@ type Report struct {
 	ResolutionNotes *string    `json:"resolutionNotes,omitempty" db:"resolution_notes"`
 	CreatedAt       time.Time  `json:"createdAt" db:"created_at"`
 	ResolvedAt      *time.Time `json:"resolvedAt,omitempty" db:"resolved_at"`
+	// SubjectCID is the appealed record version; set only for appeals.
+	SubjectCID *string `json:"subjectCid,omitempty" db:"subject_cid"`
+	// AppealedActionID is the appealed label action; set only for appeals.
+	AppealedActionID *string `json:"appealedActionId,omitempty" db:"appealed_action_id"`
+	// AppealOutcome is granted or denied; set only on resolved appeals.
+	AppealOutcome *string `json:"appealOutcome,omitempty" db:"appeal_outcome"`
+	// ResolutionIdempotencyKey is the key a denied appeal was denied with.
+	ResolutionIdempotencyKey *string `json:"-" db:"resolution_idempotency_key"`
 }
 
 // Reason represents the category of an admin report
@@ -35,6 +43,7 @@ const (
 	ReasonSpam       Reason = "spam"
 	ReasonIllegal    Reason = "illegal"
 	ReasonOther      Reason = "other"
+	ReasonAppeal     Reason = "appeal"
 )
 
 // Status represents the processing status of an admin report

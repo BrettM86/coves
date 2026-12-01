@@ -138,7 +138,7 @@ func (f *classificationFixture) imageWorker(t *testing.T, pds *classificationIma
 	processor, err := imageproxy.NewProcessor(imageproxy.DefaultMaxSourceMegapixels)
 	require.NoError(t, err)
 	service, err := imageproxy.NewService(cache, processor, pds,
-		NewModerationRepository(f.db), NewBlobReferenceRepository(f.db), imageproxy.DefaultConfig())
+		NewModerationRepository(f.db, "", nil), NewBlobReferenceRepository(f.db), imageproxy.DefaultConfig())
 	require.NoError(t, err)
 	fetcher := classification.NewProxyImageFetcher(service, classificationImageResolver{})
 	return f.workerOn(t, f.transport, adjust, append([]classification.WorkerOption{classification.WithImageFetcher(fetcher)}, opts...)...)
@@ -641,11 +641,19 @@ func (f *classificationFixture) partialResult(t *testing.T, subjectURI string) p
 // image referenced, widths firstWidth onward. It returns the post URI.
 func (f *classificationFixture) seedEightImagePost(t *testing.T, pds *classificationImagePDS, label string, firstWidth int) string {
 	t.Helper()
+	return f.seedGalleryPost(t, pds, label, 8, firstWidth)
+}
+
+// seedGalleryPost seeds a visible post with a gallery of count images, every
+// image referenced, widths firstWidth onward. Its author is did:plc:<label>
+// and its rkey 3l<label>. It returns the post URI.
+func (f *classificationFixture) seedGalleryPost(t *testing.T, pds *classificationImagePDS, label string, count, firstWidth int) string {
+	t.Helper()
 	authorDID := f.author(t, label)
 	rkey := "3l" + label
 	postURI := postV2URI(authorDID, rkey)
-	cids := make([]string, 0, 8)
-	for offset := range 8 {
+	cids := make([]string, 0, count)
+	for offset := range count {
 		cids = append(cids, pds.addImage(t, firstWidth+offset))
 	}
 	f.referenceBlobs(t, authorDID, postURI, postImageReferences(cids...))

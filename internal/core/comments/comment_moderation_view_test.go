@@ -162,6 +162,17 @@ func TestCommentServiceGetCommentsFailsClosedOnNestedRemovalLookupError(t *testi
 	assert.Nil(t, response, "unchecked nested content must never be returned")
 }
 
+// A failed label lookup must fail the request: serving the thread unlabelled
+// would show labelled content unblurred.
+func TestCommentServiceGetCommentsFailsClosedOnLabelLookupError(t *testing.T) {
+	service, repo, request, _, _ := moderationViewFixture(t)
+	lookupError := errors.New("label lookup unavailable")
+	repo.activeLabelsErr = lookupError
+	response, err := service.GetComments(t.Context(), request)
+	require.ErrorIs(t, err, lookupError)
+	assert.Nil(t, response, "unlabelled content must never be returned")
+}
+
 func stringPointer(value string) *string { return &value }
 
 func mustMarshalModerationView(t *testing.T, view *ModerationView) string {

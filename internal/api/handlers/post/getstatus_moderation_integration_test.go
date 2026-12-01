@@ -63,7 +63,7 @@ func TestGetStatus_InstancePostRemovalPreservesCommunityAcceptance(t *testing.T)
 	commentRepository := postgres.NewCommentRepository(db)
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepository, commentRepository),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	ref := moderation.StrongRef{URI: subject.PostURI, CID: postCID}

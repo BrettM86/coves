@@ -58,7 +58,7 @@ func requireImagesWithAttachmentModeration(t *testing.T, comment, edit bool) {
 	purger := &attachmentModerationCDNPurger{}
 	var queue *moderation.CDNPurgeQueue
 	h := newEditMediaHarnessWithTargets(t, true, func(db *sql.DB) moderation.CDNPurgeTargets {
-		queue = moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db), purger,
+		queue = moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db, "", nil), purger,
 			moderation.CDNPurgeQueueConfig{WriteTimeout: 10 * time.Second})
 		t.Cleanup(func() {
 			queue.Close()
@@ -206,7 +206,7 @@ func requireAttachmentModerationOutcomes(t *testing.T, h *editMediaHarness, queu
 	require.NoError(t, rows.Close())
 	require.ElementsMatch(t, wantedTargets, targets, "every composite CID must have its durable owner/CID purge target")
 
-	store := postgres.NewModerationRepository(h.db)
+	store := postgres.NewModerationRepository(h.db, "", nil)
 	for _, cid := range cids {
 		blocked, err := store.IsBlocked(t.Context(), h.otherOwner, cid)
 		require.NoError(t, err)

@@ -431,7 +431,7 @@ func TestLabelStreamResumesAcrossShutdownAndKeyRotation(t *testing.T) {
 	require.NoError(t, err, "subscribeLabels must accept a reconnect after the restart")
 
 	rotated := *decider
-	rotated.service = newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db), labelPrivateKey(t, rotationLabelKeyPrivateMultibase))
+	rotated.service = newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, "", nil), labelPrivateKey(t, rotationLabelKeyPrivateMultibase))
 	requireRotated := func(frame testkit.LabelStreamFrame, want committedLabel) {
 		t.Helper()
 		requireLabelFrameSignedBy(t, frame, want, labelPublicKey(t, rotationLabelKeyPublicMultibase), "a label streamed after rotation must verify against the rotation key")

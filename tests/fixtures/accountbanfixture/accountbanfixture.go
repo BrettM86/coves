@@ -43,7 +43,7 @@ func New(db *sql.DB) *Moderator {
 		db: db,
 		service: moderation.NewService(
 			moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-			postgres.NewModerationRepository(db),
+			postgres.NewModerationRepository(db, "", nil),
 			moderation.Config{
 				InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 				Communities: postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),

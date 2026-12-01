@@ -18,7 +18,7 @@ Read §3.1 and §3.5 before writing a test. §3.6 lists the checks that fail the
 | T0 Unit | none | in-package | nothing out of process | under 60 s | yes |
 | T1 Integration | `integration` | in-package, next to the code | Postgres; some packages also the PDS | under 3 min | within a package (§3.3) |
 | T2 Pipeline | `e2e` | `tests/e2e/` | the full hermetic stack, including a running AppView | under 10 min | no, serial (§3.4) |
-| T3 Live | `live` | `tests/live/` | the public internet; the content-classification live tests need no database and run with `go test -tags live -count=1 -run '<names>' ./tests/live/`, reading `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_AI_API_TOKEN` from the environment, never from `.env.dev` | opt-in | n/a |
+| T3 Live | `live` | `tests/live/` | the public internet; the content-classification live tests need no database and run with `go test -tags live -count=1 -run '<names>' ./tests/live/`, reading `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_AI_API_TOKEN` from the environment, never from `.env.dev`, and `COVES_LIVE_EXPLICIT_IMAGE`, the path of an explicit test image kept outside the repo (never committed), for the automatic nsfw label threshold check; an unset variable fails the test | opt-in | n/a |
 
 Rules:
 
@@ -90,6 +90,8 @@ record written directly to the PDS (the AppView never sees the write)
 ```
 
 Firehose delivery is the only way the data can appear, so a dead consumer cannot pass. Shape: create, visible; update, visible; delete, gone and stays gone.
+
+The stack also serves the instance's did:web host. The PDS resolves `did:web:coves.social` only over `https://coves.social/.well-known/did.json`, and it refuses to proxy to an IP-literal endpoint, while the AppView advertises `APPVIEW_PUBLIC_URL` (`http://127.0.0.1:8081`) as its `#atproto_labeler` endpoint. So `docker-compose.ci.yml` has a test-only TLS front: `labeler-tls-cert` writes a test CA and a `coves.social` certificate into the `labeler-tls` volume, `labeler-front` (nginx on 127.0.0.1:443) serves that certificate, proxies to the AppView, and rewrites the endpoint in `did.json` to `https://coves.social`, `netns` maps `coves.social` to 127.0.0.1, and the primary PDS trusts the CA through `NODE_EXTRA_CA_CERTS`. Nothing else in the stack trusts the CA. `TestAppealIntakeCreateReportContract` uses this path for a createReport proxied with `atproto-proxy: did:web:coves.social#atproto_labeler`.
 
 A write to the stack's own PDS is honest direct-PDS-path testing, not federation: the record still lives on the one PDS the stack fronts. Federation contracts write to `pds2` instead, a second PDS with its own hostname, volume and PLC registration and no AppView credentials, and Jetstream reads through a hermetic relay as in production. Post, comment, vote and remote blob fetch have federation contracts (the blob is asserted absent locally first). `TestFederatedIdentityIsNotIndexed` pins the limit in §6 item 2.
 

@@ -102,7 +102,11 @@ type application struct {
 	authMiddleware           *middleware.OAuthAuthMiddleware
 	dualAuth                 *middleware.DualAuthMiddleware
 	serviceAuthValidator     middleware.ServiceAuthValidator
-	instanceAdminAuth        *middleware.InstanceAdminMiddleware
+	// labelerServiceAuthValidator accepts service JWTs issued for the
+	// instance's #atproto_labeler service, the audience a PDS uses when it
+	// proxies com.atproto.moderation.createReport to this labeler.
+	labelerServiceAuthValidator middleware.ServiceAuthValidator
+	instanceAdminAuth           *middleware.InstanceAdminMiddleware
 	// moderationAuthority answers who is an instance admin. It is the
 	// allowlist instanceAdminAuth checks, shared with the read paths that
 	// hydrate viewer.moderation and with getViewerAuthority.
@@ -186,7 +190,9 @@ type application struct {
 	adminReportService      adminreports.Service
 	// communityReportQueue serves a hosted community's report queue to its
 	// owner, moderators and instance admins.
-	communityReportQueue       *adminreports.CommunityQueueService
+	communityReportQueue *adminreports.CommunityQueueService
+	// appealQueue serves the open nsfw label appeals to instance admins.
+	appealQueue                adminreports.AppealQueueService
 	moderationService          moderation.Service
 	labelPublisher             *labels.Publisher // nil when LABEL_SIGNING_KEY is unset
 	labelStream                *labels.Stream    // nil when LABEL_SIGNING_KEY is unset; Close ends its subscriptions
@@ -247,6 +253,14 @@ type application struct {
 	// newClassificationWorker is set by buildClassifier and called by
 	// buildClassificationWorker after the image proxy is built.
 	newClassificationWorker func(...classification.WorkerOption) *classification.Worker
+	// classificationAutoLabelResults reads a job's persisted result for the
+	// automatic labeler; buildClassifier sets it to the classification
+	// repository.
+	classificationAutoLabelResults classification.AutoLabelResultReader
+	// classificationAutoLabelFailures counts the worker's automatic label
+	// failures and is reported by classificationMetrics; set by
+	// buildClassifier.
+	classificationAutoLabelFailures *classification.AutoLabelFailureCounter
 	// classificationReview serves the admin review endpoints. It is built
 	// whether or not the classifier is enabled, so stored results stay
 	// reviewable while the worker is off.
@@ -338,7 +352,7 @@ func buildApplication(
 	if err = app.buildServices(ctx); err != nil {
 		return nil, err
 	}
-	moderationStore := postgresRepo.NewModerationRepository(app.db)
+	moderationStore := app.buildModerationStore()
 	app.cdnPurgeQueue, err = buildCDNPurgeQueue(app.cfg, cloudflareAPIBase, moderationStore)
 	if err != nil {
 		return nil, err
@@ -349,7 +363,6 @@ func buildApplication(
 	if err != nil {
 		return nil, err
 	}
-	app.buildClassificationWorker()
 	app.moderationService, app.mediaReconciler, err = buildModeration(app.cfg, moderationDependencies{
 		subjectReader:     moderation.NewRepositorySubjectReader(app.postRepo, app.commentRepo),
 		store:             moderationStore,
@@ -364,6 +377,9 @@ func buildApplication(
 	if err != nil {
 		return nil, err
 	}
+	// After the image proxy, which the worker reads images through, and after
+	// moderation, which applies its automatic labels.
+	app.buildClassificationWorker()
 	app.buildJetstreamInfrastructure()
 	if err = app.buildBridgedVotePoller(); err != nil {
 		return nil, err
@@ -552,6 +568,20 @@ func (a *application) buildRepositories() {
 	a.aggregatorRepo = postgresRepo.NewAggregatorRepository(a.db, a.credentialCipher)
 	a.admissionRepo = postgresRepo.NewAdmissionRepository(a.db, postgresRepo.WithAccountBanAuthority(a.cfg.Instance.DID))
 	a.communityCommentRemovals = postgresRepo.NewCommunityCommentRemovalRepository(a.db)
+}
+
+// buildModerationStore builds the moderation store the moderation service
+// writes through, gated on the instance DID and bridge trust for the outcome
+// notifications it inserts. buildRepositories must run first.
+func (a *application) buildModerationStore() *postgresRepo.ModerationRepository {
+	return postgresRepo.NewModerationRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
+}
+
+// buildAdminReportRepository builds the admin report repository, gated on the
+// instance DID and bridge trust for the appeal denial notifications it
+// inserts. buildRepositories must run first.
+func (a *application) buildAdminReportRepository() adminreports.Repository {
+	return postgresRepo.NewAdminReportRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
 }
 
 func (a *application) buildServices(ctx context.Context) error {
@@ -804,10 +834,20 @@ func (a *application) buildServices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	adminReportRepo := a.buildAdminReportRepository()
+	appealSubjectReader, ok := adminReportRepo.(adminreports.AppealSubjectReader)
+	if !ok {
+		return fmt.Errorf("admin report repository %T does not read appeal subjects", adminReportRepo)
+	}
 	a.adminReportService = adminreports.NewService(
-		postgresRepo.NewAdminReportRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust),
-		adminReportOptions...,
+		adminReportRepo,
+		append(adminReportOptions, adminreports.WithAppealSubjectReader(appealSubjectReader))...,
 	)
+	appealQueueRepo, ok := adminReportRepo.(adminreports.AppealQueueRepository)
+	if !ok {
+		return fmt.Errorf("admin report repository %T does not serve the appeal queue", adminReportRepo)
+	}
+	a.appealQueue = adminreports.NewAppealQueueService(appealQueueRepo)
 	a.communityReportQueue = adminreports.NewCommunityQueueService(
 		postgresRepo.NewCommunityReportQueueRepository(a.db), a.communityRoleAuthorizer,
 	)
@@ -1070,6 +1110,11 @@ func (a *application) buildDualAuth() {
 		TimestampLeeway: 30 * time.Second,
 	}
 	a.serviceAuthValidator = serviceValidator
+	a.labelerServiceAuthValidator = &indigoauth.ServiceAuthValidator{
+		Audience:        a.cfg.Instance.DID + "#atproto_labeler",
+		Dir:             identityDir,
+		TimestampLeeway: serviceValidator.TimestampLeeway,
+	}
 
 	a.dualAuth = middleware.NewDualAuthMiddleware(
 		a.oauthClient,    // SessionUnsealer for OAuth
@@ -1172,7 +1217,7 @@ func (a *application) buildImageProxy() (moderation.MediaPurger, error) {
 
 // imageProxyServiceDependencies assembles the service dependencies without I/O.
 func (a *application) imageProxyServiceDependencies(cfg imageproxy.Config, cache imageproxy.Cache, processor imageproxy.Processor) imageProxyDependencies {
-	moderationRepository := postgresRepo.NewModerationRepository(a.db)
+	moderationRepository := postgresRepo.NewModerationRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
 	return imageProxyDependencies{
 		cache:     cache,
 		processor: processor,

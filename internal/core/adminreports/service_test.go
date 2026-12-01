@@ -39,6 +39,10 @@ func (m *mockRepository) UpdateStatus(ctx context.Context, id int64, status, res
 	return nil
 }
 
+func (m *mockRepository) CreateAppeal(ctx context.Context, report *Report) error {
+	return nil
+}
+
 func TestSubmitReport_Success(t *testing.T) {
 	repo := &mockRepository{}
 	svc := NewService(repo)

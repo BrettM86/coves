@@ -361,7 +361,7 @@ func (f *communityPostDBFixture) banAccount(t *testing.T, accountDID string) {
 	t.Helper()
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(f.db), postgres.NewCommentRepository(f.db)),
-		postgres.NewModerationRepository(f.db),
+		postgres.NewModerationRepository(f.db, "", nil),
 		moderation.Config{
 			InstanceDID: rosterInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			Communities: postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed()),
@@ -511,7 +511,7 @@ type postDBInstanceModeration struct {
 // over the fixture.
 func (f *communityPostDBFixture) instanceModeration(t *testing.T) *postDBInstanceModeration {
 	t.Helper()
-	store := postgres.NewModerationRepository(f.db)
+	store := postgres.NewModerationRepository(f.db, "", nil)
 	clock := &queueClock{now: time.Now().UTC().Add(time.Minute)}
 	queue := moderation.NewCommunityRecordWriteQueue(store,
 		posts.NewInstanceRemovalWriter(f.factory.open, clock.Now),

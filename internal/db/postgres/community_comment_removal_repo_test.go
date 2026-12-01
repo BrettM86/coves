@@ -415,7 +415,7 @@ func TestCommunityCommentRemovalRepository_MoveDemotionAndReapplicationAreSystem
 		"the removal is active again once the comment is back under C's post")
 
 	// The public log names no actor for the system rows.
-	listed, err := NewModerationRepository(db).ListActions(ctx, moderation.ActionListQuery{
+	listed, err := NewModerationRepository(db, "", nil).ListActions(ctx, moderation.ActionListQuery{
 		Limit: 10, SubjectURI: ccrRepoSubjectURI,
 	})
 	require.NoError(t, err)

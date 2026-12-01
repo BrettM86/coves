@@ -99,6 +99,13 @@ type ActionView struct {
 	ContentSnapshot *ContentSnapshotView `json:"contentSnapshot,omitempty"`
 }
 
+// AutomaticAttributionView is defs#automaticAttribution.
+type AutomaticAttributionView struct {
+	ResultID      int64  `json:"resultId"`
+	ModelID       string `json:"modelId"`
+	PolicyVersion string `json:"policyVersion"`
+}
+
 // ActionRefView is defs#actionRef.
 type ActionRefView struct {
 	ServiceDID string `json:"serviceDid"`
@@ -151,7 +158,8 @@ type AdminActionView struct {
 	PrivateNote    string          `json:"privateNote,omitempty"`
 	// ContentSnapshot is present whenever the action has one, including for
 	// a subject the public log withholds.
-	ContentSnapshot *ContentSnapshotView `json:"contentSnapshot,omitempty"`
+	ContentSnapshot *ContentSnapshotView      `json:"contentSnapshot,omitempty"`
+	Automatic       *AutomaticAttributionView `json:"automatic,omitempty"`
 }
 
 // NewActionView projects an action for the public log.
@@ -202,6 +210,11 @@ func NewAdminActionView(action Action) AdminActionView {
 		ActorDID:        action.ActorDID,
 		PrivateNote:     action.PrivateNote,
 		ContentSnapshot: newContentSnapshotView(action.ContentSnapshot),
+	}
+	if action.Automatic != nil {
+		view.Automatic = &AutomaticAttributionView{
+			ResultID: action.Automatic.ResultID, ModelID: action.Automatic.ModelID, PolicyVersion: action.Automatic.PolicyVersion,
+		}
 	}
 	if privateSubject(action) || (action.SubjectRootWithheld && action.SubjectRootURI != "") {
 		view.PrivateSubject = newSubjectRefView(action)

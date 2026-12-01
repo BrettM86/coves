@@ -36,7 +36,7 @@ func TestPopulateViewerModeration_PreservesVoteState(t *testing.T) {
 		}
 		PopulateCommentViewerModeration(authenticatedRequest(), authority, viewerModerationInstanceDID, []*comments.CommentView{view})
 		require.NotNil(t, view.Viewer)
-		require.Equal(t, []string{"remove"}, view.Viewer.Moderation)
+		require.Equal(t, []string{"remove", "label"}, view.Viewer.Moderation)
 		require.Equal(t, &direction, view.Viewer.Vote, "moderation hydration erased viewer.vote")
 		require.Equal(t, &voteURI, view.Viewer.VoteURI, "moderation hydration erased viewer.voteUri")
 	})

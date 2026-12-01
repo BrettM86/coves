@@ -120,7 +120,7 @@ func TestModerationCommentRemovalAcceptance(t *testing.T) {
 	instanceDID := fixtures.InstanceDID()
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepo, commentRepo),
-		postgres.NewModerationRepository(db),
+		postgres.NewModerationRepository(db, "", nil),
 		moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	commentService := comments.NewCommentService(commentRepo, userRepo, postRepo, communityRepo, nil, nil, nil,

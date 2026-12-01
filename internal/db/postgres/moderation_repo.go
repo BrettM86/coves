@@ -16,6 +16,7 @@ import (
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/labels"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/lib/pq"
@@ -24,11 +25,35 @@ import (
 // ModerationRepository is the Postgres moderation.Store.
 type ModerationRepository struct {
 	db *sql.DB
+	// notificationAuthorityDID and notificationBridgeHosts gate the
+	// recipients of moderation outcome notifications
+	// (writeModerationNotificationTx).
+	notificationAuthorityDID string
+	notificationBridgeHosts  notifications.BridgeHostChecker
 }
 
 // NewModerationRepository builds the Postgres moderation store.
-func NewModerationRepository(db *sql.DB) *ModerationRepository {
-	return &ModerationRepository{db: db}
+// notificationAuthorityDID names the instance whose account bans and
+// restrictions exclude recipients of moderation outcome notifications; empty
+// names no instance. notificationBridgeHosts excludes recipients on
+// trusted-bridge PDS hosts; nil trusts no host.
+func NewModerationRepository(db *sql.DB, notificationAuthorityDID string, notificationBridgeHosts notifications.BridgeHostChecker) *ModerationRepository {
+	return &ModerationRepository{
+		db: db, notificationAuthorityDID: notificationAuthorityDID, notificationBridgeHosts: notificationBridgeHosts,
+	}
+}
+
+// NotificationGatesWired reports whether the store holds both the instance
+// authority DID and the bridge host gate for moderation outcome notifications.
+func (r *ModerationRepository) NotificationGatesWired() bool {
+	return r.notificationAuthorityDID != "" && r.notificationBridgeHosts != nil
+}
+
+// transaction binds the repository's operations to tx.
+func (r *ModerationRepository) transaction(tx *sql.Tx) *moderationTransaction {
+	return &moderationTransaction{
+		tx: tx, notificationAuthorityDID: r.notificationAuthorityDID, notificationBridgeHosts: r.notificationBridgeHosts,
+	}
 }
 
 // InTransaction runs fn in one transaction.
@@ -42,7 +67,7 @@ func (r *ModerationRepository) InTransaction(ctx context.Context, fn func(ctx co
 			err = errors.Join(err, rollbackErr)
 		}
 	}()
-	if err := fn(ctx, &moderationTransaction{tx: tx}); err != nil {
+	if err := fn(ctx, r.transaction(tx)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -62,7 +87,8 @@ func (r *ModerationRepository) SubjectModeration(ctx context.Context, authorityD
 		       a.subject_uri, a.subject_collection, a.subject_community_did, a.subject_root_uri, a.observed_cid,
 		       a.action, a.label_value, a.reason, a.private_classification, a.private_note,
 		       a.reverses_action_id, a.origin, a.created_at, a.expires_at, a.subject_kind,
-		       a.admin_acting, a.role
+		       a.admin_acting, a.role,
+		       a.classification_result_id, a.classification_model_id, a.classification_policy_version
 		FROM (SELECT $2::text AS uri) AS target
 		LEFT JOIN moderation_subjects s ON s.subject_uri = target.uri
 		LEFT JOIN moderation_decisions d ON d.subject_uri = target.uri
@@ -88,6 +114,10 @@ func (r *ModerationRepository) SubjectModeration(ctx context.Context, authorityD
 
 type moderationTransaction struct {
 	tx *sql.Tx
+	// notificationAuthorityDID and notificationBridgeHosts are the
+	// repository's notification recipient gates; zero values gate nothing.
+	notificationAuthorityDID string
+	notificationBridgeHosts  notifications.BridgeHostChecker
 }
 
 var moderationActionClock = newModerationActionClock()
@@ -306,7 +336,8 @@ const moderationActionColumns = `
 	a.subject_uri, a.subject_collection, a.subject_community_did, a.subject_root_uri, a.observed_cid,
 	a.action, a.label_value, a.reason, a.private_classification, a.private_note,
 	a.reverses_action_id, a.origin, a.created_at, a.expires_at, a.subject_kind,
-	a.admin_acting, a.role`
+	a.admin_acting, a.role,
+	a.classification_result_id, a.classification_model_id, a.classification_policy_version`
 
 type moderationRow interface {
 	Scan(dest ...any) error
@@ -319,12 +350,15 @@ func scanModerationAction(row moderationRow, version *int64, reversedReason *sql
 	var reversesActionID, origin, subjectKind, role sql.NullString
 	var createdAt, expiresAt sql.NullTime
 	var adminActing sql.NullBool
+	var classificationResultID sql.NullInt64
+	var classificationModelID, classificationPolicyVersion sql.NullString
 	dest := []any{
 		&id, &actorDID, &authorityDID, &scopeKind, &scopeCommunityDID,
 		&subjectURI, &subjectCollection, &subjectCommunityDID, &subjectRootURI, &observedCID,
 		&actionKind, &labelValue, &reason, &privateClassification, &privateNote,
 		&reversesActionID, &origin, &createdAt, &expiresAt, &subjectKind,
 		&adminActing, &role,
+		&classificationResultID, &classificationModelID, &classificationPolicyVersion,
 	}
 	if version != nil {
 		dest = append([]any{version}, dest...)
@@ -352,6 +386,12 @@ func scanModerationAction(row moderationRow, version *int64, reversedReason *sql
 	if expiresAt.Valid {
 		expiry := expiresAt.Time.UTC()
 		action.ExpiresAt = &expiry
+	}
+	if classificationResultID.Valid {
+		action.Automatic = &moderation.AutomaticAttribution{
+			ResultID: classificationResultID.Int64, ModelID: classificationModelID.String,
+			PolicyVersion: classificationPolicyVersion.String,
+		}
 	}
 	if reversedReason != nil {
 		action.ReversedActionReason = reversedReason.String
@@ -432,8 +472,84 @@ func activeLabels(ctx context.Context, tx *sql.Tx, authorityDID, subjectURI stri
 	return actions, nil
 }
 
+func (t *moderationTransaction) AutomaticLabelActionExists(ctx context.Context, resultID int64, observedCID string) (bool, error) {
+	var exists bool
+	if err := t.tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM moderation_actions
+		    WHERE classification_result_id = $1 AND observed_cid = $2
+		)
+	`, resultID, observedCID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking automatic label actions of classification result %d: %w", resultID, err)
+	}
+	return exists, nil
+}
+
+// InstanceLabelRetractedAt reports whether an instance-scope retract-label
+// action by authorityDID on subjectURI, observed at cid, reversed an nsfw
+// label. The observed CID is the indexed CID when the label was retracted.
+func (t *moderationTransaction) InstanceLabelRetractedAt(ctx context.Context, authorityDID, subjectURI, cid string) (bool, error) {
+	var retracted bool
+	if err := t.tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM moderation_actions retraction
+		    LEFT JOIN moderation_actions reversed ON reversed.id = retraction.reverses_action_id
+		    WHERE retraction.action = $1 AND retraction.scope_kind = $2
+		      AND retraction.authority_did = $3 AND retraction.subject_uri = $4
+		      AND retraction.observed_cid = $5
+		      AND (retraction.label_value = $6 OR reversed.label_value = $6)
+		)
+	`, moderation.ActionRetractLabel, moderation.ScopeInstance, authorityDID, subjectURI, cid, moderation.LabelNSFW,
+	).Scan(&retracted); err != nil {
+		return false, fmt.Errorf("checking instance label retractions at a CID: %w", err)
+	}
+	return retracted, nil
+}
+
+// ResolveGrantedAppeals resolves the undecided (open or reviewing) appeals of
+// labelActionID as granted by adminDID at now, naming retractActionID as the
+// granting action.
+func (t *moderationTransaction) ResolveGrantedAppeals(ctx context.Context, labelActionID, retractActionID, adminDID string, now time.Time) ([]moderation.GrantedAppeal, error) {
+	rows, err := t.tx.QueryContext(ctx, `
+		UPDATE admin_reports
+		SET status = 'resolved', appeal_outcome = 'granted', resolved_by = $3,
+		    resolved_at = $4, granted_by_action_id = $2
+		WHERE reason = 'appeal' AND status IN ('open', 'reviewing') AND appealed_action_id = $1
+		RETURNING id, reporter_did
+	`, labelActionID, retractActionID, adminDID, now)
+	if err != nil {
+		return nil, fmt.Errorf("resolving appeals granted by retracting label action %s: %w", labelActionID, err)
+	}
+	defer rows.Close()
+	var granted []moderation.GrantedAppeal
+	for rows.Next() {
+		var appeal moderation.GrantedAppeal
+		if err := rows.Scan(&appeal.ID, &appeal.AppellantDID); err != nil {
+			return nil, fmt.Errorf("scan appeal granted by retracting label action %s: %w", labelActionID, err)
+		}
+		granted = append(granted, appeal)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate appeals granted by retracting label action %s: %w", labelActionID, err)
+	}
+	return granted, nil
+}
+
+// WriteModerationNotification writes a contentLabeled or appealResolved
+// notification in the mutation's transaction (writeModerationNotificationTx).
+func (t *moderationTransaction) WriteModerationNotification(ctx context.Context, notification moderation.ModerationNotification) error {
+	return writeModerationNotificationTx(ctx, t.tx, t.notificationAuthorityDID, t.notificationBridgeHosts, notification)
+}
+
 func (t *moderationTransaction) InsertAction(ctx context.Context, action moderation.Action) (*moderation.Action, error) {
 	action.ID = moderationActionClock.Next().String()
+	var classificationResultID sql.NullInt64
+	var classificationModelID, classificationPolicyVersion sql.NullString
+	if action.Automatic != nil {
+		classificationResultID = sql.NullInt64{Int64: action.Automatic.ResultID, Valid: true}
+		classificationModelID = sql.NullString{String: action.Automatic.ModelID, Valid: true}
+		classificationPolicyVersion = sql.NullString{String: action.Automatic.PolicyVersion, Valid: true}
+	}
 	// Postgres timestamps have microsecond precision. Return the same instant
 	// that will be read back, without a monotonic clock or local time zone.
 	action.CreatedAt = action.CreatedAt.UTC().Truncate(time.Microsecond)
@@ -442,14 +558,16 @@ func (t *moderationTransaction) InsertAction(ctx context.Context, action moderat
 		    (id, actor_did, authority_did, scope_kind, scope_community_did,
 		     subject_uri, subject_collection, subject_community_did, observed_cid,
 		     action, label_value, reason, private_note, reverses_action_id, origin, created_at,
-		     subject_root_uri, expires_at, subject_kind)
+		     subject_root_uri, expires_at, subject_kind,
+		     classification_result_id, classification_model_id, classification_policy_version)
 		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''),
 		        $10, NULLIF($11, ''), NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), $15, $16,
-		        NULLIF($17, ''), $18, NULLIF($19, ''))
+		        NULLIF($17, ''), $18, NULLIF($19, ''), $20, $21, $22)
 	`, action.ID, action.ActorDID, action.AuthorityDID, action.ScopeKind, action.ScopeCommunityDID,
 		action.SubjectURI, action.SubjectCollection, action.SubjectCommunityDID, action.ObservedCID,
 		action.Action, action.LabelValue, action.Reason, action.PrivateNote, action.ReversesActionID,
-		action.Origin, action.CreatedAt, action.SubjectRootURI, action.ExpiresAt, string(action.SubjectKind))
+		action.Origin, action.CreatedAt, action.SubjectRootURI, action.ExpiresAt, string(action.SubjectKind),
+		classificationResultID, classificationModelID, classificationPolicyVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -804,7 +922,7 @@ func (r *ModerationRepository) ListActiveBlockedBlobs(ctx context.Context) ([]im
 
 // BindTransaction binds media reconciliation operations to tx.
 func (r *ModerationRepository) BindTransaction(tx *sql.Tx) moderation.MediaTransaction {
-	return &moderationTransaction{tx: tx}
+	return r.transaction(tx)
 }
 
 // hiddenReasonActionExistsSQL is whether any moderation action on the subject

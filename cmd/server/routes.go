@@ -120,8 +120,10 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterNotificationListRoutes(r, app.notificationListService, app.authMiddleware)
 	routes.RegisterNotificationPreferenceRoutes(r, app.preferencesService, app.authMiddleware)
 	routes.RegisterAdminReportRoutes(r, app.adminReportService, app.authMiddleware)
-	routes.RegisterCommunityReportQueueRoutes(r, app.instanceAdminAuth, app.communityReportQueue,
-		adminreport.NewReportSubjectViewer(app.postService, app.commentService))
+	routes.RegisterCreateReportRoute(r, app.instanceAdminAuth, app.adminReportService, app.labelerServiceAuthValidator)
+	reportSubjectViewer := adminreport.NewReportSubjectViewer(app.postService, app.commentService)
+	routes.RegisterCommunityReportQueueRoutes(r, app.instanceAdminAuth, app.communityReportQueue, reportSubjectViewer)
+	routes.RegisterAppealQueueRoutes(r, app.instanceAdminAuth, app.appealQueue, reportSubjectViewer)
 	routes.RegisterModerationRoutes(r, app.moderationService, app.instanceAdminAuth)
 	routes.RegisterClassificationAdminRoutes(r, app.classificationReview, app.instanceAdminAuth)
 	routes.RegisterClassificationOperationsRoutes(r, app.classificationReenqueue, app.classificationSummary, app.instanceAdminAuth)

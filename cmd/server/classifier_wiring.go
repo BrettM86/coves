@@ -98,6 +98,8 @@ func (a *application) buildClassifier() error {
 	a.classificationScoreAlerts = scoreAlerts
 	a.classificationScoreAlertService = scoreAlertService
 	a.classificationAuthPause = classification.NewProviderAuthPause()
+	a.classificationAutoLabelResults = a.classificationRepo
+	a.classificationAutoLabelFailures = &classification.AutoLabelFailureCounter{}
 	authPause := a.classificationAuthPause
 	repository := a.classificationRepo
 	a.newClassificationWorker = func(options ...classification.WorkerOption) *classification.Worker {
@@ -106,21 +108,23 @@ func (a *application) buildClassifier() error {
 			classification.WithProviderAuthPause(authPause),
 		}, options...)
 		return classification.NewWorker(repository, client, policy, classification.WorkerConfig{
-			Evaluation:      evaluation,
-			Concurrency:     cfg.Concurrency,
-			BatchSize:       cfg.Concurrency * classifierBatchesPerConcurrency,
-			TextCharLimit:   cfg.TextCharLimit,
-			AttemptLimit:    cfg.AttemptLimit,
-			RetryBaseDelay:  cfg.RetryBaseDelay,
-			PendingDeferral: cfg.PendingDeferral,
-			DailyRequestCap: cfg.DailyRequestCap,
-			RequestTimeout:  classifierRequestTimeout,
+			Evaluation:       evaluation,
+			Concurrency:      cfg.Concurrency,
+			BatchSize:        cfg.Concurrency * classifierBatchesPerConcurrency,
+			TextCharLimit:    cfg.TextCharLimit,
+			AttemptLimit:     cfg.AttemptLimit,
+			RetryBaseDelay:   cfg.RetryBaseDelay,
+			PendingDeferral:  cfg.PendingDeferral,
+			DailyRequestCap:  cfg.DailyRequestCap,
+			RequestTimeout:   classifierRequestTimeout,
+			AutoLabelEnabled: cfg.AutoLabelEnabled,
 		}, time.Now, slog.Default(), options...)
 	}
 	slog.Info("content classifier enabled", "policy_version", policy.Version,
 		"text_model_id", cfg.TextModelID, "image_model_id", cfg.ImageModelID, "daily_request_cap", cfg.DailyRequestCap,
 		"worker_interval", cfg.WorkerInterval, "concurrency", cfg.Concurrency,
-		"score_alerts", cfg.ScoreAlerts, "score_alert_sweep_interval", cfg.ScoreAlertSweepInterval)
+		"score_alerts", cfg.ScoreAlerts, "score_alert_sweep_interval", cfg.ScoreAlertSweepInterval,
+		"auto_label_enabled", cfg.AutoLabelEnabled)
 	return nil
 }
 
@@ -161,26 +165,42 @@ func (a *application) buildClassificationOperations() error {
 	if a.classificationAuthPause != nil {
 		metricsOptions = append(metricsOptions, classification.WithMetricsProviderAuthPause(a.classificationAuthPause))
 	}
+	if a.classificationAutoLabelFailures != nil {
+		metricsOptions = append(metricsOptions, classification.WithMetricsAutoLabelFailures(a.classificationAutoLabelFailures))
+	}
 	a.classificationMetrics = classification.NewMetricsService(
 		postgresRepo.NewClassificationMetricsRepository(a.db), evaluation, time.Now, metricsOptions...)
 	return nil
 }
 
 // buildClassificationWorker builds the classification worker once the image
-// proxy exists, so the worker reads images through the proxy as a viewer
-// would. With the proxy disabled the worker has no image fetcher and counts
-// every image as skipped.
+// proxy and the moderation service exist, so the worker reads images through
+// the proxy as a viewer would and, with CLASSIFIER_AUTO_LABEL_ENABLED, applies
+// automatic labels through moderation. With the proxy disabled the worker has
+// no image fetcher and counts every image as skipped, so nothing is
+// automatically labelled.
 func (a *application) buildClassificationWorker() {
 	if a.newClassificationWorker == nil {
 		return
 	}
+	var options []classification.WorkerOption
 	if a.imageProxyService == nil {
 		slog.Warn("content classifier: image proxy disabled, images will be counted as skipped and not classified, and questions that require an image will not be asked")
-		a.classificationWorker = a.newClassificationWorker()
-		return
+	} else {
+		options = append(options,
+			classification.WithImageFetcher(classification.NewProxyImageFetcher(a.imageProxyService, a.identityResolver)))
 	}
-	a.classificationWorker = a.newClassificationWorker(
-		classification.WithImageFetcher(classification.NewProxyImageFetcher(a.imageProxyService, a.identityResolver)))
+	if a.cfg != nil && a.cfg.Classifier.AutoLabelEnabled {
+		if a.moderationService == nil || a.classificationAutoLabelResults == nil {
+			slog.Error("content classifier: automatic labels enabled but the moderation service is not built; nothing will be labelled",
+				"error_code", "auto_label_not_wired")
+		} else {
+			options = append(options, classification.WithAutoLabeler(
+				classification.NewModerationAutoLabeler(a.classificationAutoLabelResults, a.moderationService),
+				a.classificationAutoLabelFailures))
+		}
+	}
+	a.classificationWorker = a.newClassificationWorker(options...)
 }
 
 // startClassifierJob runs the classification worker every interval, each run

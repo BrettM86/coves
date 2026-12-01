@@ -171,6 +171,10 @@ PRD chunk 6, the offline comparison (D15), is not built.
 - **Partial results are verdictable** and count toward precision and recall like any result; the list view flags them.
 - **Pause on a refused Cloudflare token.** The client maps 401 and 403 to `provider_auth`. The worker spends no attempt and records no failure, gives back every claim of the run, sends no further request that run (a concurrent job checks the pause before reserving its request), logs once per pause at Error with `code=provider_auth` and `http_status`, and claims nothing until the pause ends: 5 minutes, doubled per refusal after a pause up to 1 hour, reset to 5 minutes by the next accepted request. The pause is in memory (`ProviderAuthPause`), shared by the worker and the metrics; `getClassificationMetrics` answers `authPausedUntil` while it holds. A restart clears it.
 
+### Phase 3: automatic NSFW labels
+
+Built behind `CLASSIFIER_AUTO_LABEL_ENABLED` (default off). Images only: a post or comment result with at least one image sent and `sexual_explicit` or `sexual_suggestive` at 0.6 or more gets the instance NSFW label, applied by the instance DID and attributed to the result (migration 105). There is no hourly limit and no automatic retraction. Rules and operations are in [MODERATION.md](MODERATION.md) § Automatic NSFW labels.
+
 ### Notes for maintainers
 
 - Migrations: 094 `community_nsfw_flag_events` and `community_signal_digest_marker`; 095 `classification_jobs`, `classification_results` and `classification_usage`; 096 `classification_job_batches`; 097 `classification_verdicts`; 098 `classification_score_alerts`; 099 `classification_jobs.deferral_count`; 100 `classification_results.partial`.

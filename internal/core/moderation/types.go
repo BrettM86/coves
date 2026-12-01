@@ -232,4 +232,7 @@ type Config struct {
 	BridgeTrust BridgeCommunityTrust
 	// LabelSigningKey signs the labels decisions publish; nil disables publication.
 	LabelSigningKey atcrypto.PrivateKey
+	// AutoLabelPreChecks run in order inside each AutoLabelContent
+	// transaction; production registers RetractedLabelSuppression.
+	AutoLabelPreChecks []AutoLabelPreCheck
 }

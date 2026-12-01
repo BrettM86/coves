@@ -143,10 +143,11 @@ type declaredRoute struct {
 	// address and a distinct viewer DID.
 	rateLimit int
 
-	// limiterInsideHandler marks the one route whose limiter is not registered
+	// limiterInsideHandler marks the route whose limiter is not registered
 	// as middleware but wrapped around the handler value itself
 	// (aggregator.go:53). The chain-based assertions cannot see it, so it is
-	// excluded from them and covered by its own test.
+	// excluded from them and covered by its own test. createReport sets it
+	// too: its two limiters are covered by TestCreateReportRouteRateLimitsPerDID.
 	limiterInsideHandler bool
 }
 
@@ -265,6 +266,13 @@ var declaredRoutes = []declaredRoute{
 	// RegisterAdminReportRoutes — social.coves.admin.*
 	{http.MethodPost, "/xrpc/social.coves.admin.submitReport", authRequired, 10, false},
 
+	// RegisterCreateReportRoute — the standard atProto report procedure, the
+	// appeal intake for instance labels. 120 per address, sized for one PDS proxying all of its authors; the
+	// per-DID 10/min budget after authentication is
+	// TestCreateReportRouteRateLimitsPerDID. Exempt from the one-limiter budget
+	// check: its chain holds both limiters, which TestCreateReportRouteRateLimitsPerDID guards.
+	{http.MethodPost, "/xrpc/com.atproto.moderation.createReport", authRequired, 120, true},
+
 	// RegisterModerationRoutes — public log and instance-admin state, history and mutations.
 	{http.MethodGet, "/xrpc/social.coves.moderation.listActions", authNone, 0, false},
 	{http.MethodGet, "/xrpc/social.coves.moderation.listAdminActions", authRequired, 0, false},
@@ -277,6 +285,10 @@ var declaredRoutes = []declaredRoute{
 	{http.MethodPost, "/xrpc/social.coves.moderation.unbanAccount", authRequired, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.moderation.removeCommunity", authRequired, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.moderation.restoreCommunity", authRequired, 0, false},
+
+	// RegisterAppealQueueRoutes — the instance admins' appeal queue and denial.
+	{http.MethodGet, "/xrpc/social.coves.moderation.listAppeals", authRequired, 0, false},
+	{http.MethodPost, "/xrpc/social.coves.moderation.denyAppeal", authRequired, 0, false},
 
 	// RegisterLabelRoutes — the standard atProto label query. Public by design:
 	// any AppView or client may read the instance's signed labels.
@@ -495,7 +507,9 @@ var theRouter = sync.OnceValue(func() builtRouter {
 	RegisterUserBlockRoutes(mux, unreachableUserBlockService{}, auth)
 	RegisterCommentRoutes(mux, nil, auth)
 	RegisterAdminReportRoutes(mux, nil, auth)
+	RegisterCreateReportRoute(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), nil)
 	RegisterModerationRoutes(mux, nil, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil))
+	RegisterAppealQueueRoutes(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), nil, nil)
 	RegisterLabelRoutes(mux, nil)
 	RegisterLabelStreamRoutes(mux, nil)
 	RegisterViewerAuthorityRoute(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), moderation.NewAllowlistAuthority(nil))
@@ -794,7 +808,7 @@ func TestRoutes_BudgetsMatchTheDeclaration(t *testing.T) {
 
 	for _, route := range declaredRoutes {
 		if route.limiterInsideHandler {
-			continue // TestRoutes_AggregatorRegisterBudget
+			continue // TestRoutes_AggregatorRegisterBudget, TestCreateReportRouteRateLimitsPerDID
 		}
 		key := routeKey{method: route.method, path: route.path}
 		chain, registered := actual[key]

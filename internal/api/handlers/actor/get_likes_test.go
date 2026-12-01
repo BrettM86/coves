@@ -324,7 +324,7 @@ func TestGetLikesHandler(t *testing.T) {
 			},
 			wantBody: []string{
 				// the liked comment: the viewer's vote, instance and community moderation
-				`"viewer":{"vote":"up","voteUri":"` + likedCommentVoteURI + `","moderation":["remove"],"communityModeration":["remove","ban-author"]}`,
+				`"viewer":{"vote":"up","voteUri":"` + likedCommentVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","ban-author"]}`,
 				// its root post: the viewer's vote, instance and community moderation
 				`"viewer":{"vote":"up","voteUri":"` + likedCommentRootVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","ban-author"],"saved":false}`,
 				// the root post's blob ref projected to a URL

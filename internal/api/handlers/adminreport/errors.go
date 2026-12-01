@@ -27,6 +27,27 @@ var errorMapper = xrpc.NewMapper("adminreport",
 	xrpc.Sentinel(adminreports.ErrReporterErased, http.StatusUnauthorized, "AuthRequired",
 		"Authentication required"),
 
+	// Appeal refusals (com.atproto.moderation.createReport).
+	xrpc.SentinelDetail(adminreports.ErrInvalidAppeal, http.StatusBadRequest, "InvalidRequest"),
+	xrpc.Sentinel(adminreports.ErrSubjectNotIndexed, http.StatusBadRequest, "InvalidRequest",
+		"The appealed subject is not indexed by this instance"),
+	xrpc.Sentinel(adminreports.ErrNotSubjectAuthor, http.StatusForbidden, "NotSubjectAuthor",
+		"Only the author of the subject can appeal its label"),
+	xrpc.Sentinel(adminreports.ErrNoActiveLabel, http.StatusBadRequest, "NoActiveLabel",
+		"The subject has no active label from this instance to appeal"),
+	xrpc.Sentinel(adminreports.ErrSubjectChanged, http.StatusBadRequest, "SubjectChanged",
+		"The subject has changed since the given CID"),
+	xrpc.Sentinel(adminreports.ErrAppealAlreadyOpen, http.StatusBadRequest, "AppealAlreadyOpen",
+		"An appeal for this subject is already open"),
+	xrpc.Sentinel(adminreports.ErrAlreadyAppealed, http.StatusBadRequest, "AlreadyAppealed",
+		"This version of the subject has already been appealed"),
+
+	// Appeal decisions (social.coves.moderation.denyAppeal).
+	xrpc.Sentinel(adminreports.ErrAppealNotFound, http.StatusBadRequest, "AppealNotFound",
+		"No appeal has the given appealId"),
+	xrpc.Sentinel(adminreports.ErrAppealAlreadyResolved, http.StatusConflict, "AppealAlreadyResolved",
+		"The appeal was already decided"),
+
 	xrpc.Match(adminreports.IsNotFound, http.StatusNotFound,
 		"NotFound", "Report not found"),
 

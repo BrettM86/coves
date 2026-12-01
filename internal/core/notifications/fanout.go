@@ -500,6 +500,19 @@ func FanoutCommunityInvitation(ctx context.Context, lookups Lookups, inviterDID,
 	}}, nil
 }
 
+// ModerationOutcomeRecipientAllowed reports whether the recipient rules allow
+// a contentLabeled or appealResolved notification to recipientDID: indexed,
+// not erased, not an aggregator, not on a trusted-bridge PDS. These reasons
+// have no actor, so blocks do not apply.
+func ModerationOutcomeRecipientAllowed(ctx context.Context, lookups Lookups, bridgeHosts BridgeHostChecker, recipientDID string) (bool, error) {
+	allowed, err := notificationAllowedRecipients(ctx, lookups, bridgeHosts, "", []string{recipientDID})
+	if err != nil {
+		return false, err
+	}
+	_, ok := allowed[recipientDID]
+	return ok, nil
+}
+
 // FanoutCommunityReport returns the communityReport group intents for a new
 // report by reporterDID in communityDID's queue: one per distinct candidate
 // other than the reporter that the recipient rules allow (indexed, not erased,

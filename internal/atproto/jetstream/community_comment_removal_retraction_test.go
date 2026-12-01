@@ -114,7 +114,7 @@ func TestCommunityCommentRemoval_Retraction(t *testing.T) {
 			revs := increasingTIDs(t, 4)
 			moderator := moderation.NewService(
 				moderation.NewRepositorySubjectReader(postgres.NewPostRepository(f.db), postgres.NewCommentRepository(f.db)),
-				postgres.NewModerationRepository(f.db),
+				postgres.NewModerationRepository(f.db, "", nil),
 				moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 			)
 			adminDID := fixtures.DID(testkit.UniqueIDWithPrefix(t, "ccradmin"))

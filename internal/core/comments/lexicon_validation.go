@@ -6,8 +6,13 @@ import (
 
 	"Coves/internal/atproto/embedblobs"
 	"Coves/internal/atproto/embedimages"
+	coreerrors "Coves/internal/core/errors"
 	"Coves/internal/validation"
 )
+
+// validSelfLabelValues are the self-label values a comment written through
+// this AppView may carry, the same set posts accept.
+var validSelfLabelValues = map[string]bool{"nsfw": true, "spoiler": true, "violence": true}
 
 // canonicalizeCommentEmbed returns an object embed in the canonical shape the
 // record is written in (embedblobs.CanonicalizeEmbed); a $type naming the wrong
@@ -103,10 +108,19 @@ func (s *commentService) validateCommentEmbed(embed interface{}) error {
 // The embed is checked on its own first, even without a lexicon validator, so
 // an invalid embed is ErrInvalidEmbed (or ErrTooManyImages) whatever else is
 // wrong. With a valid embed and a validator, any remaining lexicon failure of
-// the record is ErrInvalidRecord.
+// the record is ErrInvalidRecord. A self-label value outside
+// validSelfLabelValues is a ValidationError on field "labels".
 func (s *commentService) validateCommentRecord(record CommentRecord) error {
 	if err := s.validateCommentEmbed(record.Embed); err != nil {
 		return err
+	}
+	if record.Labels != nil {
+		for _, label := range record.Labels.Values {
+			if !validSelfLabelValues[label.Val] {
+				return coreerrors.NewValidationError("labels",
+					fmt.Sprintf("unknown content label: %s (valid: nsfw, spoiler, violence)", label.Val))
+			}
+		}
 	}
 	if s.lexiconValidator == nil {
 		return nil
