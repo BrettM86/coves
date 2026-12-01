@@ -9,7 +9,7 @@ Discover Hot shows every viewer the same order. A viewer who opens the app once 
 Two rules fix this for signed-in viewers on Discover Hot only:
 
 1. **Seen posts are removed.** A post the viewer has seen does not come back in Discover Hot.
-2. **Time away does not count against a post.** The hours a viewer was absent, up to 20, are subtracted from a post's age before decay.
+2. **Time away does not count against a post.** The hours a viewer was absent, up to 12 (20 before 2026-11-30), are subtracted from a post's age before decay.
 
 A viewer who is always around gets today's ranking minus what they have seen. A viewer returning after a day gets the best posts they missed first.
 
@@ -102,7 +102,7 @@ At request time `now`, in one atomic `INSERT ... ON CONFLICT ... DO UPDATE`:
 
 | State | Change |
 | --- | --- |
-| No row (first visit, and every viewer at deploy) | Insert `session_start = now`, `last_request_at = now`, `previous_session_end = now - 20 h` |
+| No row (first visit, and every viewer at deploy) | Insert `session_start = now`, `last_request_at = now`, `previous_session_end = now - 12 h` (20 h before 2026-11-30) |
 | `now - last_request_at <= 30 min` | `last_request_at = now`, at most once a minute |
 | `now - last_request_at > 30 min` | `previous_session_end = last_request_at`, `session_start = now`, `last_request_at = now` |
 
@@ -114,13 +114,13 @@ At snapshot build, for a candidate with score at least 0:
 
 ```text
 away     = [previous_session_end, session_start]
-credit   = min(20 h, length of the overlap of [created_at, T] with away)
+credit   = min(12 h, length of the overlap of [created_at, T] with away)
 age_eff  = max(age - credit, 0)
 rank     = (1 + adjustment * ln(1 + score) + hosted_bonus) / (age_eff + 2)^0.8
 ```
 
 - `T` is the snapshot's ranking time. Credit depends only on the session row, which is fixed for the whole session, so rebuilding a snapshot mid-session does not cancel a catch-up.
-- A first visit uses the same formula with a 20-hour away window, so a post 5 hours old gets 5 hours of credit, not 20.
+- A first visit uses the same formula with a 12-hour away window, so a post 5 hours old gets 5 hours of credit, not 12.
 - `age_eff` is clamped at 0 before the power, so the rank stays finite.
 - Negative-score posts get no credit, so credit never pushes a downvoted post further down.
 - Only the latest absence counts. A post missed in one absence and not reached in the next session decays normally from then on.
@@ -155,8 +155,8 @@ Backend deploys before the clients. Chunks 3 and 4 are safe to deploy before any
 ## Risks
 
 - Away credit lifts old high-vote posts, which are mostly bridged. The simulation checks the hosted share.
-- If 5,000 candidates cover much less than 20 hours, the catch-up is shorter than the cap and the bound needs raising, with its snapshot build cost.
-- On deploy day every signed-in viewer is a first visit and gets a 20-hour catch-up.
+- If 5,000 candidates cover much less than the 12-hour cap, the catch-up is shorter than the cap and the bound needs raising, with its snapshot build cost.
+- On deploy day every signed-in viewer is a first visit and gets a 12-hour catch-up.
 - Version 4 invalidates outstanding Discover Hot cursors once; clients restart from page one.
 - Released mobile builds report nothing until a store release.
 - This starts storing per-viewer viewing history for 7 days.
@@ -167,7 +167,7 @@ Backend deploys before the clients. Chunks 3 and 4 are safe to deploy before any
 
 1. Seen means client-reported impressions, not server-served pages.
 2. Seen posts are removed from Discover Hot, not demoted.
-3. Away credit is capped at 20 hours, to be tuned.
+3. Away credit is capped at 20 hours, to be tuned. Bretton lowered the cap to 12 hours on 2026-11-30, before deploy, to make the change less drastic and tune from there.
 4. Seen is collected on Discover, Home and community feeds; reporting stays optional in the lexicon and for clients.
 5. Discover Hot changes in place.
 6. The floor is the existing 5,000-candidate bound; no tighter floor for now.
@@ -219,7 +219,7 @@ Unapproved scope proposals: an erasure lock-wait race test for the session write
 
 ### Simulation result for the decision
 
-The PRD's "7 to 8 hosted in the first 50 today" no longer holds. The candidate window is now about 4.7 days after the lemmy.world bridge, and version 3 gives 0 to 2 hosted posts in the first 50. The 20-hour returning viewer's first 50 has 0 hosted posts under every stand-in key and at the 3.0 maximum. Details are in [FEEDS.md](FEEDS.md#version-4-simulation-2026-11-30). Bretton kept the away-credit cap at 20 hours on 2026-11-30. Hosted-community visibility for returning viewers (0 of the first 50 in the simulation) was addressed by the hosted floor (below).
+The PRD's "7 to 8 hosted in the first 50 today" no longer holds. The candidate window is now about 4.7 days after the lemmy.world bridge, and version 3 gives 0 to 2 hosted posts in the first 50. The 20-hour returning viewer's first 50 has 0 hosted posts under every stand-in key and at the 3.0 maximum. Details are in [FEEDS.md](FEEDS.md#version-4-simulation-2026-11-30). Bretton kept the away-credit cap at 20 hours on 2026-11-30, then later that day lowered it to 12 hours to make the change less drastic (algorithm version stays 4, never deployed); the 12-hour simulation is in [FEEDS.md](FEEDS.md#12-hour-cap-simulation-2026-12-01). Hosted-community visibility for returning viewers (0 of the first 50 in the simulation) was addressed by the hosted floor (below).
 
 ### Hosted floor (2026-11-30)
 

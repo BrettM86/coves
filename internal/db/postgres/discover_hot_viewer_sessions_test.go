@@ -125,7 +125,7 @@ const firstVisitCreditedRank = 0.5743491774985175
 const firstVisitCreditedRankTolerance = 1e-3
 
 // B2: a viewer with no session row gets one on their first successful
-// (terminal) page, with the 20 h first-visit away window, and the snapshot that
+// (terminal) page, with the 12 h first-visit away window, and the snapshot that
 // request builds already ranks with that window.
 func TestDiscoverRepo_HotFirstVisitCreatesSessionAndCreditsTheBuild(t *testing.T) {
 	t.Parallel()
@@ -151,8 +151,8 @@ func TestDiscoverRepo_HotFirstVisitCreatesSessionAndCreditsTheBuild(t *testing.T
 	require.True(t, exists, "a successful first visit creates the viewer's session row")
 	assertWithinBracket(t, row.sessionStart, before, after, "session_start")
 	assertSameTime(t, row.sessionStart, row.lastRequestAt, "last_request_at equals session_start on a first visit")
-	assertSameTime(t, row.sessionStart.Add(-20*time.Hour), row.previousSessionEnd,
-		"previous_session_end is 20 h before session_start on a first visit")
+	assertSameTime(t, row.sessionStart.Add(-12*time.Hour), row.previousSessionEnd,
+		"previous_session_end is 12 h before session_start on a first visit")
 
 	snapshot := readPersistedDiscoverHotSnapshot(t, db, viewer)
 	assertSameTime(t, snapshot.rankingTime, row.sessionStart, "session_start is the build's ranking time")
@@ -402,11 +402,11 @@ func TestGetFeedDiscoverHot_EntryPathsRecordViewerSession(t *testing.T) {
 }
 
 // discoverHotAwayCreditCap is the most away credit a post can receive.
-const discoverHotAwayCreditCap = 20 * time.Hour
+const discoverHotAwayCreditCap = 12 * time.Hour
 
 // expectedAwayCredit is the part of a post's life, [createdAt, rankingTime],
 // that falls inside the away window [previousSessionEnd, sessionStart],
-// capped at 20 h. It is computed from timestamps read back from the database.
+// capped at 12 h. It is computed from timestamps read back from the database.
 func expectedAwayCredit(createdAt, rankingTime time.Time, session discoverHotSession) time.Duration {
 	start, end := createdAt, rankingTime
 	if session.previousSessionEnd.After(start) {

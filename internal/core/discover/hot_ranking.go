@@ -31,7 +31,7 @@ const (
 const (
 	// DiscoverHotAwayCreditCap bounds how much of a post's age one absence can
 	// forgive. It is also the length of a first visit's away window.
-	DiscoverHotAwayCreditCap = 20 * time.Hour
+	DiscoverHotAwayCreditCap = 12 * time.Hour
 	// DiscoverHotSessionGap is the request gap after which a viewer's next
 	// Discover Hot request starts a new session.
 	DiscoverHotSessionGap = 30 * time.Minute
