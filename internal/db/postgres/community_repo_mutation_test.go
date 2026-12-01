@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -484,44 +485,124 @@ func TestCommunityRepo_SearchReturnsEverySubstringMatch(t *testing.T) {
 		results, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: tc.query, Limit: 100})
 		require.NoError(t, err)
 		assert.Contains(t, communityNames(results), tc.want, "query %q", tc.query)
-		assert.Equal(t, total, len(results),
+		assert.Equal(t, len(results), total,
 			"query %q: the total must count exactly the rows pagination can reach", tc.query)
 		assert.NotContains(t, communityNames(results), "woodworking", "query %q", tc.query)
 	}
 }
 
-// TestCommunityRepo_SearchRanksNameMatchesAboveDescriptionMatches checks that
-// relaxing the similarity filter did not bury the community the user typed.
-func TestCommunityRepo_SearchRanksNameMatchesAboveDescriptionMatches(t *testing.T) {
+// TestCommunityRepo_SearchRanking pins each rank tier with fixtures whose
+// trigram similarity orders them the other way, so the test fails if a tier
+// is dropped and similarity alone decides.
+func TestCommunityRepo_SearchRanking(t *testing.T) {
+	t.Parallel()
+
+	type fixture struct{ name, displayName, description string }
+	cases := []struct {
+		label    string
+		query    string
+		fixtures []fixture
+		want     []string
+	}{
+		{
+			// chessy's description "chess" is an exact similarity hit, chess's
+			// "the game of kings" scores nothing; the exact name still wins.
+			label: "exact name above a closer description",
+			query: "chess",
+			fixtures: []fixture{
+				{"chess", "", "the game of kings"},
+				{"chessy", "", "chess"},
+			},
+			want: []string{"chess", "chessy"},
+		},
+		{
+			// speedchess's description is exactly the query, chessvariants's is
+			// unrelated; the name prefix still wins.
+			label: "name prefix above a name containing the query",
+			query: "chess",
+			fixtures: []fixture{
+				{"chessvariants", "", "fairy pieces and odd boards"},
+				{"speedchess", "", "chess"},
+			},
+			want: []string{"chessvariants", "speedchess"},
+		},
+		{
+			label: "exact display name above a name prefix",
+			query: "chess",
+			fixtures: []fixture{
+				{"chessvariants", "", "chess"},
+				{"xyz", "Chess", ""},
+			},
+			want: []string{"xyz", "chessvariants"},
+		},
+		{
+			// boardgames's description is short and mostly the query, so it
+			// outscores rookiechessclub on similarity; the name match still wins.
+			label: "name substring above a description-only match",
+			query: "chess",
+			fixtures: []fixture{
+				{"rookiechessclub", "", "beginners welcome"},
+				{"boardgames", "", "chess"},
+			},
+			want: []string{"rookiechessclub", "boardgames"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			repo := NewCommunityRepository(testkit.DB(t), credentialciphertest.Fixed())
+			for _, f := range tc.fixtures {
+				_, err := repo.Create(ctx, &communities.Community{
+					DID: "did:plc:rank-" + f.name, Handle: "c-" + f.name + ".coves.social",
+					Name: f.name, DisplayName: f.displayName, Description: f.description,
+					OwnerDID: "did:web:coves.social", CreatedByDID: "did:plc:searchcreator",
+					HostedByDID: "did:web:coves.social", Visibility: "public",
+					CreatedAt: time.Now(), UpdatedAt: time.Now(),
+				})
+				require.NoError(t, err)
+			}
+
+			results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: tc.query, Limit: 10})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, communityNames(results))
+		})
+	}
+}
+
+// TestCommunityRepo_SearchTreatsLikeWildcardsLiterally: the query is a
+// substring, not a LIKE pattern. Before the similarity filter was removed it
+// hid this; without escaping, "%" would match and count every community.
+func TestCommunityRepo_SearchTreatsLikeWildcardsLiterally(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	repo := NewCommunityRepository(testkit.DB(t), credentialciphertest.Fixed())
 
-	for _, fixture := range []struct {
-		name, description string
-		members           int
-	}{
-		{"chess", "the game of kings", 0},
-		{"boardgames", "chess, go, catan and everything else on a table", 40},
-		{"chessvariants", "fairy pieces and odd boards", 5},
-	} {
-		created, err := repo.Create(ctx, &communities.Community{
-			DID: "did:plc:rank-" + fixture.name, Handle: "c-" + fixture.name + ".coves.social",
-			Name: fixture.name, Description: fixture.description,
-			OwnerDID: "did:web:coves.social", CreatedByDID: "did:plc:searchcreator",
+	for i, name := range []string{"dnd_5e", "dnd-5e", "plain"} {
+		_, err := repo.Create(ctx, &communities.Community{
+			DID: fmt.Sprintf("did:plc:wild%d", i), Handle: fmt.Sprintf("c-wild%d.coves.social", i),
+			Name: name, OwnerDID: "did:web:coves.social", CreatedByDID: "did:plc:searchcreator",
 			HostedByDID: "did:web:coves.social", Visibility: "public",
 			CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		})
 		require.NoError(t, err)
-		for i := 0; i < fixture.members; i++ {
-			require.NoError(t, repo.IncrementMemberCount(ctx, created.DID))
-		}
 	}
 
-	results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Limit: 10})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"chess", "chessvariants", "boardgames"}, communityNames(results),
-		"exact name, then name prefix, then description-only, whatever the member counts")
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"%", []string{}},
+		{"_", []string{"dnd_5e"}},
+		{"dnd_5e", []string{"dnd_5e"}},
+		{`\`, []string{}},
+	} {
+		results, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: tc.query, Limit: 10})
+		require.NoError(t, err, "query %q", tc.query)
+		assert.Equal(t, tc.want, communityNames(results), "query %q", tc.query)
+		assert.Len(t, tc.want, total, "query %q", tc.query)
+	}
 }
 
 func communityNames(list []*communities.Community) []string {

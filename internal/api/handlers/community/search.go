@@ -24,7 +24,7 @@ func NewSearchHandler(service communities.Service, repo communities.Repository) 
 	}
 }
 
-// HandleSearch searches communities by name/description
+// HandleSearch searches communities by name, display name or description
 // GET /xrpc/social.coves.community.search?q={query}&limit={n}&cursor={offset}
 func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

@@ -1017,11 +1017,15 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 // low similarity, so those communities were unfindable by search while the
 // total still counted them. Similarity now only orders results.
 func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.SearchCommunitiesRequest) ([]*communities.Community, int, error) {
+	// $1 is a LIKE pattern with %, _ and \ escaped, so "50%" or "dnd_5e"
+	// match literally and a bare "%" is not a match-everything query. No
+	// COALESCE in the WHERE: NULL ILIKE is NULL, which OR treats as false, and
+	// the bare columns keep the name and description trigram indexes usable.
+	escaped := escapeLikePattern(req.Query)
 	whereClauses := []string{
-		"(name ILIKE '%' || $1 || '%' OR COALESCE(display_name, '') ILIKE '%' || $1 || '%' " +
-			"OR COALESCE(description, '') ILIKE '%' || $1 || '%')",
+		"(name ILIKE $1 OR display_name ILIKE $1 OR description ILIKE $1)",
 	}
-	args := []interface{}{req.Query}
+	args := []interface{}{"%" + escaped + "%"}
 	argCount := 2
 
 	if req.Visibility != "" {
@@ -1049,7 +1053,8 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 	// Ranking, most significant first: exact name or display name, then a name
 	// or display name that starts with the query, then one that contains it
 	// (a description-only match ranks below all of those), then trigram
-	// similarity, then size. id last keeps OFFSET pages stable.
+	// similarity, then size (subscriber_count is the maintained counter). id
+	// last keeps OFFSET pages stable.
 	query := fmt.Sprintf(`
 		SELECT id, did, handle, name, display_name, description, description_facets,
 			avatar_cid, banner_cid, owner_did, created_by_did, hosted_by_did,
@@ -1058,19 +1063,21 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 			federated_from, federated_id, created_at, updated_at,
 			record_uri, record_cid, pds_url, origin,
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
-			GREATEST(similarity(name, $1), similarity(COALESCE(display_name, ''), $1))
-				+ similarity(COALESCE(description, ''), $1) AS relevance
+			GREATEST(similarity(name, $%[2]d), similarity(COALESCE(display_name, ''), $%[2]d))
+				+ similarity(COALESCE(description, ''), $%[2]d) AS relevance
 		FROM communities
-		%s
+		%[1]s
 		ORDER BY
-			(lower(name) = lower($1) OR lower(COALESCE(display_name, '')) = lower($1)) DESC,
-			(name ILIKE $1 || '%%' OR COALESCE(display_name, '') ILIKE $1 || '%%') DESC,
-			(name ILIKE '%%' || $1 || '%%' OR COALESCE(display_name, '') ILIKE '%%' || $1 || '%%') DESC,
-			relevance DESC, member_count DESC, id ASC
-		LIMIT $%d OFFSET $%d`,
-		whereClause, argCount, argCount+1)
+			(lower(name) = lower($%[2]d) OR lower(COALESCE(display_name, '')) = lower($%[2]d)) DESC,
+			(name ILIKE $%[3]d OR COALESCE(display_name, '') ILIKE $%[3]d) DESC,
+			(name ILIKE $1 OR COALESCE(display_name, '') ILIKE $1) DESC,
+			relevance DESC, subscriber_count DESC, member_count DESC, id ASC
+		LIMIT $%[4]d OFFSET $%[5]d`,
+		whereClause, argCount+3, argCount+4, argCount, argCount+1)
 
-	args = append(args, req.Limit, req.Offset, r.authorityDID)
+	// After the WHERE args: limit, offset, the post-count authority, then the
+	// raw query (similarity and exact match) and the escaped prefix pattern.
+	args = append(args, req.Limit, req.Offset, r.authorityDID, req.Query, escaped+"%")
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
