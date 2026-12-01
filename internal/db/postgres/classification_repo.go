@@ -59,7 +59,7 @@ func NewClassificationRepository(db *sql.DB, instanceDID string) *Classification
 // reset; otherwise it is left as it is. No other terminal job is changed.
 //
 // The repository's age limits apply only to a post or comment by a bridged
-// author (job.Bridged) never queued under this evaluation: one with no job
+// author (job.Bridged) never queued under any evaluation: one with no job
 // other than closed too_old. Such a subject past its kind's limit is not
 // queued: a create or classified-field change records its job closed
 // too_old, any other update does nothing, and its too_old jobs are left as
@@ -83,18 +83,19 @@ func (r *ClassificationRepository) EnqueueInTx(ctx context.Context, tx *sql.Tx, 
 	return enqueueClassificationJobTx(ctx, tx, job, classifiedFieldsChanged)
 }
 
-// classificationSubjectSeenTx reports whether job's subject has a job under
-// its evaluation other than one closed too_old.
+// classificationSubjectSeenTx reports whether job's subject has a job other
+// than one closed too_old, under any evaluation: a subject queued under an
+// earlier policy or model stays seen after the evaluation changes, so its
+// edits are still scored.
 func classificationSubjectSeenTx(ctx context.Context, tx *sql.Tx, job classification.NewJob) (bool, error) {
-	evaluation := job.Evaluation
 	var seen bool
 	if err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
 		    SELECT 1 FROM classification_jobs
-		    WHERE subject_uri = $1 AND policy_version = $2 AND text_model_id = $3 AND image_model_id = $4
+		    WHERE subject_uri = $1
 		      AND NOT (status = '`+classification.StatusClosed+`' AND close_reason IS NOT DISTINCT FROM '`+classification.CloseReasonTooOld+`')
 		)
-	`, job.SubjectURI, evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID).Scan(&seen); err != nil {
+	`, job.SubjectURI).Scan(&seen); err != nil {
 		return false, fmt.Errorf("checking classification jobs of %s: %w", job.SubjectURI, err)
 	}
 	return seen, nil
