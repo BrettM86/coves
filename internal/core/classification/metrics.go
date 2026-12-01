@@ -18,6 +18,13 @@ type JobCounts struct {
 	// ClosedTooOld counts jobs recorded closed because their subject was past
 	// the enqueue age limit.
 	ClosedTooOld int64
+	// WaitingStaleEvaluation counts queued, deferred and retrying jobs under
+	// an evaluation other than the current one, waiting for the
+	// stale-evaluation sweep; zero when the classifier is disabled.
+	WaitingStaleEvaluation int64
+	// ClosedStaleEvaluation counts jobs the stale-evaluation sweep closed
+	// because a policy or model change left them under an old evaluation.
+	ClosedStaleEvaluation int64
 }
 
 // UsageDay is one model's usage on one UTC day.

@@ -33,8 +33,11 @@ func (a *application) startClassificationMaintenanceJobs(ctx context.Context, wa
 	}
 	current := a.classificationEvaluation
 	runTicker(ctx, waitGroup, "classification-stale-evaluation-sweep", classificationStaleSweepInterval, func(ctx context.Context) {
-		requeued, err := repository.RequeueStaleEvaluations(ctx, current, classificationStaleSweepMaxSubjects)
-		logClassificationMaintenance("classification stale-evaluation sweep", "subjects_requeued", requeued, err)
+		sweep, err := repository.RequeueStaleEvaluations(ctx, current, classificationStaleSweepMaxSubjects)
+		logClassificationMaintenance("classification stale-evaluation sweep", err,
+			slog.Int("subjects_relabeled", sweep.Relabeled),
+			slog.Int("subjects_recreated", sweep.Recreated),
+			slog.Int("subjects_closed_not_visible", sweep.ClosedNotVisible))
 	})
 
 	retentionDays := a.cfg.Classifier.ClosedJobRetentionDays
@@ -45,24 +48,33 @@ func (a *application) startClassificationMaintenanceJobs(ctx context.Context, wa
 	retention := time.Duration(retentionDays) * 24 * time.Hour
 	runTicker(ctx, waitGroup, "classification-closed-job-prune", classificationPruneInterval, func(ctx context.Context) {
 		deleted, err := repository.PruneClosedJobs(ctx, current, retention, classificationPruneBatchSize, classificationPruneMaxBatches)
-		logClassificationMaintenance("classification closed-job prune", "jobs_deleted", deleted, err)
+		logClassificationMaintenance("classification closed-job prune", err, slog.Int("jobs_deleted", deleted))
 	})
 }
 
-// logClassificationMaintenance logs one maintenance run's count, or its
-// failure by a fixed code and the Postgres SQLSTATE when there is one: the
-// error can wrap subject detail.
-func logClassificationMaintenance(job, countKey string, count int, err error) {
+// logClassificationMaintenance logs one maintenance run's counts, given as
+// slog.Int attributes, or its failure by a fixed code and the Postgres
+// SQLSTATE when there is one: the error can wrap subject detail. A run that
+// succeeds with every count zero is not logged.
+func logClassificationMaintenance(job string, err error, counts ...slog.Attr) {
+	args := make([]any, 0, len(counts)+4)
+	anyCounted := false
+	for _, count := range counts {
+		args = append(args, count)
+		if count.Value.Int64() > 0 {
+			anyCounted = true
+		}
+	}
 	switch {
 	case err == nil:
-		if count > 0 {
-			slog.Info(job+" completed", countKey, count)
+		if anyCounted {
+			slog.Info(job+" completed", args...)
 		}
 	case errors.Is(err, context.Canceled):
 	case errors.Is(err, context.DeadlineExceeded):
-		slog.Warn(job+" outlasted its interval", countKey, count, "error_code", "classification_maintenance_timed_out")
+		slog.Warn(job+" outlasted its interval", append(args, "error_code", "classification_maintenance_timed_out")...)
 	default:
-		slog.Error(job+" failed", countKey, count, "error_code", "classification_maintenance_failed",
-			"sqlstate", postgresRepo.PostgresSQLState(err))
+		slog.Error(job+" failed", append(args, "error_code", "classification_maintenance_failed",
+			"sqlstate", postgresRepo.PostgresSQLState(err))...)
 	}
 }

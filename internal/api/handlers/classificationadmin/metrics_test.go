@@ -44,6 +44,10 @@ type wireJobCounts struct {
 	ClosedSuperseded int64 `json:"closedSuperseded"`
 	ClosedNotVisible int64 `json:"closedNotVisible"`
 	ClosedTooOld     int64 `json:"closedTooOld"`
+	// WaitingStaleEvaluation and ClosedStaleEvaluation are the stale-evaluation
+	// work: jobs waiting under an earlier evaluation, and jobs the sweep closed.
+	WaitingStaleEvaluation int64 `json:"waitingStaleEvaluation"`
+	ClosedStaleEvaluation  int64 `json:"closedStaleEvaluation"`
 }
 
 type wireUsageDay struct {
@@ -69,7 +73,7 @@ func TestMetricsHandlerOutput(t *testing.T) {
 	service := &metricsServiceFake{metrics: classification.Metrics{
 		Jobs: classification.JobCounts{
 			Queued: 1, Deferred: 2, Retrying: 3, Sent: 4, Failed: 5, ClosedSuperseded: 6, ClosedNotVisible: 7,
-			ClosedTooOld: 8,
+			ClosedTooOld: 8, WaitingStaleEvaluation: 9, ClosedStaleEvaluation: 12,
 		},
 		Usage: []classification.UsageDay{
 			{ModelID: "@cf/cloudflare/clef-flash", Day: "2026-11-12", Requests: 10, InputTokens: 1000},
@@ -86,7 +90,10 @@ func TestMetricsHandlerOutput(t *testing.T) {
 	var output wireMetrics
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &output), "body: %q", response.Body.String())
 	assert.Equal(t, wireMetrics{
-		Jobs: wireJobCounts{Queued: 1, Deferred: 2, Retrying: 3, Sent: 4, Failed: 5, ClosedSuperseded: 6, ClosedNotVisible: 7, ClosedTooOld: 8},
+		Jobs: wireJobCounts{
+			Queued: 1, Deferred: 2, Retrying: 3, Sent: 4, Failed: 5, ClosedSuperseded: 6, ClosedNotVisible: 7, ClosedTooOld: 8,
+			WaitingStaleEvaluation: 9, ClosedStaleEvaluation: 12,
+		},
 		Usage: []wireUsageDay{
 			{ModelID: "@cf/cloudflare/clef-flash", Day: "2026-11-12", Requests: 10, InputTokens: 1000},
 			{ModelID: "@cf/cloudflare/clef", Day: "2026-11-11", Requests: 3, InputTokens: 300},
@@ -99,9 +106,10 @@ func TestMetricsHandlerOutput(t *testing.T) {
 	requireLexiconOutput(t, response, metricsNSID)
 }
 
-// TestMetricsLexiconRequiresClosedTooOld: the lexicon's job counts require
-// closedTooOld, so an output without it does not validate (A5).
-func TestMetricsLexiconRequiresClosedTooOld(t *testing.T) {
+// TestMetricsLexiconRequiresJobCounts: the lexicon's job counts require
+// closedTooOld (A5), waitingStaleEvaluation and closedStaleEvaluation, so an
+// output missing any one of them does not validate.
+func TestMetricsLexiconRequiresJobCounts(t *testing.T) {
 	catalog := lexicon.NewBaseCatalog()
 	require.NoError(t, catalog.LoadDirectory("../../../atproto/lexicon"))
 	body := func(jobs string) map[string]any {
@@ -112,11 +120,26 @@ func TestMetricsLexiconRequiresClosedTooOld(t *testing.T) {
 	}
 
 	assert.NoError(t, validation.ValidateData(catalog, body(`{"queued":0,"deferred":0,"retrying":0,"sent":0,`+
-		`"failed":0,"closedSuperseded":0,"closedNotVisible":0,"closedTooOld":3}`), metricsNSID+"#output", 0),
-		"an output with closedTooOld validates")
-	assert.Error(t, validation.ValidateData(catalog, body(`{"queued":0,"deferred":0,"retrying":0,"sent":0,`+
-		`"failed":0,"closedSuperseded":0,"closedNotVisible":0}`), metricsNSID+"#output", 0),
-		"an output without closedTooOld must not validate")
+		`"failed":0,"closedSuperseded":0,"closedNotVisible":0,"closedTooOld":3,`+
+		`"waitingStaleEvaluation":4,"closedStaleEvaluation":5}`), metricsNSID+"#output", 0),
+		"an output with every job count validates")
+
+	for _, missing := range []struct {
+		field string
+		jobs  string
+	}{
+		{"closedTooOld", `{"queued":0,"deferred":0,"retrying":0,"sent":0,"failed":0,"closedSuperseded":0,` +
+			`"closedNotVisible":0,"waitingStaleEvaluation":4,"closedStaleEvaluation":5}`},
+		{"waitingStaleEvaluation", `{"queued":0,"deferred":0,"retrying":0,"sent":0,"failed":0,"closedSuperseded":0,` +
+			`"closedNotVisible":0,"closedTooOld":3,"closedStaleEvaluation":5}`},
+		{"closedStaleEvaluation", `{"queued":0,"deferred":0,"retrying":0,"sent":0,"failed":0,"closedSuperseded":0,` +
+			`"closedNotVisible":0,"closedTooOld":3,"waitingStaleEvaluation":4}`},
+	} {
+		t.Run("without "+missing.field, func(t *testing.T) {
+			assert.Error(t, validation.ValidateData(catalog, body(missing.jobs), metricsNSID+"#output", 0),
+				"an output without %s must not validate", missing.field)
+		})
+	}
 }
 
 // TestMetricsHandlerReportsTheProviderAuthPause answers authPausedUntil as a

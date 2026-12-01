@@ -20,9 +20,9 @@ import (
 // TestClassificationMaintenanceJobsRunWithTheConfiguredRetention (W1): the
 // maintenance jobs startClassificationMaintenanceJobs starts for the
 // classifier config.Load and buildClassifier produce run their first cycle at
-// startup: the stale-evaluation sweep re-queues a job stranded under an old
-// policy, and the closed-job prune deletes closed jobs older than
-// CLASSIFIER_CLOSED_JOB_RETENTION_DAYS (30 by default); 0 deletes nothing.
+// startup: the stale-evaluation sweep relabels a job stranded under an old
+// policy in place (same id, still queued), and the closed-job prune deletes
+// closed jobs older than CLASSIFIER_CLOSED_JOB_RETENTION_DAYS (30 by default); 0 deletes nothing.
 func TestClassificationMaintenanceJobsRunWithTheConfiguredRetention(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -81,22 +81,36 @@ func TestClassificationMaintenanceJobsRunWithTheConfiguredRetention(t *testing.T
 			})
 
 			testkit.WaitFor(t, 10*time.Second, func() (bool, error) {
-				var status string
-				var reason sql.NullString
-				if err := db.QueryRow(`SELECT status, close_reason FROM classification_jobs WHERE id = $1`, stranded).Scan(&status, &reason); err != nil {
-					return false, err
-				}
-				var requeued int
-				if err := db.QueryRow(`
-					SELECT count(*) FROM classification_jobs
+				var currentIDs []int64
+				rows, err := db.Query(`
+					SELECT id FROM classification_jobs
 					WHERE subject_uri = $1 AND record_cid = 'bafy-stranded-1' AND status = 'queued'
 					  AND policy_version = $2 AND text_model_id = $3 AND image_model_id = $4
-				`, strandedDID, current.PolicyVersion, current.TextModelID, current.ImageModelID).Scan(&requeued); err != nil {
+				`, strandedDID, current.PolicyVersion, current.TextModelID, current.ImageModelID)
+				if err != nil {
 					return false, err
 				}
-				return status == classification.StatusClosed && reason.String == "stale_evaluation" && requeued == 1, nil
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					var id int64
+					if err := rows.Scan(&id); err != nil {
+						return false, err
+					}
+					currentIDs = append(currentIDs, id)
+				}
+				if err := rows.Err(); err != nil {
+					return false, err
+				}
+				var currentJobs int
+				if err := db.QueryRow(`
+					SELECT count(*) FROM classification_jobs
+					WHERE subject_uri = $1 AND policy_version = $2 AND text_model_id = $3 AND image_model_id = $4
+				`, strandedDID, current.PolicyVersion, current.TextModelID, current.ImageModelID).Scan(&currentJobs); err != nil {
+					return false, err
+				}
+				return len(currentIDs) == 1 && currentIDs[0] == stranded && currentJobs == 1, nil
 			}, testkit.WithPollInterval(10*time.Millisecond),
-				testkit.WithDescription("the startup sweep to re-queue the stranded job under the current evaluation"))
+				testkit.WithDescription("the startup sweep to relabel the stranded job in place as the subject's only current job"))
 
 			exists := func(id int64) bool {
 				var found bool

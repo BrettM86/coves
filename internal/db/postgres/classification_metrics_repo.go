@@ -32,6 +32,13 @@ func NewClassificationMetricsRepository(db *sql.DB) *ClassificationMetricsReposi
 // evaluation nil (the classifier is disabled), they cover every non-terminal
 // job; no worker runs then, so the lag grows while any job is due. The
 // terminal counts always cover every evaluation.
+//
+// WaitingStaleEvaluation counts the queued, deferred and retrying jobs under
+// any evaluation other than the given one, due or not: the backlog waiting
+// for the stale-evaluation sweep to move to the current evaluation or close.
+// It is zero with evaluation nil,
+// when no evaluation is current. ClosedStaleEvaluation counts jobs the sweep
+// closed stale_evaluation, under every evaluation.
 func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evaluation *classification.Evaluation, now time.Time) (classification.Metrics, error) {
 	var metrics classification.Metrics
 	var lagSeconds int64
@@ -57,6 +64,8 @@ func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evalu
 		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'superseded'),
 		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'not_visible'),
 		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'too_old'),
+		    COUNT(*) FILTER (WHERE status IN ('queued', 'deferred', 'retrying') AND $2::text IS NOT NULL AND NOT active),
+		    COUNT(*) FILTER (WHERE status = 'closed' AND close_reason = 'stale_evaluation'),
 		    COALESCE(FLOOR(EXTRACT(EPOCH FROM ($1::timestamptz - MIN(next_attempt_at)
 		        FILTER (WHERE status IN ('queued', 'deferred', 'retrying') AND active AND next_attempt_at <= $1)))), 0)::BIGINT,
 		    (SELECT COUNT(*) FROM community_nsfw_flag_events WHERE delivered_at IS NULL),
@@ -72,6 +81,8 @@ func (r *ClassificationMetricsRepository) ReadMetrics(ctx context.Context, evalu
 		&metrics.Jobs.ClosedSuperseded,
 		&metrics.Jobs.ClosedNotVisible,
 		&metrics.Jobs.ClosedTooOld,
+		&metrics.Jobs.WaitingStaleEvaluation,
+		&metrics.Jobs.ClosedStaleEvaluation,
 		&lagSeconds,
 		&metrics.UndeliveredFlagEvents,
 		&metrics.UndeliveredScoreAlerts,

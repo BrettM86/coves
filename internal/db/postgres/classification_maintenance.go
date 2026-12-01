@@ -24,33 +24,44 @@ const classificationStaleEvaluationSQL = `(policy_version <> $1 OR text_model_id
 // transaction holds, and handles each subject in a transaction of its own,
 // locking the subject row before its jobs as the consumers do:
 //
-//   - the subject's current CID is enqueued under current through the shared
-//     enqueue path as a classified-field change, without the age limit (the
-//     subject was already queued); author and community come from the newest
-//     stale job;
-//   - every non-terminal job of the subject under another evaluation is
-//     closed stale_evaluation and its stored batches discarded. The rows, and
-//     any result and score alerts they carry, are kept; an old-evaluation
-//     worker still holding one finds it terminal and stores nothing.
+//   - when the subject's newest stale non-terminal job can be relabeled (see
+//     relabelStaleJobTx), it is moved to the current evaluation in place: it
+//     keeps its id, and so its queue position, its status, due time, counts
+//     and last error, and its stored batches are discarded;
+//   - otherwise the subject's current CID is enqueued under current through
+//     the shared enqueue path as a classified-field change, without the age
+//     limit (the subject was already queued); author and community come from
+//     the newest stale job;
+//   - either way, every other non-terminal job of the subject under another
+//     evaluation is closed stale_evaluation and its stored batches discarded.
+//     The rows, and any result and score alerts they carry, are kept; an
+//     old-evaluation worker still holding one finds it terminal and stores
+//     nothing.
 //
 // A subject whose row is gone or soft-deleted, or whose author is erased,
 // gets nothing enqueued and its stale jobs closed not_visible. A subject
+// with no stale non-terminal job left once its row is locked is left as it
+// is and counted under no outcome. A subject
 // whose transaction fails is rolled back, logged by a fixed code and its
-// SQLSTATE, counted, and skipped; the run continues with the next subject.
-// After the rollback, a separate statement defers that subject's stale
-// non-terminal jobs by setting next_attempt_at an hour ahead, so a subject
-// that keeps failing cannot hold the finder's window and starve the subjects
-// behind it; it is retried once due. A failed deferral is logged by a fixed
-// code and its SQLSTATE and the run continues.
-// It returns how many subjects it closed stale jobs for, and an error only
-// when the finder fails or the context ends. The finder reads at most
-// maxSubjects stale rows that are due (next_attempt_at <= NOW()), oldest due
-// first, so a subject with many stale rows can take a run's whole budget; the
-// next run continues. next_attempt_at of a stale-evaluation job is otherwise
-// unused: workers claim only current-evaluation jobs.
-func (r *ClassificationRepository) RequeueStaleEvaluations(ctx context.Context, current classification.Evaluation, maxSubjects int) (int, error) {
+// SQLSTATE, counted under no outcome, and skipped; the run continues with the
+// next subject. After the rollback, a separate statement defers that
+// subject's stale non-terminal jobs by setting next_attempt_at an hour ahead,
+// so a subject that keeps failing cannot hold the finder's window and starve
+// the subjects behind it; it is retried once due. A failed deferral is logged
+// by a fixed code and its SQLSTATE and the run continues.
+// It returns the subjects it handled per outcome, and an error only when the
+// finder fails or the context ends; on a context error it returns the counts
+// so far. The finder reads at most maxSubjects stale rows that are due
+// (next_attempt_at <= NOW()), oldest due first, so a subject with many stale
+// rows can take a run's whole budget; the next run continues.
+// Workers claim only current-evaluation jobs, so next_attempt_at of a
+// stale-evaluation job is read only by the sweep: the finder selects due
+// jobs, and relabeling refuses a job that is not yet due. A relabeled job
+// keeps its next_attempt_at as its due time under the current evaluation.
+func (r *ClassificationRepository) RequeueStaleEvaluations(ctx context.Context, current classification.Evaluation, maxSubjects int) (StaleEvaluationSweep, error) {
+	var sweep StaleEvaluationSweep
 	if maxSubjects <= 0 {
-		return 0, nil
+		return sweep, nil
 	}
 	type staleSubject struct {
 		uri  string
@@ -67,34 +78,34 @@ func (r *ClassificationRepository) RequeueStaleEvaluations(ctx context.Context, 
 		) stale`,
 		current.PolicyVersion, current.TextModelID, current.ImageModelID, maxSubjects)
 	if err != nil {
-		return 0, fmt.Errorf("finding stale-evaluation classification jobs: %w", err)
+		return sweep, fmt.Errorf("finding stale-evaluation classification jobs: %w", err)
 	}
 	var subjects []staleSubject
 	for rows.Next() {
 		var subject staleSubject
 		if err := rows.Scan(&subject.uri, &subject.kind); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("scanning stale-evaluation classification subject: %w", err)
+			return sweep, fmt.Errorf("scanning stale-evaluation classification subject: %w", err)
 		}
 		subjects = append(subjects, subject)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("reading stale-evaluation classification subjects: %w", err)
+		return sweep, fmt.Errorf("reading stale-evaluation classification subjects: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("reading stale-evaluation classification subjects: %w", err)
+		return sweep, fmt.Errorf("reading stale-evaluation classification subjects: %w", err)
 	}
 
-	requeued, failed := 0, 0
+	failed := 0
 	for _, subject := range subjects {
 		if err := ctx.Err(); err != nil {
-			return requeued, err
+			return sweep, err
 		}
-		closed, err := r.requeueStaleSubject(ctx, current, subject.uri, subject.kind)
+		outcome, err := r.requeueStaleSubject(ctx, current, subject.uri, subject.kind)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return requeued, ctxErr
+				return sweep, ctxErr
 			}
 			// The error can wrap subject detail: log a fixed code and the
 			// SQLSTATE only.
@@ -104,7 +115,7 @@ func (r *ClassificationRepository) RequeueStaleEvaluations(ctx context.Context, 
 				"sqlstate", PostgresSQLState(err))
 			if deferErr := r.deferStaleSubject(ctx, current, subject.uri); deferErr != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return requeued, ctxErr
+					return sweep, ctxErr
 				}
 				slog.Warn("classification stale-evaluation deferral failed for a subject",
 					"error_code", "classification_requeue_defer_failed",
@@ -112,16 +123,56 @@ func (r *ClassificationRepository) RequeueStaleEvaluations(ctx context.Context, 
 			}
 			continue
 		}
-		if closed {
-			requeued++
+		switch outcome {
+		case staleSubjectRelabeled:
+			sweep.Relabeled++
+		case staleSubjectRecreated:
+			sweep.Recreated++
+		case staleSubjectClosedNotVisible:
+			sweep.ClosedNotVisible++
 		}
 	}
 	if failed > 0 {
 		slog.Warn("classification stale-evaluation sweep skipped failing subjects",
 			"error_code", "classification_requeue_subjects_failed", "subjects_failed", failed)
 	}
-	return requeued, nil
+	return sweep, nil
 }
+
+// StaleEvaluationSweep counts the subjects one stale-evaluation sweep
+// handled, by outcome. A subject whose transaction failed, or that another
+// run or writer handled first, is in no count.
+type StaleEvaluationSweep struct {
+	// Relabeled counts subjects whose newest stale job was moved to the
+	// current evaluation in place, keeping its id and queue position.
+	Relabeled int
+	// Recreated counts subjects that took the enqueue path: their current
+	// CID was enqueued under the current evaluation (as a new job, or by
+	// reusing or reopening an existing current job) and their stale jobs
+	// closed stale_evaluation. A subject counts here even when the enqueue
+	// left an existing classified or failed current job as it was.
+	Recreated int
+	// ClosedNotVisible counts subjects that are gone, soft-deleted or by an
+	// erased author, whose stale jobs were closed not_visible.
+	ClosedNotVisible int
+}
+
+// staleSubjectOutcome is what the sweep did with one subject.
+type staleSubjectOutcome int
+
+const (
+	// staleSubjectUnchanged means no stale job was closed or relabeled.
+	staleSubjectUnchanged staleSubjectOutcome = iota
+	// staleSubjectRelabeled means the newest stale job was moved to the
+	// current evaluation in place.
+	staleSubjectRelabeled
+	// staleSubjectRecreated means the subject took the enqueue path and its
+	// stale jobs were closed stale_evaluation.
+	staleSubjectRecreated
+	// staleSubjectClosedNotVisible means the subject is gone, soft-deleted or
+	// by an erased author and its stale jobs were closed not_visible.
+	staleSubjectClosedNotVisible
+)
 
 // staleSubjectDeferral is how long a subject whose stale-evaluation re-queue
 // failed waits before the sweep's finder selects it again.
@@ -152,11 +203,11 @@ func PostgresSQLState(err error) string {
 }
 
 // requeueStaleSubject is RequeueStaleEvaluations for one subject, in one
-// transaction, reporting whether it closed any stale job.
-func (r *ClassificationRepository) requeueStaleSubject(ctx context.Context, current classification.Evaluation, subjectURI string, kind classification.SubjectKind) (closed bool, err error) {
+// transaction, reporting what it did with the subject.
+func (r *ClassificationRepository) requeueStaleSubject(ctx context.Context, current classification.Evaluation, subjectURI string, kind classification.SubjectKind) (outcome staleSubjectOutcome, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("beginning stale-evaluation re-queue: %w", err)
+		return staleSubjectUnchanged, fmt.Errorf("beginning stale-evaluation re-queue: %w", err)
 	}
 	defer func() {
 		if err != nil {
@@ -172,35 +223,52 @@ func (r *ClassificationRepository) requeueStaleSubject(ctx context.Context, curr
 		current.PolicyVersion, current.TextModelID, current.ImageModelID, subjectURI).Scan(&authorDID, &communityDID)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Another run or writer handled the subject since it was found.
-		return false, tx.Rollback()
+		return staleSubjectUnchanged, tx.Rollback()
 	}
 	if err != nil {
-		return false, fmt.Errorf("reading stale-evaluation classification job: %w", err)
+		return staleSubjectUnchanged, fmt.Errorf("reading stale-evaluation classification job: %w", err)
 	}
 
 	erased := false
 	if kind != classification.SubjectKindCommunity {
 		if erased, err = r.ErasureGateTx(ctx, tx, authorDID); err != nil {
-			return false, err
+			return staleSubjectUnchanged, err
 		}
 	}
 	cid, present, err := lockClassificationSubjectTx(ctx, tx, subjectURI, kind)
 	if err != nil {
-		return false, err
+		return staleSubjectUnchanged, err
 	}
 
 	reason := classification.CloseReasonNotVisible
+	outcome = staleSubjectClosedNotVisible
 	if present && !erased {
 		reason = classification.CloseReasonStaleEvaluation
-		if err = enqueueClassificationJobTx(ctx, tx, classification.NewJob{
-			SubjectURI:   subjectURI,
-			SubjectKind:  kind,
-			RecordCID:    cid,
-			AuthorDID:    authorDID,
-			CommunityDID: communityDID,
-			Evaluation:   current,
-		}, true); err != nil {
-			return false, err
+		var relabel staleJobRelabel
+		relabel, err = relabelStaleJobTx(ctx, tx, current, subjectURI, cid)
+		if err != nil {
+			return staleSubjectUnchanged, err
+		}
+		switch relabel {
+		case staleJobNoneLeft:
+			// The stale work ended (a worker stored its result, or another
+			// writer closed it) between the unlocked read above and the
+			// subject lock: there is nothing to move or close.
+			return staleSubjectUnchanged, tx.Rollback()
+		case staleJobRelabeled:
+			outcome = staleSubjectRelabeled
+		case staleJobRefused:
+			outcome = staleSubjectRecreated
+			if err = enqueueClassificationJobTx(ctx, tx, classification.NewJob{
+				SubjectURI:   subjectURI,
+				SubjectKind:  kind,
+				RecordCID:    cid,
+				AuthorDID:    authorDID,
+				CommunityDID: communityDID,
+				Evaluation:   current,
+			}, true); err != nil {
+				return staleSubjectUnchanged, err
+			}
 		}
 	}
 
@@ -216,12 +284,131 @@ func (r *ClassificationRepository) requeueStaleSubject(ctx context.Context, curr
 		)
 		SELECT COUNT(*) FROM closed`,
 		current.PolicyVersion, current.TextModelID, current.ImageModelID, subjectURI, reason).Scan(&count); err != nil {
-		return false, fmt.Errorf("closing stale-evaluation classification jobs: %w", err)
+		return staleSubjectUnchanged, fmt.Errorf("closing stale-evaluation classification jobs: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
-		return false, fmt.Errorf("committing stale-evaluation re-queue: %w", err)
+		return staleSubjectUnchanged, fmt.Errorf("committing stale-evaluation re-queue: %w", err)
 	}
-	return count > 0, nil
+	if outcome != staleSubjectRelabeled && count == 0 {
+		return staleSubjectUnchanged, nil
+	}
+	return outcome, nil
+}
+
+// staleJobRelabel is what relabelStaleJobTx did with a subject's newest
+// stale job.
+type staleJobRelabel int
+
+const (
+	// staleJobRelabeled means the newest stale job was moved to the current
+	// evaluation in place.
+	staleJobRelabeled staleJobRelabel = iota
+	// staleJobRefused means the newest stale job could not be relabeled and
+	// the subject takes the enqueue-and-close path.
+	staleJobRefused
+	// staleJobNoneLeft means the subject has no non-terminal job under
+	// another evaluation any more, so there is nothing to move or close.
+	staleJobNoneLeft
+)
+
+// relabelStaleJobTx moves a present subject's newest non-terminal job under
+// another evaluation to current in place, in tx after the subject row is
+// locked, when that is safe, and reports whether it relabeled the job,
+// refused, or found no stale job left. The job keeps its id, status,
+// next_attempt_at, attempt and deferral counts, last error code, author and
+// community; only its evaluation and updated_at change, and its stored
+// batches (scores under the old evaluation) are deleted.
+//
+// ClaimDue takes queued jobs highest id first, so a re-created job, with a
+// new and higher id, would jump ahead of content queued since and bury it;
+// keeping the id keeps the stranded backlog behind newer content. Keeping
+// the counts and last error keeps a retrying or deferred job's status and
+// backoff consistent with its counts: a retrying job does not get a fresh
+// retry budget.
+//
+// Workers claim only current-evaluation jobs, so no worker can claim the job
+// under its old evaluation after this commits. A job that is not yet due
+// (next_attempt_at in the future) is refused: a lease only moves
+// next_attempt_at, so a job leased by an old-evaluation worker cannot be told
+// apart from a retrying or deferred job still in backoff, or one the sweep
+// deferred. The enqueue-and-close path closes such a job and queues a fresh
+// one, so a live old-evaluation worker finds its job terminal and stores
+// nothing. A worker whose lease has expired but which is still running could
+// still store old-evaluation batches or a result on a relabeled job, because
+// StoreResult and StoreBatchProgress match the job by id and non-terminal
+// status without checking its evaluation. That is accepted because a worker
+// cycle is bounded by classifierCycleTimeout (2.5 minutes, in
+// cmd/server/classifier_wiring.go) and its final batch and result writes,
+// which outlive the cycle's context, by their own 10-second timeouts, well
+// inside the 5-minute classification.ClaimLease; fencing those writes by
+// evaluation is a separate proposal.
+//
+// It refuses, leaving the subject to the enqueue-and-close path, when the
+// newest stale job:
+//   - is at a CID other than the subject's current one (the record moved);
+//   - is not yet due (leased by a worker, still backing off, or deferred by
+//     the sweep);
+//   - has a result (a partial result stays on the closed stale job);
+//   - would collide on the unique key with an existing current-evaluation
+//     job at the current CID, of any status (the enqueue path reuses,
+//     reopens or keeps that job);
+//   - or the subject already has a waiting current-evaluation job at another
+//     CID: relabeling would leave two waiting current jobs, while the
+//     enqueue path supersedes the older one.
+func relabelStaleJobTx(ctx context.Context, tx *sql.Tx, current classification.Evaluation, subjectURI, currentCID string) (staleJobRelabel, error) {
+	var candidateID int64
+	var relabelable bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT j.id,
+		       j.record_cid = $5
+		       AND j.next_attempt_at <= NOW()
+		       AND NOT EXISTS (SELECT 1 FROM classification_results r WHERE r.job_id = j.id)
+		FROM classification_jobs j
+		WHERE j.subject_uri = $4 AND j.status IN `+classificationNonTerminalSQL+`
+		  AND (j.policy_version <> $1 OR j.text_model_id <> $2 OR j.image_model_id <> $3)
+		ORDER BY j.id DESC
+		LIMIT 1
+		FOR UPDATE OF j`,
+		current.PolicyVersion, current.TextModelID, current.ImageModelID, subjectURI, currentCID).
+		Scan(&candidateID, &relabelable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return staleJobNoneLeft, nil
+	}
+	if err != nil {
+		return staleJobRefused, fmt.Errorf("locking stale-evaluation classification job: %w", err)
+	}
+	if !relabelable {
+		return staleJobRefused, nil
+	}
+
+	var conflicting bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM classification_jobs
+			WHERE subject_uri = $4
+			  AND policy_version = $1 AND text_model_id = $2 AND image_model_id = $3
+			  AND (record_cid = $5 OR status IN `+classificationNonTerminalSQL+`)
+		)`,
+		current.PolicyVersion, current.TextModelID, current.ImageModelID, subjectURI, currentCID).
+		Scan(&conflicting); err != nil {
+		return staleJobRefused, fmt.Errorf("checking current-evaluation classification jobs: %w", err)
+	}
+	if conflicting {
+		return staleJobRefused, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		WITH relabeled AS (
+			UPDATE classification_jobs
+			SET policy_version = $2, text_model_id = $3, image_model_id = $4, updated_at = NOW()
+			WHERE id = $1
+			RETURNING id
+		)
+		DELETE FROM classification_job_batches WHERE job_id IN (SELECT id FROM relabeled)`,
+		candidateID, current.PolicyVersion, current.TextModelID, current.ImageModelID); err != nil {
+		return staleJobRefused, fmt.Errorf("relabeling stale-evaluation classification job: %w", err)
+	}
+	return staleJobRelabeled, nil
 }
 
 // lockClassificationSubjectTx locks a subject's row FOR UPDATE, as the

@@ -56,7 +56,8 @@ var (
 )
 
 // repointJobSeed is one job inserted directly. Zero evaluation means
-// repointEvaluation; zero nextAttemptAt means repointDue.
+// repointEvaluation; zero nextAttemptAt means repointDue; empty
+// lastErrorCode means none.
 type repointJobSeed struct {
 	subject       repointSubject
 	cid           string
@@ -66,6 +67,7 @@ type repointJobSeed struct {
 	deferralCount int
 	nextAttemptAt time.Time
 	closeReason   string
+	lastErrorCode string
 	batches       int
 }
 
@@ -95,18 +97,20 @@ func seedRepointJob(t *testing.T, db *sql.DB, seed repointJobSeed) int64 {
 		nextAttemptAt = repointDue
 	}
 	closeReason := sql.NullString{String: seed.closeReason, Valid: seed.closeReason != ""}
+	lastErrorCode := sql.NullString{String: seed.lastErrorCode, Valid: seed.lastErrorCode != ""}
 	ctx := context.Background()
 	var id int64
 	require.NoError(t, db.QueryRowContext(ctx, `
 		INSERT INTO classification_jobs
 		    (subject_uri, subject_kind, record_cid, policy_version, text_model_id, image_model_id,
-		     status, attempt_count, deferral_count, next_attempt_at, close_reason, author_did, community_did)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		     status, attempt_count, deferral_count, next_attempt_at, close_reason, author_did, community_did,
+		     last_error_code)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id
 	`, seed.subject.uri, string(seed.subject.kind), seed.cid,
 		evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID,
 		seed.status, seed.attemptCount, seed.deferralCount, nextAttemptAt, closeReason,
-		seed.subject.authorDID, seed.subject.communityDID).Scan(&id), "seeding job %s at %s", seed.subject.uri, seed.cid)
+		seed.subject.authorDID, seed.subject.communityDID, lastErrorCode).Scan(&id), "seeding job %s at %s", seed.subject.uri, seed.cid)
 	for index := 0; index < seed.batches; index++ {
 		_, err := db.ExecContext(ctx, `
 			INSERT INTO classification_job_batches (job_id, batch_index, model_id, probabilities, images_sent, images_skipped)

@@ -33,14 +33,16 @@ func (h *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	output := metricsOutput{
 		Jobs: jobCountsView{
-			Queued:           metrics.Jobs.Queued,
-			Deferred:         metrics.Jobs.Deferred,
-			Retrying:         metrics.Jobs.Retrying,
-			Sent:             metrics.Jobs.Sent,
-			Failed:           metrics.Jobs.Failed,
-			ClosedSuperseded: metrics.Jobs.ClosedSuperseded,
-			ClosedNotVisible: metrics.Jobs.ClosedNotVisible,
-			ClosedTooOld:     metrics.Jobs.ClosedTooOld,
+			Queued:                 metrics.Jobs.Queued,
+			Deferred:               metrics.Jobs.Deferred,
+			Retrying:               metrics.Jobs.Retrying,
+			Sent:                   metrics.Jobs.Sent,
+			Failed:                 metrics.Jobs.Failed,
+			ClosedSuperseded:       metrics.Jobs.ClosedSuperseded,
+			ClosedNotVisible:       metrics.Jobs.ClosedNotVisible,
+			ClosedTooOld:           metrics.Jobs.ClosedTooOld,
+			WaitingStaleEvaluation: metrics.Jobs.WaitingStaleEvaluation,
+			ClosedStaleEvaluation:  metrics.Jobs.ClosedStaleEvaluation,
 		},
 		Usage:                  make([]usageDayView, 0, len(metrics.Usage)),
 		WorkerLagSeconds:       int64(metrics.WorkerLag.Seconds()),
@@ -60,14 +62,16 @@ func (h *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type jobCountsView struct {
-	Queued           int64 `json:"queued"`
-	Deferred         int64 `json:"deferred"`
-	Retrying         int64 `json:"retrying"`
-	Sent             int64 `json:"sent"`
-	Failed           int64 `json:"failed"`
-	ClosedSuperseded int64 `json:"closedSuperseded"`
-	ClosedNotVisible int64 `json:"closedNotVisible"`
-	ClosedTooOld     int64 `json:"closedTooOld"`
+	Queued                 int64 `json:"queued"`
+	Deferred               int64 `json:"deferred"`
+	Retrying               int64 `json:"retrying"`
+	Sent                   int64 `json:"sent"`
+	Failed                 int64 `json:"failed"`
+	ClosedSuperseded       int64 `json:"closedSuperseded"`
+	ClosedNotVisible       int64 `json:"closedNotVisible"`
+	ClosedTooOld           int64 `json:"closedTooOld"`
+	WaitingStaleEvaluation int64 `json:"waitingStaleEvaluation"`
+	ClosedStaleEvaluation  int64 `json:"closedStaleEvaluation"`
 }
 
 type usageDayView struct {

@@ -303,6 +303,8 @@ func (r *ClassificationRepository) ErasureGateTx(ctx context.Context, tx *sql.Tx
 // so new content is scored soon after it is indexed rather than behind an
 // old backlog. The jobs come back in that order: retrying and deferred, then
 // queued.
+// A job the stale-evaluation sweep relabels to the current evaluation keeps
+// its id, and so its place in this order.
 //
 // Accepted fairness limits: a sustained supply of due retrying or deferred
 // jobs delays queued ones; old queued jobs drain only when the worker has

@@ -94,7 +94,7 @@
     },
     "jobCounts": {
       "type": "object",
-      "description": "Current classification job counts by status. With the classifier enabled, queued, deferred and retrying count only jobs under the current policy version and models; with it disabled, every pending job. The other counts cover every policy version and model",
+      "description": "Current classification job counts by status. With the classifier enabled, queued, deferred and retrying count only jobs under the current policy version and models; with it disabled, every pending job. waitingStaleEvaluation counts pending jobs under any other policy version or model (0 with the classifier disabled). The other counts cover every policy version and model",
       "required": [
         "queued",
         "deferred",
@@ -103,7 +103,9 @@
         "failed",
         "closedSuperseded",
         "closedNotVisible",
-        "closedTooOld"
+        "closedTooOld",
+        "waitingStaleEvaluation",
+        "closedStaleEvaluation"
       ],
       "properties": {
         "queued": {
@@ -144,6 +146,16 @@
           "type": "integer",
           "minimum": 0,
           "description": "Jobs recorded closed because the subject was created longer ago than the classifier's age limit for its kind"
+        },
+        "waitingStaleEvaluation": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pending jobs left under an earlier policy version or model, waiting for the stale-evaluation sweep to move them to the current evaluation or close them"
+        },
+        "closedStaleEvaluation": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Jobs closed by the stale-evaluation sweep because a policy or model change left them under an earlier evaluation"
         }
       }
     },

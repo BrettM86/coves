@@ -16,13 +16,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The stale-evaluation sweep (Sweep A): a waiting job under an evaluation
-// other than the current one is closed stale_evaluation (kept, never
-// deleted, its batches discarded), and its subject is enqueued at the
-// subject's CURRENT CID under the current evaluation through the shared
-// enqueue path, without the age limit. Terminal jobs are never touched. Jobs
-// are seeded directly so their evaluations, CIDs and batches are literals;
-// every assertion reads jobs by id or by evaluation.
+// The stale-evaluation sweep (Sweep A) moves a subject's waiting work under
+// an evaluation other than the current one to current. When it is safe, the
+// subject's newest stale waiting job is relabeled in place: it keeps its id
+// (so its queue position), status, due time, counters, last error, author
+// and community, takes the current evaluation and loses its stored batches.
+// Relabeling is safe when the subject is present and its author not erased,
+// that job is at the subject's CURRENT CID, is due (no old-evaluation worker
+// holds a live lease on it), carries no result, and the subject has no job
+// under the current evaluation at its current CID and no waiting one at any
+// CID. Otherwise the subject falls back to the enqueue path: it is enqueued
+// at its current CID under the current evaluation, without the age limit.
+// Either way every other stale waiting job of the subject is closed
+// stale_evaluation (kept, never deleted, its batches discarded). A missing,
+// soft-deleted or erased subject gets nothing enqueued and its stale jobs
+// closed not_visible. Terminal jobs are never touched. The sweep reports
+// subjects per outcome. Jobs are seeded directly so their evaluations, CIDs
+// and batches are literals; every assertion reads jobs by id or by
+// evaluation.
 
 // sweepCurrent is the current evaluation every sweep runs under.
 var sweepCurrent = classification.Evaluation{
@@ -113,14 +124,24 @@ func setSweepSubjectCID(t *testing.T, db *sql.DB, subject repointSubject, cid st
 }
 
 // sweep runs one sweep under sweepCurrent over at most maxSubjects subjects
-// and returns how many it re-queued.
-func (f *sweepFixture) sweep(t *testing.T, maxSubjects int) int {
+// and returns its subjects per outcome.
+func (f *sweepFixture) sweep(t *testing.T, maxSubjects int) StaleEvaluationSweep {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	requeued, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, maxSubjects)
+	sweep, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, maxSubjects)
 	require.NoError(t, err)
-	return requeued
+	return sweep
+}
+
+// sweepJobCarried reads what a relabeled job carries over besides its
+// counters: its last error code, author and community.
+func sweepJobCarried(t *testing.T, db *sql.DB, id int64) (lastErrorCode sql.NullString, authorDID, communityDID string) {
+	t.Helper()
+	require.NoError(t, db.QueryRowContext(context.Background(),
+		`SELECT last_error_code, author_did, community_did FROM classification_jobs WHERE id = $1`, id).
+		Scan(&lastErrorCode, &authorDID, &communityDID))
+	return lastErrorCode, authorDID, communityDID
 }
 
 // sweepJobs reads subject's jobs under evaluation, by id.
@@ -187,13 +208,15 @@ func requireRequeued(t *testing.T, db *sql.DB, subject repointSubject, cid strin
 	return job.ID
 }
 
-// TestClassificationSweepRequeuesStaleWaitingJobs: a waiting job under a
-// different policy, text model or image model is closed stale_evaluation
-// with its batches discarded, and its post, comment or community gets one
-// queued job at its current CID under the current evaluation (S1, S8, S10).
-// The subject's terminal stale jobs and other subjects' jobs are untouched; a
-// second sweep finds nothing.
-func TestClassificationSweepRequeuesStaleWaitingJobs(t *testing.T) {
+// TestClassificationSweepRelabelsStaleWaitingJobs: a due waiting job under a
+// different policy, text model or image model, at its post's, comment's or
+// community's current CID, is relabeled in place to the current evaluation:
+// it keeps its id, status, due time, attempt and deferral counts, last
+// error, author and community, and its stored batches are discarded (S1, S8,
+// S10). An older stale waiting job of the subject at another CID is closed
+// stale_evaluation with its batches discarded. The subject's terminal stale
+// jobs and other subjects' jobs are untouched; a second sweep finds nothing.
+func TestClassificationSweepRelabelsStaleWaitingJobs(t *testing.T) {
 	cases := []struct {
 		name       string
 		kind       classification.SubjectKind
@@ -216,9 +239,12 @@ func TestClassificationSweepRequeuesStaleWaitingJobs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSweepFixture(t)
 			subject := f.subject(t, tc.kind, "requeue", "bafy-cid-1")
+			siblingID := seedRepointJob(t, f.db, repointJobSeed{
+				subject: subject, cid: "bafy-cid-02", evaluation: tc.evaluation, status: classification.StatusQueued, batches: 1,
+			})
 			staleID := seedRepointJob(t, f.db, repointJobSeed{
 				subject: subject, cid: "bafy-cid-1", evaluation: tc.evaluation, status: tc.status,
-				attemptCount: 2, deferralCount: 1, batches: 1,
+				attemptCount: 2, deferralCount: 1, lastErrorCode: "provider_error", batches: 1,
 			})
 			other := f.post(t, "sweepother", "bafy-other-1", classificationT0.Add(-time.Hour))
 			untouched := []int64{
@@ -239,30 +265,86 @@ func TestClassificationSweepRequeuesStaleWaitingJobs(t *testing.T) {
 			}
 			untouchedBefore := repointJobsByID(t, f.db, untouched)
 
-			assert.Equal(t, 1, f.sweep(t, 200), "the sweep re-queues the one subject with stale waiting work")
+			assert.Equal(t, StaleEvaluationSweep{Relabeled: 1}, f.sweep(t, 200),
+				"the sweep relabels the one subject with stale waiting work")
 
-			assert.Equal(t, []sweepJobState{staleClosed(staleID, "bafy-cid-1", tc.evaluation)},
-				sweepStates(t, f.db, staleID),
-				"the stale job is kept, closed stale_evaluation, with its batches discarded")
-			requireRequeued(t, f.db, subject, "bafy-cid-1")
+			relabeled := []repointJobRow{{
+				ID: staleID, RecordCID: "bafy-cid-1", Status: tc.status, AttemptCount: 2, DeferralCount: 1,
+				NextAttemptAt: repointDue, Evaluation: sweepCurrent,
+			}}
+			assert.Equal(t, relabeled, sweepJobs(t, f.db, subject, sweepCurrent),
+				"the newest stale job is the subject's one current job, relabeled in place with its batches discarded")
+			lastErrorCode, authorDID, communityDID := sweepJobCarried(t, f.db, staleID)
+			assert.Equal(t, sql.NullString{String: "provider_error", Valid: true}, lastErrorCode, "the relabeled job keeps its last error")
+			assert.Equal(t, subject.authorDID, authorDID, "the relabeled job keeps its author")
+			assert.Equal(t, subject.communityDID, communityDID, "the relabeled job keeps its community")
+			assert.Equal(t, []sweepJobState{staleClosed(siblingID, "bafy-cid-02", tc.evaluation)},
+				sweepStates(t, f.db, siblingID),
+				"the older stale sibling is kept, closed stale_evaluation, with its batches discarded")
 			assert.Equal(t, untouchedBefore, repointJobsByID(t, f.db, untouched),
 				"terminal stale jobs and other subjects' current jobs are untouched")
 
-			assert.Equal(t, 0, f.sweep(t, 200), "a second sweep finds no stale waiting work")
-			requireRequeued(t, f.db, subject, "bafy-cid-1")
+			assert.Equal(t, StaleEvaluationSweep{}, f.sweep(t, 200), "a second sweep finds no stale waiting work")
+			assert.Equal(t, relabeled, sweepJobs(t, f.db, subject, sweepCurrent), "a second sweep leaves the relabeled job as it was")
 		})
 	}
 }
 
+// TestClassificationSweepRelabelKeepsQueuePosition: a relabeled backlog job
+// keeps its id, so a newer subject's current-evaluation job is still claimed
+// first and the backlog job is claimed after it, as the same job.
+func TestClassificationSweepRelabelKeepsQueuePosition(t *testing.T) {
+	f := newSweepFixture(t)
+	ctx := t.Context()
+	backlog := f.post(t, "backlog", "bafy-backlog-1", classificationT0.Add(-time.Hour))
+	backlogID := seedRepointJob(t, f.db, repointJobSeed{
+		subject: backlog, cid: "bafy-backlog-1", evaluation: sweepOldPolicy, status: classification.StatusQueued,
+	})
+	fresh := f.post(t, "fresh", "bafy-fresh-1", classificationT0.Add(-time.Hour))
+	freshID := seedRepointJob(t, f.db, repointJobSeed{
+		subject: fresh, cid: "bafy-fresh-1", evaluation: sweepCurrent, status: classification.StatusQueued,
+	})
+	require.Greater(t, freshID, backlogID, "fixture: the fresh job is newer than the backlog job")
+
+	assert.Equal(t, StaleEvaluationSweep{Relabeled: 1}, f.sweep(t, 200))
+	now := databaseNow(t, f.db)
+
+	first, err := f.repo.ClaimDue(ctx, sweepCurrent, now, 1, 5*time.Minute)
+	require.NoError(t, err)
+	require.Len(t, first, 1, "the first claim takes one job")
+	assert.Equal(t, freshID, first[0].ID, "the fresh subject's job is claimed before the relabeled backlog job")
+	second, err := f.repo.ClaimDue(ctx, sweepCurrent, now, 1, 5*time.Minute)
+	require.NoError(t, err)
+	require.Len(t, second, 1, "the second claim takes one job")
+	assert.Equal(t, backlogID, second[0].ID, "the backlog job is claimed next, as its original stale job")
+	assert.Equal(t, sweepCurrent, second[0].Evaluation, "the backlog job is claimed under the current evaluation")
+}
+
 // TestClassificationSweepRequeuesTheSubjectsCurrentCID: with stale jobs at
-// several CIDs, the re-queued job is at the CID the subject's row holds now,
-// whichever stale row that matches, and every stale job is closed (S2).
+// several CIDs, the subject's current job is at the CID the subject's row
+// holds now (S2). When that is the newest stale row's CID, that row is
+// relabeled and the older one closed; otherwise (A3b) the subject is
+// re-queued at its current CID and every stale job is closed.
 func TestClassificationSweepRequeuesTheSubjectsCurrentCID(t *testing.T) {
+	t.Run("current CID is the newer stale row's", func(t *testing.T) {
+		f := newSweepFixture(t)
+		subject := f.post(t, "current", "bafy-cid-2", classificationT0.Add(-time.Hour))
+		older := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued})
+		newer := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-2", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1})
+
+		assert.Equal(t, StaleEvaluationSweep{Relabeled: 1}, f.sweep(t, 200))
+
+		assert.Equal(t, []sweepJobState{
+			staleClosed(older, "bafy-cid-1", sweepOldPolicy),
+			{ID: newer, RecordCID: "bafy-cid-2", Status: classification.StatusQueued, Evaluation: sweepCurrent},
+		}, sweepStates(t, f.db, older, newer), "the newer stale row is relabeled, the older one closed")
+		assert.Len(t, sweepJobs(t, f.db, subject, sweepCurrent), 1, "the relabeled row is the subject's one current job")
+	})
+
 	for _, tc := range []struct {
 		name       string
 		currentCID string
 	}{
-		{"current CID is the newer stale row's", "bafy-cid-2"},
 		{"current CID is the older stale row's", "bafy-cid-1"},
 		{"current CID is in no stale row", "bafy-cid-3"},
 	} {
@@ -272,9 +354,10 @@ func TestClassificationSweepRequeuesTheSubjectsCurrentCID(t *testing.T) {
 			older := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued})
 			newer := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-2", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1})
 
-			f.sweep(t, 200)
+			assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 200))
 
-			requireRequeued(t, f.db, subject, tc.currentCID)
+			currentID := requireRequeued(t, f.db, subject, tc.currentCID)
+			assert.NotContains(t, []int64{older, newer}, currentID, "the current job is a new row")
 			assert.Equal(t, []sweepJobState{
 				staleClosed(older, "bafy-cid-1", sweepOldPolicy),
 				staleClosed(newer, "bafy-cid-2", sweepOldPolicy),
@@ -296,24 +379,27 @@ func TestClassificationSweepRequeuesTheSubjectsCurrentCID(t *testing.T) {
 		_, err = holder.ExecContext(ctx, `SELECT id FROM classification_jobs WHERE id = $1 FOR UPDATE`, newer)
 		require.NoError(t, err)
 
+		var heldSweep StaleEvaluationSweep
 		_, sweepErr := runWhileHeld(ctx, t, f.db, holder, func(ctx context.Context) error {
-			_, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 200)
+			var err error
+			heldSweep, err = f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 200)
 			return err
 		})
 		require.NoError(t, sweepErr)
-		f.sweep(t, 200)
+		assert.Equal(t, StaleEvaluationSweep{}, f.sweep(t, 200), "the held run handled the subject")
 
-		requireRequeued(t, f.db, subject, "bafy-cid-2")
+		assert.Equal(t, StaleEvaluationSweep{Relabeled: 1}, heldSweep, "the run waits for the newer row and relabels it")
 		assert.Equal(t, []sweepJobState{
 			staleClosed(older, "bafy-cid-1", sweepOldPolicy),
-			staleClosed(newer, "bafy-cid-2", sweepOldPolicy),
-		}, sweepStates(t, f.db, older, newer), "both stale jobs end closed, and only one current job exists")
+			{ID: newer, RecordCID: "bafy-cid-2", Status: classification.StatusQueued, Evaluation: sweepCurrent},
+		}, sweepStates(t, f.db, older, newer), "the newer stale row is relabeled, the older one closed")
+		assert.Len(t, sweepJobs(t, f.db, subject, sweepCurrent), 1, "only one current job exists")
 	})
 
 	t.Run("subjects split across runs of one subject each", func(t *testing.T) {
 		f := newSweepFixture(t)
-		first := f.post(t, "splitfirst", "bafy-first-2", classificationT0.Add(-time.Hour))
-		second := f.post(t, "splitsecond", "bafy-second-1", classificationT0.Add(-time.Hour))
+		first := f.post(t, "splitfirst", "bafy-first-3", classificationT0.Add(-time.Hour))
+		second := f.post(t, "splitsecond", "bafy-second-2", classificationT0.Add(-time.Hour))
 		staleIDs := map[string][]int64{
 			first.uri: {
 				seedRepointJob(t, f.db, repointJobSeed{subject: first, cid: "bafy-first-1", evaluation: sweepOldPolicy, status: classification.StatusQueued}),
@@ -324,7 +410,7 @@ func TestClassificationSweepRequeuesTheSubjectsCurrentCID(t *testing.T) {
 			},
 		}
 
-		assert.Equal(t, 1, f.sweep(t, 1), "a run re-queues at most maxSubjects subjects")
+		assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 1), "a run re-queues at most maxSubjects subjects")
 		var done, waiting repointSubject
 		switch {
 		case len(sweepJobs(t, f.db, first, sweepCurrent)) == 1 && len(sweepJobs(t, f.db, second, sweepCurrent)) == 0:
@@ -341,11 +427,11 @@ func TestClassificationSweepRequeuesTheSubjectsCurrentCID(t *testing.T) {
 			assert.NotEqual(t, classification.StatusClosed, row.Status, "the subject left for the next run keeps its stale job waiting")
 		}
 
-		assert.Equal(t, 1, f.sweep(t, 1), "the next run re-queues the other subject")
-		assert.Equal(t, 0, f.sweep(t, 1), "nothing is left")
+		assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 1), "the next run re-queues the other subject")
+		assert.Equal(t, StaleEvaluationSweep{}, f.sweep(t, 1), "nothing is left")
 
-		requireRequeued(t, f.db, first, "bafy-first-2")
-		requireRequeued(t, f.db, second, "bafy-second-1")
+		requireRequeued(t, f.db, first, "bafy-first-3")
+		requireRequeued(t, f.db, second, "bafy-second-2")
 		assert.Equal(t, []sweepJobState{
 			staleClosed(staleIDs[first.uri][0], "bafy-first-1", sweepOldPolicy),
 			staleClosed(staleIDs[first.uri][1], "bafy-first-2", sweepOldPolicy),
@@ -428,8 +514,10 @@ func sweepRowJSON(t *testing.T, db *sql.DB, query string, args ...any) []string 
 }
 
 // TestClassificationSweepKeepsResultsOfClosedStaleJobs: a waiting stale job
-// that carries a result (a revived partial) is closed, not deleted, so its
-// result and score alerts stay exactly as they were (S4).
+// that carries a result (a revived partial) is not relabeled, even at the
+// subject's current CID (A3a): it is closed, not deleted, so its result and
+// score alerts stay exactly as they were, and the subject is re-queued as a
+// new job (S4).
 func TestClassificationSweepKeepsResultsOfClosedStaleJobs(t *testing.T) {
 	f := newSweepFixture(t)
 	ctx := context.Background()
@@ -457,13 +545,13 @@ func TestClassificationSweepKeepsResultsOfClosedStaleJobs(t *testing.T) {
 	require.Len(t, resultBefore, 1)
 	require.Len(t, alertsBefore, 1)
 
-	f.sweep(t, 200)
+	assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 200))
 
 	assert.Equal(t, []sweepJobState{staleClosed(staleID, "bafy-cid-1", sweepOldPolicy)}, sweepStates(t, f.db, staleID),
 		"the job carrying a result is closed, not deleted")
 	assert.Equal(t, resultBefore, sweepRowJSON(t, f.db, resultQuery, staleID), "the stale job's result is unchanged")
 	assert.Equal(t, alertsBefore, sweepRowJSON(t, f.db, alertQuery, resultID), "the result's score alerts are unchanged")
-	requireRequeued(t, f.db, subject, "bafy-cid-1")
+	assert.NotEqual(t, staleID, requireRequeued(t, f.db, subject, "bafy-cid-1"), "the subject is re-queued as a new job")
 }
 
 // TestClassificationSweepClosesJobsOfDeletedSubjects: a stale waiting job
@@ -477,7 +565,7 @@ func TestClassificationSweepClosesJobsOfDeletedSubjects(t *testing.T) {
 				subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1,
 			})
 
-			f.sweep(t, 200)
+			assert.Equal(t, StaleEvaluationSweep{ClosedNotVisible: 1}, f.sweep(t, 200))
 
 			states := sweepStates(t, f.db, staleID)
 			require.Len(t, states, 1, "the stale job is kept")
@@ -488,7 +576,7 @@ func TestClassificationSweepClosesJobsOfDeletedSubjects(t *testing.T) {
 			}, states[0].CloseReason, "the job of a missing subject closes stale_evaluation or not_visible")
 			assert.Zero(t, states[0].Batches, "its batches are discarded")
 			assert.Empty(t, sweepJobs(t, f.db, subject, sweepCurrent), "nothing is queued for a missing subject")
-			assert.Equal(t, 0, f.sweep(t, 200), "a second sweep finds nothing")
+			assert.Equal(t, StaleEvaluationSweep{}, f.sweep(t, 200), "a second sweep finds nothing")
 		})
 	}
 }
@@ -528,7 +616,7 @@ func TestClassificationSweepClosesJobsOfSoftDeletedSubjects(t *testing.T) {
 				subject.uri).Scan(&kept))
 			require.True(t, kept, "fixture: the soft-deleted row keeps its CID")
 
-			f.sweep(t, 200)
+			assert.Equal(t, StaleEvaluationSweep{ClosedNotVisible: 1}, f.sweep(t, 200))
 
 			assert.Equal(t, []sweepJobState{{
 				ID: staleID, RecordCID: "bafy-cid-1", Status: classification.StatusClosed,
@@ -568,10 +656,10 @@ func TestClassificationSweepContinuesPastAFailingSubject(t *testing.T) {
 		ADD CONSTRAINT sweep_test_rejects_poison CHECK (record_cid <> 'bafy-poison') NOT VALID`)
 	require.NoError(t, err)
 
-	requeued, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 200)
+	sweep, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 200)
 
 	require.NoError(t, err, "a failing subject is logged and counted, not returned")
-	assert.Equal(t, 3, requeued, "the three other subjects are re-queued")
+	assert.Equal(t, StaleEvaluationSweep{Recreated: 3}, sweep, "the three other subjects are re-queued")
 	for i, subject := range healthy {
 		requireRequeued(t, f.db, subject, []string{"bafy-cid-1", "bafy-cid-2", "bafy-cid-3"}[i])
 		assert.Equal(t, []sweepJobState{staleClosed(healthyIDs[i], "bafy-cid-0", sweepOldPolicy)}, sweepStates(t, f.db, healthyIDs[i]))
@@ -587,6 +675,14 @@ func TestClassificationSweepContinuesPastAFailingSubject(t *testing.T) {
 // finished, then commits holder and returns whether a lock wait was seen and
 // run's error.
 func runWhileHeld(ctx context.Context, t *testing.T, db *sql.DB, holder *sql.Tx, run func(context.Context) error) (bool, error) {
+	t.Helper()
+	return runWhileHeldThen(ctx, t, db, holder, run, nil)
+}
+
+// runWhileHeldThen is runWhileHeld that, once a lock wait is seen and before
+// holder commits, calls whileWaiting (when not nil) to change the database
+// while run is blocked.
+func runWhileHeldThen(ctx context.Context, t *testing.T, db *sql.DB, holder *sql.Tx, run func(context.Context) error, whileWaiting func()) (bool, error) {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx) }()
@@ -608,6 +704,9 @@ func runWhileHeld(ctx context.Context, t *testing.T, db *sql.DB, holder *sql.Tx,
 		case <-ctx.Done():
 			require.FailNow(t, "the run neither waited on a lock nor finished")
 		}
+	}
+	if waited && whileWaiting != nil {
+		whileWaiting()
 	}
 	require.NoError(t, holder.Commit())
 	if !finished {
@@ -660,7 +759,7 @@ func TestClassificationSweepSerializesWithASubjectWrite(t *testing.T) {
 		f := newSweepFixture(t)
 		ctx := t.Context()
 		subject := f.post(t, "after", "bafy-cid-1", classificationT0.Add(-time.Hour))
-		seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued})
+		seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-0", evaluation: sweepOldPolicy, status: classification.StatusQueued})
 		f.sweep(t, 200)
 		requeuedID := requireRequeued(t, f.db, subject, "bafy-cid-1")
 
@@ -681,23 +780,132 @@ func TestClassificationSweepSerializesWithASubjectWrite(t *testing.T) {
 	})
 }
 
-// TestClassificationSweepDropsAnOldEvaluationWorkersWrites: a stale job an
-// old-evaluation worker has claimed is closed by the sweep, so that worker's
-// batch and result stores for it store nothing: no batch, no result, no
-// alert under the old evaluation (S7). Its token usage is counted by design
-// and not asserted.
+// TestClassificationSweepLeavesASubjectWhoseStaleWorkEnded: the sweep finds
+// a subject by its due stale job, then waits on the subject row an edit
+// holds. While it waits, the stale job becomes terminal (an old-evaluation
+// worker stores its result; that write does not take the subject row). Once
+// the sweep holds the subject row the subject has no stale waiting work, so
+// the sweep does nothing for it: no current-evaluation job is created or
+// reopened, the terminal job is left as it is, and the subject counts under
+// no outcome.
+func TestClassificationSweepLeavesASubjectWhoseStaleWorkEnded(t *testing.T) {
+	f := newSweepFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	subject := f.post(t, "ended", "bafy-cid-1", classificationT0.Add(-time.Hour))
+	staleID := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued})
+
+	holder, err := f.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback() }()
+	_, err = holder.ExecContext(ctx, `SELECT id FROM posts WHERE uri = $1 FOR UPDATE`, subject.uri)
+	require.NoError(t, err)
+
+	var heldSweep StaleEvaluationSweep
+	waited, sweepErr := runWhileHeldThen(ctx, t, f.db, holder, func(ctx context.Context) error {
+		var err error
+		heldSweep, err = f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 200)
+		return err
+	}, func() {
+		_, err := f.db.ExecContext(ctx, `UPDATE classification_jobs SET status = 'classified', updated_at = NOW() WHERE id = $1`, staleID)
+		require.NoError(t, err)
+	})
+
+	require.NoError(t, sweepErr)
+	require.True(t, waited, "fixture: the sweep waits on the subject row the edit holds")
+	assert.Empty(t, sweepJobs(t, f.db, subject, sweepCurrent),
+		"no current-evaluation job is created for a subject whose stale work ended while the sweep waited")
+	assert.Equal(t, StaleEvaluationSweep{}, heldSweep, "the subject counts under no outcome")
+	assert.Equal(t, []sweepJobState{{
+		ID: staleID, RecordCID: "bafy-cid-1", Status: classification.StatusClassified, Evaluation: sweepOldPolicy,
+	}}, sweepStates(t, f.db, staleID), "the job that ended is left as it is")
+}
+
+// TestClassificationSweepClosesJobsOfErasedAuthors: a post whose author has
+// been erased is gone for classification even though its row and CID remain,
+// so its due stale job at the current CID is closed not_visible, not
+// relabeled, and nothing is queued under the current evaluation.
+func TestClassificationSweepClosesJobsOfErasedAuthors(t *testing.T) {
+	f := newSweepFixture(t)
+	subject := f.post(t, "erased", "bafy-cid-1", classificationT0.Add(-time.Hour))
+	staleID := seedRepointJob(t, f.db, repointJobSeed{
+		subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1,
+	})
+	_, err := f.db.ExecContext(t.Context(), `INSERT INTO deleted_accounts (did) VALUES ($1)`, subject.authorDID)
+	require.NoError(t, err)
+
+	assert.Equal(t, StaleEvaluationSweep{ClosedNotVisible: 1}, f.sweep(t, 200))
+
+	assert.Equal(t, []sweepJobState{{
+		ID: staleID, RecordCID: "bafy-cid-1", Status: classification.StatusClosed,
+		CloseReason: sql.NullString{String: classification.CloseReasonNotVisible, Valid: true},
+		Evaluation:  sweepOldPolicy,
+	}}, sweepStates(t, f.db, staleID), "the erased author's stale job closes not_visible with its batches discarded")
+	assert.Empty(t, sweepJobs(t, f.db, subject, sweepCurrent), "nothing is queued for an erased author's post")
+}
+
+// TestClassificationSweepRelabelsPastTerminalCurrentJobsAtOldCIDs: a
+// terminal current-evaluation job at a CID the subject has moved away from
+// neither collides with the relabeled job nor is waiting, so it does not
+// block relabeling the due stale job at the current CID, and it is left as
+// it is.
+func TestClassificationSweepRelabelsPastTerminalCurrentJobsAtOldCIDs(t *testing.T) {
+	cases := []struct {
+		name    string
+		current repointJobSeed
+	}{
+		{"classified current job at an old CID", repointJobSeed{
+			cid: "bafy-cid-0", evaluation: sweepCurrent, status: classification.StatusClassified,
+		}},
+		{"closed superseded current job at an old CID", repointJobSeed{
+			cid: "bafy-cid-0", evaluation: sweepCurrent, status: classification.StatusClosed,
+			closeReason: classification.CloseReasonSuperseded,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSweepFixture(t)
+			subject := f.post(t, "pastterminal", "bafy-cid-1", classificationT0.Add(-time.Hour))
+			currentSeed := tc.current
+			currentSeed.subject = subject
+			currentID := seedRepointJob(t, f.db, currentSeed)
+			staleID := seedRepointJob(t, f.db, repointJobSeed{
+				subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1,
+			})
+			currentBefore := repointJobsByID(t, f.db, []int64{currentID})
+
+			assert.Equal(t, StaleEvaluationSweep{Relabeled: 1}, f.sweep(t, 200))
+
+			assert.Equal(t, []repointJobRow{
+				currentBefore[0],
+				{ID: staleID, RecordCID: "bafy-cid-1", Status: classification.StatusQueued, NextAttemptAt: repointDue, Evaluation: sweepCurrent},
+			}, sweepJobs(t, f.db, subject, sweepCurrent),
+				"the stale job is relabeled in place and the terminal current job at the old CID is untouched")
+		})
+	}
+}
+
+// TestClassificationSweepDropsAnOldEvaluationWorkersWrites: a stale job at
+// the subject's current CID that an old-evaluation worker has claimed (its
+// lease runs past the database's now) is not relabeled out from under the
+// worker (A3d). The subject is found through an older stale sibling that is
+// due; the sweep closes both stale jobs and re-queues the subject as a new
+// job, so the worker's batch and result stores store nothing: no batch, no
+// result, no alert under the old evaluation (S7). Its token usage is counted
+// by design and not asserted.
 func TestClassificationSweepDropsAnOldEvaluationWorkersWrites(t *testing.T) {
 	f := newSweepFixture(t)
 	ctx := t.Context()
 	subject := f.post(t, "inflight", "bafy-cid-1", classificationT0.Add(-time.Hour))
+	siblingID := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-0", evaluation: sweepOldPolicy, status: classification.StatusQueued})
 	staleID := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued})
-	claimedAt := repointDue.Add(time.Minute)
-	claimed, err := f.repo.ClaimDue(ctx, sweepOldPolicy, claimedAt, 10, 5*time.Minute)
+	claimedAt := databaseNow(t, f.db)
+	claimed, err := f.repo.ClaimDue(ctx, sweepOldPolicy, claimedAt, 1, 5*time.Minute)
 	require.NoError(t, err)
-	require.Len(t, claimed, 1, "fixture: the old-evaluation worker claims the stale job")
-	require.Equal(t, staleID, claimed[0].ID)
+	require.Len(t, claimed, 1, "fixture: the old-evaluation worker claims one stale job")
+	require.Equal(t, staleID, claimed[0].ID, "fixture: the old-evaluation worker claims the newest stale job")
 
-	f.sweep(t, 200)
+	assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 200))
 
 	storedBatch, err := f.repo.StoreBatchProgress(ctx, staleID, classification.BatchProgress{
 		Index: 0, ModelID: "@cf/cloudflare/clef", Probabilities: map[string]float64{"sexual_explicit": 0.2},
@@ -712,19 +920,23 @@ func TestClassificationSweepDropsAnOldEvaluationWorkersWrites(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, storedResult, "the closed job's result is not stored")
 
-	assert.Equal(t, []sweepJobState{staleClosed(staleID, "bafy-cid-1", sweepOldPolicy)}, sweepStates(t, f.db, staleID))
+	assert.Equal(t, []sweepJobState{
+		staleClosed(siblingID, "bafy-cid-0", sweepOldPolicy),
+		staleClosed(staleID, "bafy-cid-1", sweepOldPolicy),
+	}, sweepStates(t, f.db, siblingID, staleID), "both stale jobs are closed, the claimed one included")
 	var results, alerts int
 	require.NoError(t, f.db.QueryRowContext(ctx,
 		`SELECT count(*) FROM classification_results WHERE subject_uri = $1`, subject.uri).Scan(&results))
 	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM classification_score_alerts`).Scan(&alerts))
 	assert.Zero(t, results, "no result is stored under the old evaluation")
 	assert.Zero(t, alerts, "no score alert is raised under the old evaluation")
-	requireRequeued(t, f.db, subject, "bafy-cid-1")
+	assert.NotEqual(t, staleID, requireRequeued(t, f.db, subject, "bafy-cid-1"), "the subject is re-queued as a new job")
 }
 
 // TestClassificationSweepBypassesTheAgeLimit: a re-queued subject was
 // already queued, so an old post by a bridged author on a repository with the
-// text age limit is re-queued queued, not recorded closed too_old (S9). The
+// text age limit is re-queued queued, not recorded closed too_old (S9). Its
+// stale job is at an older CID, so the subject takes the enqueue path. The
 // control shows the limit is live for that author: an ordinary enqueue under
 // the current evaluation of an equivalent unseen old post is closed too_old.
 func TestClassificationSweepBypassesTheAgeLimit(t *testing.T) {
@@ -733,7 +945,7 @@ func TestClassificationSweepBypassesTheAgeLimit(t *testing.T) {
 	f.repo = NewClassificationRepository(f.db, classificationInstanceDID).
 		WithAgeLimits(ageTextLimit, func() time.Time { return ageNow })
 	subject := f.post(t, "bridgedold", "bafy-cid-1", ageOldCreatedAt)
-	staleID := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued})
+	staleID := seedRepointJob(t, f.db, repointJobSeed{subject: subject, cid: "bafy-cid-0", evaluation: sweepOldPolicy, status: classification.StatusQueued})
 
 	controlURI := seedVisibilityPost(t, f.db, f.community, subject.authorDID, "bridgedcontrol", "Sweep control post", ageOldCreatedAt)
 	control := repointSubject{classification.SubjectKindPost, controlURI, subject.authorDID, f.community}
@@ -754,10 +966,10 @@ func TestClassificationSweepBypassesTheAgeLimit(t *testing.T) {
 	require.Equal(t, ageTooOld, controlJobs[0].CloseReason,
 		"control: the bridged author's unseen old post is closed too_old by an ordinary enqueue")
 
-	f.sweep(t, 200)
+	assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 200))
 
 	requireRequeued(t, f.db, subject, "bafy-cid-1")
-	assert.Equal(t, []sweepJobState{staleClosed(staleID, "bafy-cid-1", sweepOldPolicy)}, sweepStates(t, f.db, staleID))
+	assert.Equal(t, []sweepJobState{staleClosed(staleID, "bafy-cid-0", sweepOldPolicy)}, sweepStates(t, f.db, staleID))
 }
 
 // TestClassificationSweepDefersARepeatedlyFailingSubject: a subject whose
@@ -784,14 +996,16 @@ func TestClassificationSweepDefersARepeatedlyFailingSubject(t *testing.T) {
 	require.NoError(t, err)
 
 	// A window of two rows holds only the failing subject's two stale rows.
-	requeued := 0
+	var total StaleEvaluationSweep
 	for run := 0; run < 3; run++ {
-		n, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 2)
+		sweep, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 2)
 		require.NoError(t, err, "a failing subject is logged and counted, not returned")
-		requeued += n
+		total.Relabeled += sweep.Relabeled
+		total.Recreated += sweep.Recreated
+		total.ClosedNotVisible += sweep.ClosedNotVisible
 	}
 
-	assert.Equal(t, 1, requeued, "repeated runs re-queue the healthy subject behind the failing one")
+	assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, total, "repeated runs re-queue the healthy subject behind the failing one")
 	requireRequeued(t, f.db, healthy, "bafy-cid-1")
 	assert.Equal(t, []sweepJobState{staleClosed(healthyID, "bafy-cid-0", sweepOldPolicy)}, sweepStates(t, f.db, healthyID))
 
@@ -805,4 +1019,137 @@ func TestClassificationSweepDefersARepeatedlyFailingSubject(t *testing.T) {
 			`SELECT next_attempt_at > NOW() FROM classification_jobs WHERE id = $1`, row.ID).Scan(&deferred))
 		assert.True(t, deferred, "the failing subject's stale row %d is deferred past the database's now", row.ID)
 	}
+}
+
+// TestClassificationSweepRecreatesWhenRelabelingIsUnsafe: a due stale job at
+// the subject's current CID is not relabeled when the subject already has a
+// job under the current evaluation at that CID (relabeling would collide
+// with it) or a waiting one at another CID (relabeling would leave two
+// waiting current jobs). The subject takes the enqueue path instead (A3c,
+// A3e, A3f): the stale job is closed stale_evaluation, the current job is
+// what the enqueue path makes of it, and the subject counts as re-created.
+func TestClassificationSweepRecreatesWhenRelabelingIsUnsafe(t *testing.T) {
+	cases := []struct {
+		name    string
+		current repointJobSeed
+		check   func(t *testing.T, f *sweepFixture, subject repointSubject, currentID int64, currentBefore []repointJobRow)
+	}{
+		{
+			name:    "queued current job at the current CID is reused",
+			current: repointJobSeed{cid: "bafy-cid-1", evaluation: sweepCurrent, status: classification.StatusQueued, batches: 1},
+			check: func(t *testing.T, f *sweepFixture, subject repointSubject, currentID int64, currentBefore []repointJobRow) {
+				assert.Equal(t, currentBefore, sweepJobs(t, f.db, subject, sweepCurrent),
+					"the waiting current job is untouched and is the subject's one current job")
+			},
+		},
+		{
+			name: "closed current job at the current CID is reopened",
+			current: repointJobSeed{
+				cid: "bafy-cid-1", evaluation: sweepCurrent, status: classification.StatusClosed,
+				closeReason: classification.CloseReasonSuperseded, attemptCount: 3, deferralCount: 2,
+			},
+			check: func(t *testing.T, f *sweepFixture, subject repointSubject, currentID int64, currentBefore []repointJobRow) {
+				assert.Equal(t, currentID, requireRequeued(t, f.db, subject, "bafy-cid-1"),
+					"the closed current job is reopened in place, not duplicated")
+			},
+		},
+		{
+			name:    "queued current job at an older CID is superseded",
+			current: repointJobSeed{cid: "bafy-cid-0", evaluation: sweepCurrent, status: classification.StatusQueued, batches: 1},
+			check: func(t *testing.T, f *sweepFixture, subject repointSubject, currentID int64, currentBefore []repointJobRow) {
+				jobs := sweepJobs(t, f.db, subject, sweepCurrent)
+				require.Len(t, jobs, 2, "the subject has the superseded current job and one new one")
+				assert.Equal(t, repointJobRow{
+					ID: currentID, RecordCID: "bafy-cid-0", Status: classification.StatusClosed,
+					NextAttemptAt: repointDue, CloseReason: sql.NullString{String: classification.CloseReasonSuperseded, Valid: true},
+					Evaluation: sweepCurrent,
+				}, jobs[0], "the current job at the older CID is closed superseded with its batches discarded")
+				assert.Equal(t, classification.StatusQueued, jobs[1].Status, "the one waiting current job is queued")
+				assert.Equal(t, "bafy-cid-1", jobs[1].RecordCID, "the one waiting current job is at the current CID")
+			},
+		},
+		{
+			name:    "classified current job at the current CID is kept",
+			current: repointJobSeed{cid: "bafy-cid-1", evaluation: sweepCurrent, status: classification.StatusClassified},
+			check: func(t *testing.T, f *sweepFixture, subject repointSubject, currentID int64, currentBefore []repointJobRow) {
+				assert.Equal(t, currentBefore, sweepJobs(t, f.db, subject, sweepCurrent),
+					"the classified job is untouched and no waiting current job is added")
+			},
+		},
+		{
+			name:    "failed current job at the current CID is kept",
+			current: repointJobSeed{cid: "bafy-cid-1", evaluation: sweepCurrent, status: classification.StatusFailed, attemptCount: 5},
+			check: func(t *testing.T, f *sweepFixture, subject repointSubject, currentID int64, currentBefore []repointJobRow) {
+				assert.Equal(t, currentBefore, sweepJobs(t, f.db, subject, sweepCurrent),
+					"the failed job is untouched and no waiting current job is added")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSweepFixture(t)
+			subject := f.post(t, "unsafe", "bafy-cid-1", classificationT0.Add(-time.Hour))
+			currentSeed := tc.current
+			currentSeed.subject = subject
+			currentID := seedRepointJob(t, f.db, currentSeed)
+			staleID := seedRepointJob(t, f.db, repointJobSeed{
+				subject: subject, cid: "bafy-cid-1", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1,
+			})
+			currentBefore := repointJobsByID(t, f.db, []int64{currentID})
+
+			assert.Equal(t, StaleEvaluationSweep{Recreated: 1}, f.sweep(t, 200))
+
+			assert.Equal(t, []sweepJobState{staleClosed(staleID, "bafy-cid-1", sweepOldPolicy)}, sweepStates(t, f.db, staleID),
+				"the stale job is closed stale_evaluation with its batches discarded, not relabeled")
+			tc.check(t, f, subject, currentID, currentBefore)
+		})
+	}
+}
+
+// TestClassificationSweepRollsBackAFailedRelabel: when a subject's
+// transaction fails after its newest stale job was chosen for relabeling (here
+// closing its older stale sibling violates a constraint), the relabel rolls
+// back: the job keeps its old evaluation and its stored batch, the subject is
+// counted under no outcome, and its stale jobs are deferred past the
+// database's now. Another subject in the same run is still relabeled (A6).
+func TestClassificationSweepRollsBackAFailedRelabel(t *testing.T) {
+	f := newSweepFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	failing := f.post(t, "relabelpoison", "bafy-rollback-1", classificationT0.Add(-time.Hour))
+	siblingID := seedRepointJob(t, f.db, repointJobSeed{
+		subject: failing, cid: "bafy-rollback-sibling", evaluation: sweepOldPolicy, status: classification.StatusQueued,
+	})
+	candidateID := seedRepointJob(t, f.db, repointJobSeed{
+		subject: failing, cid: "bafy-rollback-1", evaluation: sweepOldPolicy, status: classification.StatusQueued, batches: 1,
+	})
+	healthy := f.post(t, "relabelhealthy", "bafy-healthy-1", classificationT0.Add(-time.Hour))
+	healthyID := seedRepointJob(t, f.db, repointJobSeed{
+		subject: healthy, cid: "bafy-healthy-1", evaluation: sweepOldPolicy, status: classification.StatusQueued,
+	})
+	_, err := f.db.ExecContext(ctx, `
+		ALTER TABLE classification_jobs
+		ADD CONSTRAINT sweep_test_rejects_sibling_close
+		CHECK (close_reason IS DISTINCT FROM 'stale_evaluation' OR record_cid <> 'bafy-rollback-sibling') NOT VALID`)
+	require.NoError(t, err)
+
+	sweep, err := f.repo.RequeueStaleEvaluations(ctx, sweepCurrent, 200)
+
+	require.NoError(t, err, "a failing subject is logged and counted, not returned")
+	assert.Equal(t, StaleEvaluationSweep{Relabeled: 1}, sweep, "only the healthy subject is counted")
+	assert.Equal(t, []sweepJobState{
+		{ID: siblingID, RecordCID: "bafy-rollback-sibling", Status: classification.StatusQueued, Evaluation: sweepOldPolicy},
+		{ID: candidateID, RecordCID: "bafy-rollback-1", Status: classification.StatusQueued, Batches: 1, Evaluation: sweepOldPolicy},
+	}, sweepStates(t, f.db, siblingID, candidateID), "the failed relabel rolls back: old evaluation and stored batch kept")
+	assert.Empty(t, sweepJobs(t, f.db, failing, sweepCurrent), "the failing subject has no current job")
+	for _, id := range []int64{siblingID, candidateID} {
+		var deferred bool
+		require.NoError(t, f.db.QueryRowContext(ctx,
+			`SELECT next_attempt_at > NOW() FROM classification_jobs WHERE id = $1`, id).Scan(&deferred))
+		assert.True(t, deferred, "the failing subject's stale job %d is deferred past the database's now", id)
+	}
+	assert.Equal(t, []repointJobRow{{
+		ID: healthyID, RecordCID: "bafy-healthy-1", Status: classification.StatusQueued,
+		NextAttemptAt: repointDue, Evaluation: sweepCurrent,
+	}}, sweepJobs(t, f.db, healthy, sweepCurrent), "the healthy subject's stale job is relabeled in the same run")
 }

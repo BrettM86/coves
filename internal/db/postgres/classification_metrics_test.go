@@ -67,7 +67,7 @@ func TestClassificationMetricsReadsCountsUsageLagAndUndelivered(t *testing.T) {
 	insertMetricsJob(t, db, "retrying", "retrying", "", time.Date(2026, 11, 12, 17, 57, 0, 0, time.UTC))
 	// Non-terminal jobs left under an earlier evaluation, far overdue: the
 	// worker never claims them, so they count toward neither the pending
-	// counts nor the lag.
+	// counts nor the lag; they count as waiting stale-evaluation work.
 	insertMetricsJobUnder(t, db, classificationMetricsOlderEvaluation, "olderqueued", "queued", "", time.Date(2026, 11, 12, 17, 0, 0, 0, time.UTC))
 	insertMetricsJobUnder(t, db, classificationMetricsOlderEvaluation, "olderdeferred", "deferred", "", time.Date(2026, 11, 12, 16, 0, 0, 0, time.UTC))
 	insertMetricsJobUnder(t, db, classificationMetricsOlderEvaluation, "olderretrying", "retrying", "", time.Date(2026, 11, 12, 16, 30, 0, 0, time.UTC))
@@ -134,6 +134,8 @@ func TestClassificationMetricsReadsCountsUsageLagAndUndelivered(t *testing.T) {
 			Failed:           1,
 			ClosedSuperseded: 1,
 			ClosedNotVisible: 2,
+			// olderqueued, olderdeferred and olderretrying.
+			WaitingStaleEvaluation: 3,
 		},
 		Usage: []classification.UsageDay{
 			{ModelID: "@cf/test/model-a", Day: "2026-11-12", Requests: 10, InputTokens: 1000},
@@ -201,6 +203,82 @@ func TestClassificationMetricsCountsClosedTooOld(t *testing.T) {
 		ClosedNotVisible: 1,
 		ClosedTooOld:     3,
 	}, metrics.Jobs)
+}
+
+// TestClassificationMetricsCountsStaleEvaluationWork: with an evaluation set,
+// WaitingStaleEvaluation counts the queued, deferred and retrying jobs under
+// any other evaluation (a different policy version, text model or image
+// model), whether or not they are due; with no evaluation there is no current
+// one, so it is 0 and those jobs count in the pending counts instead.
+// ClosedStaleEvaluation counts the jobs closed stale_evaluation under every
+// evaluation either way.
+func TestClassificationMetricsCountsStaleEvaluationWork(t *testing.T) {
+	otherPolicy := classification.Evaluation{PolicyVersion: "v0", TextModelID: "@cf/test/model-a", ImageModelID: "@cf/test/image"}
+	otherTextModel := classification.Evaluation{PolicyVersion: "v1", TextModelID: "@cf/test/model-old", ImageModelID: "@cf/test/image"}
+	otherImageModel := classification.Evaluation{PolicyVersion: "v1", TextModelID: "@cf/test/model-a", ImageModelID: "@cf/test/image-old"}
+	past := time.Date(2026, 11, 12, 17, 0, 0, 0, time.UTC)
+	future := time.Date(2026, 11, 12, 18, 30, 0, 0, time.UTC)
+
+	seed := func(t *testing.T, db *sql.DB) {
+		t.Helper()
+		// Waiting stale jobs: one per differing evaluation part, one not yet
+		// due, and two on one subject.
+		insertMetricsJobUnder(t, db, otherPolicy, "stalepolicy", "queued", "", past)
+		insertMetricsJobUnder(t, db, otherTextModel, "staletextmodel", "deferred", "", past)
+		insertMetricsJobUnder(t, db, otherImageModel, "staleimagemodel", "retrying", "", past)
+		insertMetricsJobUnder(t, db, otherPolicy, "stalefuture", "queued", "", future)
+		insertMetricsJobUnder(t, db, otherPolicy, "staletwice", "queued", "", past)
+		insertMetricsJobUnder(t, db, otherTextModel, "staletwice", "retrying", "", past)
+		// Waiting jobs under the current evaluation are not stale.
+		insertMetricsJob(t, db, "currentqueued", "queued", "", past)
+		// Terminal jobs under other evaluations are not waiting.
+		insertMetricsJobUnder(t, db, otherPolicy, "stalefailed", "failed", "", past)
+		insertMetricsJobUnder(t, db, otherTextModel, "stalesuperseded", "closed", "superseded", past)
+		// Jobs the sweep closed, under other evaluations and the current one.
+		insertMetricsJobUnder(t, db, otherPolicy, "closedstalepolicy", "closed", "stale_evaluation", past)
+		insertMetricsJobUnder(t, db, otherImageModel, "closedstaleimage", "closed", "stale_evaluation", past)
+		insertMetricsJob(t, db, "closedstalecurrent", "closed", "stale_evaluation", past)
+	}
+
+	for _, test := range []struct {
+		name       string
+		evaluation *classification.Evaluation
+		want       classification.JobCounts
+	}{
+		{
+			name:       "with the current evaluation",
+			evaluation: &classificationMetricsEvaluation,
+			want: classification.JobCounts{
+				Queued:                 1,
+				Failed:                 1,
+				ClosedSuperseded:       1,
+				WaitingStaleEvaluation: 6,
+				ClosedStaleEvaluation:  3,
+			},
+		},
+		{
+			name:       "without an evaluation",
+			evaluation: nil,
+			want: classification.JobCounts{
+				Queued:                4,
+				Deferred:              1,
+				Retrying:              2,
+				Failed:                1,
+				ClosedSuperseded:      1,
+				ClosedStaleEvaluation: 3,
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := testkit.DB(t)
+			seed(t, db)
+
+			metrics, err := NewClassificationMetricsRepository(db).ReadMetrics(t.Context(), test.evaluation, classificationMetricsNow)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.want, metrics.Jobs)
+		})
+	}
 }
 
 // TestClassificationMetricsCountsAutomaticLabels: the metrics count every
