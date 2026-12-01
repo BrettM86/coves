@@ -214,9 +214,11 @@ func TestLexiconSubscriptionFavorite(t *testing.T) {
 	}
 }
 
-// TestLexiconSubscribeOutputSettings requires favorite (boolean) and
-// contentVisibility (integer 1..5) in the subscribe output: the response
-// reports the settings the subscription holds after the call.
+// TestLexiconSubscribeOutputSettings pins favorite (boolean) and
+// contentVisibility (integer 1..5) in the subscribe output. Both are optional
+// in the schema so the published lexicon evolves without a required-field
+// break; the AppView still always returns them, and a body that carries them
+// must hold valid values.
 func TestLexiconSubscribeOutputSettings(t *testing.T) {
 	catalog := loadFixtureCatalog(t)
 
@@ -236,8 +238,9 @@ func TestLexiconSubscribeOutputSettings(t *testing.T) {
 		valid  bool
 	}{
 		{name: "complete output", mutate: func(map[string]any) {}, valid: true},
-		{name: "favorite missing", mutate: func(d map[string]any) { delete(d, "favorite") }},
-		{name: "contentVisibility missing", mutate: func(d map[string]any) { delete(d, "contentVisibility") }},
+		{name: "favorite missing", mutate: func(d map[string]any) { delete(d, "favorite") }, valid: true},
+		{name: "contentVisibility missing", mutate: func(d map[string]any) { delete(d, "contentVisibility") }, valid: true},
+		{name: "contentVisibility not an integer", mutate: func(d map[string]any) { d["contentVisibility"] = "4" }},
 		{name: "favorite not a boolean", mutate: func(d map[string]any) { d["favorite"] = "yes" }},
 		{name: "contentVisibility 0", mutate: func(d map[string]any) { d["contentVisibility"] = int64(0) }},
 		{name: "contentVisibility 6", mutate: func(d map[string]any) { d["contentVisibility"] = int64(6) }},
