@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"Coves/internal/core/classification"
@@ -295,24 +294,61 @@ func (r *ClassificationRepository) ErasureGateTx(ctx context.Context, tx *sql.Tx
 
 // ClaimDue claims up to limit due non-terminal jobs under evaluation,
 // skipping rows another claim has locked, and leases them until now+lease.
-// The jobs come back in due order.
+// Each job comes back with its next_attempt_at from before the claim.
+//
+// Due retrying and deferred jobs are claimed first, earliest due first (then
+// by id), so a job that already backed off is not starved by new arrivals.
+// The rest of the limit goes to due queued jobs, newest first (highest id),
+// so new content is scored soon after it is indexed rather than behind an
+// old backlog. The jobs come back in that order: retrying and deferred, then
+// queued.
+//
+// Accepted fairness limits: a sustained supply of due retrying or deferred
+// jobs delays queued ones; old queued jobs drain only when the worker has
+// capacity left after newer ones; a closed job reopened as queued keeps its
+// old id and so waits behind newer jobs.
 func (r *ClassificationRepository) ClaimDue(ctx context.Context, evaluation classification.Evaluation, now time.Time, limit int, lease time.Duration) ([]classification.ClaimedJob, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		WITH due AS (
+		WITH backed_off AS (
 			SELECT id, next_attempt_at FROM classification_jobs
-			WHERE status IN `+classificationNonTerminalSQL+` AND next_attempt_at <= $1
+			WHERE status IN ('`+classification.StatusRetrying+`', '`+classification.StatusDeferred+`')
+				AND next_attempt_at <= $1
 				AND policy_version = $4 AND text_model_id = $5 AND image_model_id = $6
 			ORDER BY next_attempt_at, id
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED
+		), fresh AS (
+			SELECT id, next_attempt_at FROM classification_jobs
+			WHERE status = '`+classification.StatusQueued+`'
+				AND next_attempt_at <= $1
+				AND policy_version = $4 AND text_model_id = $5 AND image_model_id = $6
+			ORDER BY id DESC
+			LIMIT $2 - (SELECT count(*) FROM backed_off)
+			FOR UPDATE SKIP LOCKED
+		), due AS (
+			SELECT id, next_attempt_at, true AS backed_off FROM backed_off
+			UNION ALL
+			SELECT id, next_attempt_at, false AS backed_off FROM fresh
+			-- Never cuts a row (the two parts total at most $2), but gives the
+			-- planner the row bound fresh's computed LIMIT hides; without it
+			-- the UPDATE merge-joins against a full primary-key scan.
+			LIMIT $2
+		), claimed AS (
+			UPDATE classification_jobs j
+			SET next_attempt_at = $3, updated_at = NOW()
+			FROM due
+			WHERE j.id = due.id
+			RETURNING j.id, j.subject_uri, j.subject_kind, j.record_cid, j.author_did, j.community_did,
+			          j.policy_version, j.text_model_id, j.image_model_id, j.status, j.attempt_count,
+			          j.deferral_count, due.next_attempt_at, due.backed_off
 		)
-		UPDATE classification_jobs j
-		SET next_attempt_at = $3, updated_at = NOW()
-		FROM due
-		WHERE j.id = due.id
-		RETURNING j.id, j.subject_uri, j.subject_kind, j.record_cid, j.author_did, j.community_did,
-		          j.policy_version, j.text_model_id, j.image_model_id, j.status, j.attempt_count,
-		          j.deferral_count, due.next_attempt_at
+		SELECT id, subject_uri, subject_kind, record_cid, author_did, community_did,
+		       policy_version, text_model_id, image_model_id, status, attempt_count,
+		       deferral_count, next_attempt_at
+		FROM claimed
+		ORDER BY backed_off DESC,
+		         CASE WHEN backed_off THEN next_attempt_at END,
+		         CASE WHEN backed_off THEN id ELSE -id END
 	`, now, limit, now.Add(lease), evaluation.PolicyVersion, evaluation.TextModelID, evaluation.ImageModelID)
 	if err != nil {
 		return nil, fmt.Errorf("claiming classification jobs: %w", err)
@@ -336,12 +372,6 @@ func (r *ClassificationRepository) ClaimDue(ctx context.Context, evaluation clas
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading claimed classification jobs: %w", err)
 	}
-	sort.Slice(jobs, func(i, j int) bool {
-		if !jobs[i].NextAttemptAt.Equal(jobs[j].NextAttemptAt) {
-			return jobs[i].NextAttemptAt.Before(jobs[j].NextAttemptAt)
-		}
-		return jobs[i].ID < jobs[j].ID
-	})
 	return jobs, nil
 }
 
