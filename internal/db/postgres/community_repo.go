@@ -1006,11 +1006,20 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 	return result, nil
 }
 
-// Search searches communities by name/description using fuzzy matching
+// Search finds communities whose name, display name or description contains
+// the query (case-insensitive), ranked so the community the user is most
+// likely typing comes first.
+//
+// Every substring match is a result. The page query used to also require
+// pg_trgm similarity > 0.2, which silently dropped real matches: a short
+// query against a long name or display name ("dungeons" in "Advanced
+// Dungeons & Dragons 2nd Edition", "blood" in "BloodontheClocktower") scores
+// low similarity, so those communities were unfindable by search while the
+// total still counted them. Similarity now only orders results.
 func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.SearchCommunitiesRequest) ([]*communities.Community, int, error) {
-	// Build query with fuzzy search and visibility filter
 	whereClauses := []string{
-		"(name ILIKE '%' || $1 || '%' OR description ILIKE '%' || $1 || '%')",
+		"(name ILIKE '%' || $1 || '%' OR COALESCE(display_name, '') ILIKE '%' || $1 || '%' " +
+			"OR COALESCE(description, '') ILIKE '%' || $1 || '%')",
 	}
 	args := []interface{}{req.Query}
 	argCount := 2
@@ -1028,13 +1037,8 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 
 	whereClause := "WHERE " + strings.Join(whereClauses, " AND ")
 
-	// Get total count
-	//
-	// KNOWN DEFECT: this counts every ILIKE match, while the result query below
-	// additionally requires similarity > 0.2. The total can therefore exceed
-	// everything the page query will ever return, and a client paginating
-	// against it walks into empty pages it cannot distinguish from a boundary
-	// (pinned by TestCommunityRepo_SearchTotalCountsRowsTheResultsExclude).
+	// The count shares the page query's WHERE clause exactly, so the total is
+	// the number of rows pagination can reach.
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM communities %s", whereClause)
 	var totalCount int
 	err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&totalCount)
@@ -1042,8 +1046,10 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 		return nil, 0, fmt.Errorf("failed to count search results: %w", err)
 	}
 
-	// Search with relevance ranking using pg_trgm similarity
-	// Filter out results with very low relevance (< 0.2) to avoid noise
+	// Ranking, most significant first: exact name or display name, then a name
+	// or display name that starts with the query, then one that contains it
+	// (a description-only match ranks below all of those), then trigram
+	// similarity, then size. id last keeps OFFSET pages stable.
 	query := fmt.Sprintf(`
 		SELECT id, did, handle, name, display_name, description, description_facets,
 			avatar_cid, banner_cid, owner_did, created_by_did, hosted_by_did,
@@ -1052,10 +1058,15 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 			federated_from, federated_id, created_at, updated_at,
 			record_uri, record_cid, pds_url, origin,
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
-			similarity(name, $1) + similarity(COALESCE(description, ''), $1) as relevance
+			GREATEST(similarity(name, $1), similarity(COALESCE(display_name, ''), $1))
+				+ similarity(COALESCE(description, ''), $1) AS relevance
 		FROM communities
-		%s AND (similarity(name, $1) + similarity(COALESCE(description, ''), $1)) > 0.2
-		ORDER BY relevance DESC, member_count DESC
+		%s
+		ORDER BY
+			(lower(name) = lower($1) OR lower(COALESCE(display_name, '')) = lower($1)) DESC,
+			(name ILIKE $1 || '%%' OR COALESCE(display_name, '') ILIKE $1 || '%%') DESC,
+			(name ILIKE '%%' || $1 || '%%' OR COALESCE(display_name, '') ILIKE '%%' || $1 || '%%') DESC,
+			relevance DESC, member_count DESC, id ASC
 		LIMIT $%d OFFSET $%d`,
 		whereClause, argCount, argCount+1)
 

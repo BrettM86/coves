@@ -438,66 +438,90 @@ func TestCommunityRepo_Search(t *testing.T) {
 	})
 }
 
-// TestCommunityRepo_SearchTotalCountsRowsTheResultsExclude pins a defect.
-//
-// Search runs two queries. The count uses only the ILIKE clause; the page adds
-// `AND similarity(...) > 0.2`. So the total is the number of rows whose name or
-// description CONTAINS the query, while the page holds only those that are also
-// similar enough — and the first number can exceed everything the second query
-// will ever return.
-//
-// The consequence is a pagination lie: a client told "42 results" walks offsets
-// until it runs out and finds empty pages long before 42, with no way to tell
-// that from a page boundary. It is the same shape as a filtered row eating a
-// page slot, one query up.
-//
-// A long query string containing a short community name is the reproduction: it
-// matches nothing by ILIKE, so instead the fixture inverts it — a short query
-// contained in a long description scores low similarity while still matching
-// ILIKE.
-//
-// IF THIS TEST FAILED, the defect is FIXED — the count query now carries the
-// same similarity threshold as the page. Delete the pin and assert that the
-// total equals the number of rows the page can reach.
-func TestCommunityRepo_SearchTotalCountsRowsTheResultsExclude(t *testing.T) {
+// TestCommunityRepo_SearchReturnsEverySubstringMatch is the regression for the
+// Explore search that could not find communities the "Recently created" list
+// showed. The page query used to require pg_trgm similarity > 0.2 on top of the
+// ILIKE match, so a short query inside a long name, display name or description
+// was counted in the total but never returned.
+func TestCommunityRepo_SearchReturnsEverySubstringMatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	repo := NewCommunityRepository(testkit.DB(t), credentialciphertest.Fixed())
 
-	// "art" appears inside this description, so ILIKE matches. Against a
-	// description this long the trigram similarity of a three-character query
-	// is far below the 0.2 threshold, so the row cannot appear in any page.
-	_, err := repo.Create(ctx, &communities.Community{
-		DID:    "did:plc:searchtotalmismatch",
-		Handle: "c-longwinded.coves.social",
-		Name:   "longwinded",
-		Description: "a community for people who enjoy discussing the state of the art in " +
+	for _, fixture := range []struct{ name, displayName, description string }{
+		// Matches "art" only inside a long description.
+		{"longwinded", "Long Winded", "a community for people who enjoy discussing the state of the art in " +
 			"distributed systems, consensus protocols, replicated logs and the general " +
-			"business of keeping many computers in agreement with one another over time",
-		OwnerDID:     "did:web:coves.social",
-		CreatedByDID: "did:plc:searchcreator",
-		HostedByDID:  "did:web:coves.social",
-		Visibility:   "public",
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-	})
-	require.NoError(t, err)
+			"business of keeping many computers in agreement with one another over time"},
+		// Matches "dungeons" only in the display name (prod's c-add2e).
+		{"add2e", "Advanced Dungeons & Dragons 2nd Edition", ""},
+		// Matches "blood" as a prefix of a long name (prod's BloodontheClocktower).
+		{"BloodontheClocktower", "Blood on the Clocktower", ""},
+		{"woodworking", "Woodworking", "sawdust and joinery"},
+	} {
+		_, err := repo.Create(ctx, &communities.Community{
+			DID:          "did:plc:substr-" + strings.ToLower(fixture.name),
+			Handle:       "c-" + strings.ToLower(fixture.name) + ".coves.social",
+			Name:         fixture.name,
+			DisplayName:  fixture.displayName,
+			Description:  fixture.description,
+			OwnerDID:     "did:web:coves.social",
+			CreatedByDID: "did:plc:searchcreator",
+			HostedByDID:  "did:web:coves.social",
+			Visibility:   "public",
+			CreatedAt:    time.Now(),
+			UpdatedAt:    time.Now(),
+		})
+		require.NoError(t, err)
+	}
 
-	results, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "art", Limit: 100})
-	require.NoError(t, err)
+	for _, tc := range []struct{ query, want string }{
+		{"art", "longwinded"},
+		{"dungeons", "add2e"},
+		{"blood", "BloodontheClocktower"},
+		{"BLOOD ON THE", "BloodontheClocktower"},
+	} {
+		results, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: tc.query, Limit: 100})
+		require.NoError(t, err)
+		assert.Contains(t, communityNames(results), tc.want, "query %q", tc.query)
+		assert.Equal(t, total, len(results),
+			"query %q: the total must count exactly the rows pagination can reach", tc.query)
+		assert.NotContains(t, communityNames(results), "woodworking", "query %q", tc.query)
+	}
+}
 
-	// One comparison, not three: a leading require on the total would abort
-	// before the assertion carrying the issue ID, so the whole known-bad
-	// outcome — counted once, returnable never — is asserted as a single tuple.
-	require.Equal(t,
-		[]int{1, 0},
-		[]int{total, len(results)},
-		"expected a total of 1 alongside an empty page (pinning known defect "+
-			"2026-07-30-community-search-total-counts-excluded-rows: the count query filters on "+
-			"ILIKE alone while the page query also requires pg_trgm similarity > 0.2, so the total "+
-			"counts rows no page can ever return and a client paginating against it walks into "+
-			"empty pages. IF THIS FAILED, the defect is FIXED — invert this step to expect "+
-			"{0, 0} and close the issue)")
+// TestCommunityRepo_SearchRanksNameMatchesAboveDescriptionMatches checks that
+// relaxing the similarity filter did not bury the community the user typed.
+func TestCommunityRepo_SearchRanksNameMatchesAboveDescriptionMatches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := NewCommunityRepository(testkit.DB(t), credentialciphertest.Fixed())
+
+	for _, fixture := range []struct {
+		name, description string
+		members           int
+	}{
+		{"chess", "the game of kings", 0},
+		{"boardgames", "chess, go, catan and everything else on a table", 40},
+		{"chessvariants", "fairy pieces and odd boards", 5},
+	} {
+		created, err := repo.Create(ctx, &communities.Community{
+			DID: "did:plc:rank-" + fixture.name, Handle: "c-" + fixture.name + ".coves.social",
+			Name: fixture.name, Description: fixture.description,
+			OwnerDID: "did:web:coves.social", CreatedByDID: "did:plc:searchcreator",
+			HostedByDID: "did:web:coves.social", Visibility: "public",
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		})
+		require.NoError(t, err)
+		for i := 0; i < fixture.members; i++ {
+			require.NoError(t, repo.IncrementMemberCount(ctx, created.DID))
+		}
+	}
+
+	results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Limit: 10})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"chess", "chessvariants", "boardgames"}, communityNames(results),
+		"exact name, then name prefix, then description-only, whatever the member counts")
 }
 
 func communityNames(list []*communities.Community) []string {

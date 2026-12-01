@@ -6,18 +6,21 @@ import (
 	"net/http"
 	"strconv"
 
+	"Coves/internal/api/handlers/common"
 	"Coves/internal/core/communities"
 )
 
 // SearchHandler handles community search
 type SearchHandler struct {
 	service communities.Service
+	repo    communities.Repository
 }
 
 // NewSearchHandler creates a new search handler
-func NewSearchHandler(service communities.Service) *SearchHandler {
+func NewSearchHandler(service communities.Service, repo communities.Repository) *SearchHandler {
 	return &SearchHandler{
 		service: service,
+		repo:    repo,
 	}
 }
 
@@ -85,6 +88,10 @@ func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Convert to view structs for API response
+	// Same viewer state as community.list, so a client's Join button is right
+	// for search results too.
+	common.PopulateCommunityViewerState(r.Context(), r, h.repo, results)
+
 	views := make([]*communities.CommunityView, len(results))
 	for i, c := range results {
 		views[i] = c.ToCommunityView()

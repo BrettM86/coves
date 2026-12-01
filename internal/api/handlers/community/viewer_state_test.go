@@ -392,6 +392,67 @@ func TestCommunityList_ViewerState(t *testing.T) {
 	})
 }
 
+// TestCommunitySearch_ViewerState: search results carry the same
+// viewer.subscribed as community.list, so a client's Join button is right on a
+// search result.
+func TestCommunitySearch_ViewerState(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+
+	repo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
+	communityDIDs := seedCommunities(t, repo, "searchviewer", 2)
+
+	viewerDID := fixtures.DID("searchviewer" + testkit.UniqueID(t))
+	subscribe(t, repo, viewerDID, communityDIDs[1])
+
+	handler := community.NewSearchHandler(&repositoryBackedService{repo: repo}, repo)
+
+	search := func(t *testing.T, router chi.Router) map[string]*viewerEnvelope {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/xrpc/social.coves.community.search?q=searchviewer&limit=50", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("SEARCH communities: expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var response struct {
+			Communities []struct {
+				DID    string          `json:"did"`
+				Viewer *viewerEnvelope `json:"viewer"`
+			} `json:"communities"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+			t.Fatalf("decoding search response: %v", err)
+		}
+		byDID := make(map[string]*viewerEnvelope, len(response.Communities))
+		for _, entry := range response.Communities {
+			byDID[entry.DID] = entry.Viewer
+		}
+		return byDID
+	}
+
+	t.Run("authenticated user sees viewer.subscribed per result", func(t *testing.T) {
+		viewers := search(t, authenticatedAs(viewerDID, "/xrpc/social.coves.community.search", handler.HandleSearch))
+		for i, wantSubscribed := range []bool{false, true} {
+			viewer, present := viewers[communityDIDs[i]]
+			if !present {
+				t.Fatalf("community %s missing from the search results", communityDIDs[i])
+			}
+			if viewer == nil || viewer.Subscribed == nil || *viewer.Subscribed != wantSubscribed {
+				t.Errorf("community %s: expected subscribed=%v, got %+v", communityDIDs[i], wantSubscribed, viewer)
+			}
+		}
+	})
+
+	t.Run("unauthenticated request has no viewer state", func(t *testing.T) {
+		for communityDID, viewer := range search(t, authenticatedAs("", "/xrpc/social.coves.community.search", handler.HandleSearch)) {
+			if viewer != nil {
+				t.Errorf("community %s carried viewer state for an anonymous caller: %+v", communityDID, viewer)
+			}
+		}
+	})
+}
+
 // TestCommunityGet_ViewerBanState covers the ban half of community.get's viewer
 // state, read from the real ban index. The response is decoded as a map so an
 // absent key is told apart from a present null or false: a banned flag, URI,

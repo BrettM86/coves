@@ -152,6 +152,6 @@ func TestCommunityViews_ServeOriginDisplayFields(t *testing.T) {
 
 	t.Run("search", func(t *testing.T) {
 		checkListing(t, call(t, "/xrpc/social.coves.community.search", "/xrpc/social.coves.community.search?q=originview",
-			community.NewSearchHandler(service).HandleSearch))
+			community.NewSearchHandler(service, nil).HandleSearch))
 	})
 }
