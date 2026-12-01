@@ -21,13 +21,13 @@ type Policy struct {
 	Questions []Question `json:"questions"`
 }
 
-//go:embed policy/v3.json
-var policyV3 []byte
+//go:embed policy/v4.json
+var policyV4 []byte
 
 // LoadPolicy returns the current classification policy.
 func LoadPolicy() (Policy, error) {
 	var policy Policy
-	if err := json.Unmarshal(policyV3, &policy); err != nil {
+	if err := json.Unmarshal(policyV4, &policy); err != nil {
 		return Policy{}, fmt.Errorf("decoding classification policy: %w", err)
 	}
 	if policy.Version == "" || len(policy.Questions) == 0 {
