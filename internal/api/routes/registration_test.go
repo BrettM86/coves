@@ -191,11 +191,9 @@ var declaredRoutes = []declaredRoute{
 	// RegisterCommunityRoutes — social.coves.community.*
 	{http.MethodGet, "/xrpc/social.coves.community.get", authOptional, 0, false},
 	{http.MethodGet, "/xrpc/social.coves.community.list", authOptional, 0, false},
-	// search takes no auth at all, unlike get and list beside it. That
-	// asymmetry is deliberate — search returns no viewer state — and declaring
-	// it here is what stops it being "fixed" into OptionalAuth by accident, or
-	// stops the other two silently decaying into it.
-	{http.MethodGet, "/xrpc/social.coves.community.search", authNone, 0, false},
+	// search takes OptionalAuth like get and list, so its results carry the
+	// same viewer.subscribed a client's Join button reads.
+	{http.MethodGet, "/xrpc/social.coves.community.search", authOptional, 0, false},
 	// The roster and an actor's roles are public: role records are public in
 	// the community's repo, and OptionalAuth leaves room for viewer state.
 	{http.MethodGet, "/xrpc/social.coves.community.getModerators", authOptional, 0, false},

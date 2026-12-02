@@ -47,7 +47,7 @@ func RegisterCommunityRoutes(r chi.Router, service communities.Service, repo com
 	getActorRolesHandler := community.NewGetActorRolesHandler(cfg.roles)
 	updateHandler := community.NewUpdateHandler(service)
 	listHandler := community.NewListHandler(service, repo)
-	searchHandler := community.NewSearchHandler(service)
+	searchHandler := community.NewSearchHandler(service, repo)
 	subscribeHandler := community.NewSubscribeHandler(service)
 	blockHandler := community.NewBlockHandler(service)
 
@@ -69,7 +69,8 @@ func RegisterCommunityRoutes(r chi.Router, service communities.Service, repo com
 	r.With(authMiddleware.OptionalAuth).Get("/xrpc/social.coves.community.getActorRoles", getActorRolesHandler.HandleGetActorRoles)
 
 	// social.coves.community.search - search communities
-	r.Get("/xrpc/social.coves.community.search", searchHandler.HandleSearch)
+	// Uses OptionalAuth to populate viewer.subscribed when authenticated
+	r.With(authMiddleware.OptionalAuth).Get("/xrpc/social.coves.community.search", searchHandler.HandleSearch)
 
 	// Procedure endpoints (POST) - require authentication
 	// social.coves.community.create - create a new community
