@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHandleMe_Success(t *testing.T) {
@@ -199,4 +200,92 @@ func TestHandleMe_ContextCanceled(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "RequestCanceled")
 
 	mockService.AssertExpectations(t)
+}
+
+// DoD 9: /api/me reports verifiedMethods from the verification repository
+// for a viewer on the Coves PDS, and leaves it out for a viewer on another
+// PDS. emailConfirmed is never reported, and the PDS is never asked.
+func TestHandleMe_VerifiedMethods(t *testing.T) {
+	tests := []struct {
+		name     string
+		hostURL  string
+		verified []string
+		wantKey  bool
+		wantJSON string
+	}{
+		{name: "hosted viewer with an email verification", hostURL: verificationHostedPDS, verified: []string{"email"}, wantKey: true, wantJSON: `["email"]`},
+		{name: "hosted viewer without a verification", hostURL: verificationHostedPDS, wantKey: true, wantJSON: `[]`},
+		{name: "viewer on another PDS", hostURL: verificationOtherPDS, verified: []string{"email"}, wantKey: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockService := new(MockUserService)
+			mockService.On("GetProfileForViewer", mock.Anything, verificationTestDID, verificationTestDID).Return(&users.ProfileViewDetailed{
+				DID:       verificationTestDID,
+				Handle:    "carol.coves.social",
+				CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+			}, nil)
+			h := newVerificationHarness(t)
+			if tt.verified != nil {
+				h.repo.verified[verificationTestDID] = tt.verified
+			}
+			handler := NewMeHandler(mockService, WithVerifiedMethods(h.service))
+
+			session := verificationSession(tt.hostURL)
+			req := setTestOAuthSession(httptest.NewRequest(http.MethodGet, "/api/me", nil), verificationTestDID, session)
+			w := httptest.NewRecorder()
+			handler.HandleMe(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+			var raw map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+			assert.JSONEq(t, `"did:plc:emailverifyhandler"`, string(raw["did"]), "profile fields still render")
+			assert.JSONEq(t, `"carol.coves.social"`, string(raw["handle"]), "profile fields still render")
+			assert.NotContains(t, raw, "emailConfirmed", "/api/me must not report emailConfirmed")
+			if tt.wantKey {
+				require.Contains(t, raw, "verifiedMethods")
+				assert.JSONEq(t, tt.wantJSON, string(raw["verifiedMethods"]))
+			} else {
+				assert.NotContains(t, raw, "verifiedMethods")
+			}
+			assert.Empty(t, h.reader.calls(), "/api/me must not read the account from the PDS")
+		})
+	}
+}
+
+// TestHandleMe_HasNoFirstSignInState guards that the first-sign-in state stays
+// private UI state: /api/me for a fully populated profile carries no key
+// naming it.
+func TestHandleMe_HasNoFirstSignInState(t *testing.T) {
+	const testDID = "did:plc:mefirstsignin"
+	expiresAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	blocking := "at://did:plc:mefirstsignin/social.coves.actor.block/3kabc"
+	mockService := new(MockUserService)
+	mockService.On("GetProfileForViewer", mock.Anything, testDID, testDID).Return(&users.ProfileViewDetailed{
+		DID:            testDID,
+		Handle:         "dana.coves.social",
+		CreatedAt:      time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		Stats:          &users.ProfileStats{PostCount: 1, CommentCount: 2, CommunityCount: 3, MembershipCount: 4, Reputation: 5},
+		DisplayName:    "Dana",
+		Description:    "Hello",
+		Avatar:         "https://cdn.example.com/avatar.jpg",
+		Banner:         "https://cdn.example.com/banner.jpg",
+		Viewer:         &users.ProfileViewerState{Blocking: &blocking},
+		Origin:         "lemmy.example",
+		OriginUsername: "dana",
+		OriginURL:      "https://lemmy.example/u/dana",
+		OriginSoftware: "lemmy",
+		AccountStatus:  "suspended",
+		BanNotice:      &users.AccountBanNotice{Reason: "spam", ExpiresAt: &expiresAt},
+	}, nil)
+	handler := NewMeHandler(mockService, WithVerifiedMethods(newVerificationHarness(t).service))
+
+	req := setTestOAuthSession(httptest.NewRequest(http.MethodGet, "/api/me", nil), testDID, createTestOAuthSession(testDID))
+	w := httptest.NewRecorder()
+	handler.HandleMe(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.NotRegexp(t, `(?i)"[^"]*first.?sign.?in[^"]*"\s*:`, w.Body.String(),
+		"/api/me must not carry the first-sign-in state")
 }

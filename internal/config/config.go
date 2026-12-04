@@ -507,9 +507,56 @@ type PDSConfig struct {
 
 	// AdminPassword mints single-use PDS invite codes after a successful
 	// captcha, and mints the invite for each community PDS account. Empty
-	// disables the signup-token endpoint and creates community accounts
+	// disables the create-account call and creates community accounts
 	// without an invite.
 	AdminPassword string
+
+	// AdditionalURLs are other URLs that reach the same PDS as URL
+	// (PDS_ADDITIONAL_URLS).
+	AdditionalURLs []string
+}
+
+// IsCovesPDS reports whether rawURL is this instance's PDS: URL or one of
+// AdditionalURLs, compared by scheme and host after lower-casing both, dropping
+// the scheme's default port and a trailing slash. A URL with any other path, a
+// query, or that does not parse is never the Coves PDS.
+func (p PDSConfig) IsCovesPDS(rawURL string) bool {
+	origin, ok := pdsOrigin(rawURL)
+	if !ok {
+		return false
+	}
+	for _, known := range append([]string{p.URL}, p.AdditionalURLs...) {
+		if knownOrigin, ok := pdsOrigin(known); ok && knownOrigin == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// pdsOrigin returns rawURL's normalised scheme://host[:port], or false when
+// rawURL is not an absolute URL with only a scheme and host.
+func pdsOrigin(rawURL string) (string, bool) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Opaque != "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" ||
+		(parsed.Path != "" && parsed.Path != "/") {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	if (scheme != "http" && scheme != "https") || host == "" {
+		return "", false
+	}
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host, true
 }
 
 // HasServerCredentials reports whether the server can authenticate with
@@ -558,6 +605,20 @@ type SignupConfig struct {
 	// endpoint that answers "success" to everything. The hermetic CI stack sets
 	// it because its Docker network is egress-blocked; empty everywhere else.
 	TurnstileSiteverifyURL string
+
+	// EmailDailyBudget is the instance-wide daily cap on AppView-triggered
+	// emails, from APPVIEW_EMAIL_DAILY_BUDGET. 0 (unset) sends none.
+	EmailDailyBudget int
+
+	// EmailSMTPURL is the SMTP relay for the AppView's sign-up codes and
+	// signed-in email verification codes, from APPVIEW_EMAIL_SMTP_URL. Empty
+	// means sign-up skips its code and every signed-in verification request
+	// fails.
+	EmailSMTPURL string
+
+	// EmailFromAddress is the sender of those emails, from
+	// APPVIEW_EMAIL_FROM_ADDRESS. Set together with EmailSMTPURL or not at all.
+	EmailFromAddress string
 }
 
 // MediaConfig holds how user media is served to clients.
@@ -658,10 +719,10 @@ type SubmissionsConfig struct {
 	AcceptanceQueueBatchSize int
 }
 
-// TokenEndpointEnabled reports whether the signup-token endpoint can operate.
+// CreateAccountEnabled reports whether the create-account call can operate.
 // It needs both the captcha secret and (from PDSConfig) an admin password to
 // mint invite codes, so the caller passes the latter in.
-func (s SignupConfig) TokenEndpointEnabled(pdsAdminPassword string) bool {
+func (s SignupConfig) CreateAccountEnabled(pdsAdminPassword string) bool {
 	return s.TurnstileSecretKey != "" && pdsAdminPassword != ""
 }
 
@@ -723,11 +784,22 @@ func Load() (*Config, error) {
 		ServerHandle:       renamedVar("SERVER_HANDLE", "PDS_INSTANCE_HANDLE"),
 		ServerRepoPassword: renamedVar("SERVER_REPO_PASSWORD", "PDS_INSTANCE_PASSWORD"),
 		AdminPassword:      lookup("PDS_ADMIN_PASSWORD"),
+		AdditionalURLs:     csvVar("PDS_ADDITIONAL_URLS"),
 	}
 
+	emailDailyBudget, err := intVar("APPVIEW_EMAIL_DAILY_BUDGET", 0)
+	if err != nil {
+		return nil, err
+	}
 	cfg.Signup = SignupConfig{
 		TurnstileSiteKey:   lookup("TURNSTILE_SITE_KEY"),
 		TurnstileSecretKey: lookup("TURNSTILE_SECRET_KEY"),
+		EmailDailyBudget:   emailDailyBudget,
+		EmailSMTPURL:       lookup("APPVIEW_EMAIL_SMTP_URL"),
+		EmailFromAddress:   lookup("APPVIEW_EMAIL_FROM_ADDRESS"),
+	}
+	if (cfg.Signup.EmailSMTPURL == "") != (cfg.Signup.EmailFromAddress == "") {
+		return nil, errors.New("APPVIEW_EMAIL_SMTP_URL and APPVIEW_EMAIL_FROM_ADDRESS must be set together or not at all")
 	}
 	if isDevEnv {
 		cfg.Signup.TurnstileSiteverifyURL = lookup("TURNSTILE_SITEVERIFY_URL")
@@ -1829,6 +1901,16 @@ func (c *Config) Validate() error {
 		}
 		if err := requirePublicHost("PDS_URL", c.PDS.URL); err != nil {
 			problems = append(problems, err.Error())
+		}
+		for _, additional := range c.PDS.AdditionalURLs {
+			if err := requirePublicHost("PDS_ADDITIONAL_URLS", additional); err != nil {
+				problems = append(problems, err.Error())
+				continue
+			}
+			if _, ok := pdsOrigin(additional); !ok || !strings.HasPrefix(additional, "https://") {
+				problems = append(problems, fmt.Sprintf("PDS_ADDITIONAL_URLS entries must be https "+
+					"scheme-and-host URLs with no path or query in production (got %q)", additional))
+			}
 		}
 
 		problems = append(problems, c.mediaProblems()...)

@@ -59,6 +59,8 @@ docker compose -f docker-compose.prod.yml build appview
 docker compose -f docker-compose.prod.yml up -d --no-deps appview
 ```
 
+Until the Caddy `rate_limit` block (below, under PDS email) has shipped, a `git pull` that brings it in must be followed by its Caddy rebuild and recreate in the same session, even for an AppView-only deploy.
+
 The AppView applies pending migrations at startup. Always name the service and pass `--no-deps`. Plain `up -d` recreates every service whose config changed, and without `--no-deps` Compose also recreates any dependency whose config changed; Caddy depends on the AppView and the PDS, so a Caddy deploy after an image pin bump once restarted the database and PDS as a side effect.
 
 Caddy mounts the `Caddyfile` as a single-file bind mount. `git pull` replaces the file with a new inode and the running container keeps reading the old one, so a Caddyfile change needs the container recreated, not reloaded. Validate first in a fresh container, because validating inside the running one reads the stale file:
@@ -80,6 +82,54 @@ done
 ```
 
 To roll back a Caddyfile change, find its commit with `git log --oneline -1 -- Caddyfile`, run `git checkout <sha>^ -- Caddyfile`, validate, and force-recreate Caddy as above. That leaves `/opt/coves` dirty; before the next deploy, either `git checkout -- Caddyfile` or land a revert commit.
+
+## AppView sign-up email
+
+The sign-up form's 6-digit code is sent by the AppView itself, not the PDS. Set `APPVIEW_EMAIL_SMTP_URL` (for example `smtp://USERNAME:PASSWORD@smtp.atmos.email:587?requireTLS=true`; `requireTLS=true` refuses to send without STARTTLS) and `APPVIEW_EMAIL_FROM_ADDRESS` together in `/opt/coves/.env`; exactly one set fails startup. Each sent code counts against `APPVIEW_EMAIL_DAILY_BUDGET`. With the SMTP pair unset, the budget unset or spent, or the relay refusing for quota or unreachable, sign-up continues with email verification skipped. Keyed hashes of the address and code use `CURSOR_SECRET`. The URL holds the relay password and is never logged.
+
+## PDS email, rate limits and PDS URLs
+
+Enable SMTP only after both the Caddy limit on the PDS's hosted sign-in and forgot-password submissions is deployed and probed, and `PDS_RATE_LIMITS_ENABLED=true` is set. The XRPC routes `com.atproto.server.requestPasswordReset` (which sends the same email) and `resetPassword` are limited only by the PDS limits, so with SMTP on and those limits off they are open to unlimited requests. The sign-in page posts to `/@atproto/oauth-provider/~api/sign-in`, `/reset-password-request` and `/reset-password-confirm`; neither the provider nor `PDS_RATE_LIMITS_ENABLED` (XRPC only) limits them, and with SMTP on the forgot-password request sends an email. The `rate_limit` block in the `pds.coves.me, coves.me` site allows 10 POSTs per minute per client address on each path and answers 429 past that. It needs the Caddy image built with `mholt/caddy-ratelimit` (`docker/caddy/Dockerfile`), so the first deploy of that block rebuilds the image (tag `coves/caddy:2.11.7-ratelimit-0.1.0`; if `/opt/coves/.env` sets `CADDY_VERSION`, update or remove it) and recreates the container (a reload would also miss the new Caddyfile inode, see above).
+
+The image Caddy runs before this change cannot parse `rate_limit`. The running container keeps the old Caddyfile inode, so nothing breaks at once, but the next container start (the monthly reboot timer, a crash restart, `docker restart`) reads the new file, fails on `unrecognized directive: rate_limit`, and Caddy crash-loops, taking down every hostname it terminates. So the first `git pull` that brings in this Caddyfile must be followed in the same session by these three commands, whatever service is being deployed:
+
+```sh
+cd /opt/coves
+docker compose -f docker-compose.prod.yml build caddy
+docker compose -f docker-compose.prod.yml run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate caddy
+```
+
+Then confirm the inodes match, check that the plugin is loaded (`docker exec coves-prod-caddy caddy list-modules | grep rate_limit` prints `http.handlers.rate_limit`), run the curl routing checks above, and probe each limited path. Do the browser login round trip after the probe, or wait a minute after any browser sign-in from the same address: that sign-in counts against the probe's first host. Probe each limited path from one address: of 12 POSTs in a row, the first 10 get the PDS's own 4xx answer (the probe carries no CSRF token or session) and the last 2 must get 429. Both hostnames share one count per path, so the loop waits a minute between hosts:
+
+```sh
+for host in pds.coves.me coves.me; do
+  for path in sign-in reset-password-request reset-password-confirm; do
+    for i in $(seq 1 12); do
+      curl -sS -o /dev/null -w "%{http_code} " -X POST -H 'Content-Type: application/json' -d '{}' \
+        "https://$host/@atproto/oauth-provider/~api/$path"
+    done
+    echo " $host $path"
+  done
+  sleep 61
+done
+```
+
+The PDS reads three settings from `/opt/coves/.env`, all empty by default, so nothing changes until they are set:
+
+- `PDS_EMAIL_SMTP_URL` and `PDS_EMAIL_FROM_ADDRESS`: Comail, `smtp://USERNAME:PASSWORD@smtp.atmos.email:587?requireTLS=true` from `no-reply@coves.social` (see `.env.prod.example`). Set both or neither; the PDS refuses to start with one. Empty values count as unset.
+- `PDS_RATE_LIMITS_ENABLED`: leave unset until AppView-to-PDS request volume has been measured. The AppView calls the PDS on behalf of every signed-in user, so per-client limits can throttle the whole site. Measure the PDS's request rate per source over a normal day from its logs before setting `true`.
+
+After changing them, recreate only the PDS:
+
+```sh
+cd /opt/coves
+docker compose -f docker-compose.prod.yml up -d --no-deps pds
+```
+
+Then check that email works by requesting a confirmation email for a test account.
+
+The AppView's `PDS_ADDITIONAL_URLS` (set in `docker-compose.prod.yml` to `https://pds.coves.me`, beside `PDS_URL: https://coves.me`) lists other URLs of the same PDS. The AppView uses it with `PDS_URL` to decide whether an account is hosted on the Coves PDS. Production config rejects entries that are not https scheme-and-host URLs. It takes effect on the next AppView deploy.
 
 ## Image proxy render version r3
 
@@ -133,6 +183,29 @@ Exit status: 0 means every bridged row matches its PLC-verified handle. 1 with `
 
 - Step 6, once the rename job has finished: rehearse with `-dry-run`, then run with `-clear-identity-cache` in place of `-dry-run`. The dry run lists every row it would update with `reason=-` and exits 1; that is expected before the real run. Clearing the cache alone does not fix rows already stored with an old handle.
 - Step 6a, the gate: re-run without `-clear-identity-cache` until it exits 0. Each remaining row is printed as `differs kind=<user|community> did=<did> stored=<handle> verified=<handle|-> reason=<code>` before the totals line, and stderr has a `reconcile-handles: cause kind=<kind> did=<did> reason=<reason>: <error>` line for it. `lock-busy` (a live refresh held the DID's lock) and `hostedby-pending` (the hostedBy DID document could not be fetched in this run) mean re-run. The other reasons (`resolve-error`, `unverified`, `subject-mismatch`, `handle-conflict`, `invalid-handle`, `hostedby-mismatch`, `error`) need a look at the identity or the conflicting row; the row's `cause` line says what failed.
+
+## Coves profile record backfill
+
+After the deploy that adds migration 111 (`users.coves_profile_record_seen_at`), run `cmd/backfill-coves-profile-records` once. New accounts get their `social.coves.actor.profile/self` record at create-account and at each sign-in; the command covers users who signed in before that deploy. It reads users with an unexpired interactive OAuth session, resumes the most recently updated one, and creates the record with only `$type` and `createdAt` (the users row's creation time). It never overwrites or deletes a record. Users already marked seen, author-hydration rows, bridged users and aggregators are skipped.
+
+Build and run it the way the handle reconciliation above is run, with the same subshell, network and `-e` flags, plus the OAuth client key the AppView uses. Add `OAUTH_CLIENT_PRIVATE_KEY|OAUTH_CLIENT_KEY_ID` to the `grep -E` key list and `-e OAUTH_CLIENT_PRIVATE_KEY -e OAUTH_CLIENT_KEY_ID` to `docker run`, and build and run this command instead:
+
+```sh
+sh -c 'CGO_ENABLED=0 go build -buildvcs=false -o /tmp/backfill-coves-profile-records ./cmd/backfill-coves-profile-records && exec /tmp/backfill-coves-profile-records -dry-run'
+```
+
+1. Dry run first (`-dry-run`): it builds no session and writes nothing. Check `would_write` against the number of signed-in users you expect.
+2. Run again without `-dry-run`.
+
+It prints one line: `written=N already_existed=N skipped=N failed=N would_write=N`.
+
+- `written`: records created by this run.
+- `already_existed`: the record was already on the user's PDS. Both of these mark the user seen, so a later run skips them.
+- `skipped`: excluded users (already seen, author hydration, bridged, aggregator).
+- `failed`: the session could not be resumed or the PDS refused the write. Each is logged on stderr by DID only. Re-running retries them; users whose session has expired get the record at their next sign-in.
+- `would_write`: dry run only.
+
+Flags: `-dry-run`, `-page-size N` (default 100), `-timeout D` (default 2h). The exit status is non-zero only when reading candidates from the database fails.
 
 ## Enabling or re-enabling the content classifier
 

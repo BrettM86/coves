@@ -19,6 +19,10 @@
     # is public).
     email {$ACME_EMAIL}
 
+    # rate_limit comes from mholt/caddy-ratelimit (docker/caddy/Dockerfile)
+    # and has no default position in Caddy's directive order.
+    order rate_limit before reverse_proxy
+
     # img.coves.social is orange-clouded, so its TCP peer is a Cloudflare
     # edge; trusting CF-Connecting-IP from these ranges gives {client_ip} the
     # real client. coves.social and the other hosts are DNS-only, so their
@@ -470,6 +474,50 @@ tdpl.io {
 # PDS Domain (both hostnames point to same PDS)
 # pds.coves.me is the canonical hostname for relay registration
 pds.coves.me, coves.me {
+    # The PDS's hosted sign-in page posts to a JSON API under
+    # /@atproto/oauth-provider/~api/, not to /oauth/* and not to XRPC.
+    # PDS_RATE_LIMITS_ENABLED limits XRPC routes only, and the OAuth provider
+    # has no limiter of its own, so these submissions are limited here: the
+    # sign-in form (password guessing), the forgot-password request (sends an
+    # email once SMTP is on) and its confirm step (guessing the emailed code).
+    # 10 POSTs per minute per client address on each path, answered with 429.
+    # Each zone is its own bucket. The PDS matches these paths exactly
+    # (case-sensitive, no trailing slash), so no other spelling reaches the
+    # handlers. {client_ip} is the TCP peer address: these hostnames are
+    # DNS-only at Cloudflare and no trusted_proxies option is set, so clients
+    # connect to Caddy directly. If these records are ever proxied, set
+    # trusted_proxies to Cloudflare's ranges first or every client shares
+    # Cloudflare's addresses.
+    rate_limit {
+        zone pds_sign_in {
+            match {
+                method POST
+                path /@atproto/oauth-provider/~api/sign-in
+            }
+            key {client_ip}
+            events 10
+            window 1m
+        }
+        zone pds_reset_password_request {
+            match {
+                method POST
+                path /@atproto/oauth-provider/~api/reset-password-request
+            }
+            key {client_ip}
+            events 10
+            window 1m
+        }
+        zone pds_reset_password_confirm {
+            match {
+                method POST
+                path /@atproto/oauth-provider/~api/reset-password-confirm
+            }
+            key {client_ip}
+            events 10
+            window 1m
+        }
+    }
+
     reverse_proxy pds:3000 {
         # Health check
         health_uri /xrpc/_health

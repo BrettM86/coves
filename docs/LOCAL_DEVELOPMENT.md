@@ -11,6 +11,8 @@ The dev stack runs in Docker from `docker-compose.dev.yml` with settings from `.
 | Postgres (test, `coves_test`) | 5434 | `make test-integration` |
 | PDS | 3001 | `make dev-up` |
 | PLC directory | 3002 | `make dev-up` |
+| Mail catcher (Mailpit) UI and API | 8025 (127.0.0.1 only) | `make dev-up` |
+| Mail catcher (Mailpit) SMTP | 1025 (127.0.0.1 only) | `make dev-up` |
 | Jetstream / metrics | 6008 / 6009 | `make dev-up` |
 | AppView | 8081 | `make run` or `make run-web` |
 | Web proxy (Caddy) | 8080 | `make web-proxy` |
@@ -24,6 +26,12 @@ The dev stack runs in Docker from `docker-compose.dev.yml` with settings from `.
 The `dev` build tag compiles in the localhost OAuth resolvers (`internal/atproto/oauth/dev_resolver.go`, `dev_auth_resolver.go`). Without it the server falls back to stubs and OAuth against the local HTTP PDS does not work. Do not start the dev AppView with plain `go run ./cmd/server`.
 
 The AppView ingests through Jetstream, not the PDS firehose. `.env.dev` sets `JETSTREAM_FEEDS=self=ws://localhost:6008`, and the dev Jetstream reads the local PDS's `subscribeRepos`.
+
+## Email
+
+The dev PDS sends every email (email confirmation codes, password reset codes) to the `mailpit` service over `smtp://mailpit:1025`. Nothing leaves the machine. Read the messages at `http://localhost:8025`. The dev PDS does not require invite codes.
+
+The AppView sends the sign-up form's 6-digit code (`social.coves.actor.requestSignupEmailCode`) through its own mailer, set by `APPVIEW_EMAIL_SMTP_URL` and `APPVIEW_EMAIL_FROM_ADDRESS` (both or neither). `.env.dev` points it at `smtp://127.0.0.1:1025`, the Mailpit SMTP port `docker-compose.dev.yml` publishes on host loopback for a host-run AppView, so these codes also land at `http://localhost:8025`. With the two variables unset, or `APPVIEW_EMAIL_DAILY_BUDGET` unset, the code request answers `verification: "skipped"` and sends nothing.
 
 ## Web frontend
 

@@ -388,8 +388,8 @@ func logStartupWarnings(cfg *config.Config) {
 
 	// Signup stays gated by the PDS's own PDS_INVITE_REQUIRED, so missing
 	// config here closes signup rather than leaving it unprotected.
-	if !cfg.Signup.TokenEndpointEnabled(cfg.PDS.AdminPassword) {
-		slog.Warn("signup-token endpoint DISABLED: new signups are blocked",
+	if !cfg.Signup.CreateAccountEnabled(cfg.PDS.AdminPassword) {
+		slog.Warn("createAccount endpoint DISABLED: new signups are blocked",
 			"turnstile_secret_set", cfg.Signup.TurnstileSecretKey != "",
 			"pds_admin_password_set", cfg.PDS.AdminPassword != "",
 		)

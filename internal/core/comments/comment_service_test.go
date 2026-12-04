@@ -2852,12 +2852,24 @@ func TestCommentService_buildThreadViews_UnevenRepliesPerParent(t *testing.T) {
 	}
 }
 
+func (m *mockUserRepo) CreateAccountWithTerms(ctx context.Context, user *users.User, termsVersion string, acceptedAt time.Time, emailVerified bool) (*users.User, error) {
+	return nil, nil
+}
+
 func (m *mockUserRepo) SetBlueskyProfileImportDismissed(ctx context.Context, did string) error {
 	return nil
 }
 
 func (m *mockUserRepo) GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error) {
 	return nil, nil
+}
+
+func (m *mockUserRepo) GetFirstSignInState(ctx context.Context, did string) (users.FirstSignInState, error) {
+	return users.FirstSignInState{}, nil
+}
+
+func (m *mockUserRepo) SetFirstSignInCompleted(ctx context.Context, did string) error {
+	return nil
 }
 
 func (*mockCommunityRepo) SaveProvisioningAccount(context.Context, *communities.ProvisioningAccount) error {

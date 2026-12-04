@@ -1,9 +1,11 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -62,6 +64,13 @@ type UserRouteOptions struct {
 	// BlueskyProfileImagePreviewSource selects where getBlueskyProfileImport
 	// points image preview URLs. The zero value is the Bluesky CDN.
 	BlueskyProfileImagePreviewSource blobs.BlueskyProfileImagePreviewSource
+
+	// VerifiedMethods, when set, adds verifiedMethods to /api/me.
+	VerifiedMethods user.VerifiedMethodsReader
+
+	// ProfileRecordRemover, when set, removes the user's bare Coves profile
+	// record through their OAuth session before deleteAccount erases them.
+	ProfileRecordRemover func(ctx context.Context, did, sessionID string)
 }
 
 // RegisterUserRoutesWithOptions registers user-related XRPC endpoints with optional configuration.
@@ -75,7 +84,11 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 	}
 
 	// /api/me - returns the authenticated user's own profile (cookie or Bearer)
-	meHandler := user.NewMeHandler(service)
+	var meOptions []user.MeHandlerOption
+	if opts != nil && opts.VerifiedMethods != nil {
+		meOptions = append(meOptions, user.WithVerifiedMethods(opts.VerifiedMethods))
+	}
+	meHandler := user.NewMeHandler(service, meOptions...)
 	r.With(authMiddleware.RequireAuth).Get("/api/me", meHandler.HandleMe)
 
 	// social.coves.actor.getProfile - query endpoint (public, OptionalAuth for viewer state)
@@ -90,22 +103,26 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 	// social.coves.actor.signup - procedure endpoint (public)
 	r.Post("/xrpc/social.coves.actor.signup", h.Signup)
 
-	// social.coves.actor.requestSignupToken - bot-gated signup handshake.
-	// NOT a published atProto lexicon; internal handshake between AppView and a
-	// first-party Coves client. Verifies a Cloudflare Turnstile token and mints
-	// a single-use PDS invite code. Rate-limited 5/min/IP on top of the global
-	// 100/min limit to slow bulk probing.
-	signupTokenLimiter := middleware.NewNamedRateLimiter("signupToken", 5, 1*time.Minute)
-	signupTokenHandler := user.NewRequestSignupTokenHandler(service)
-	r.With(signupTokenLimiter.Middleware).Post(
-		"/xrpc/social.coves.actor.requestSignupToken",
-		signupTokenHandler.HandleRequestSignupToken,
+	// social.coves.actor.createAccount - creates an account on this instance's
+	// PDS behind a Turnstile check. NOT a published atProto lexicon; internal
+	// call between the AppView and a first-party Coves client. Each call can
+	// create a PDS account and send an email, so it is rate-limited 5/min per
+	// client on top of the global 100/min limit.
+	createAccountLimiter := middleware.NewNamedRateLimiter("createAccount", 5, 1*time.Minute)
+	createAccountHandler := user.NewCreateAccountHandler(service)
+	r.With(createAccountLimiter.Middleware).Post(
+		"/xrpc/social.coves.actor.createAccount",
+		createAccountHandler.HandleCreateAccount,
 	)
 
 	// social.coves.actor.deleteAccount - procedure endpoint (authenticated)
 	// Deletes the authenticated user's account from the Coves AppView.
 	// This ONLY deletes AppView indexed data, NOT the user's atProto identity on their PDS.
-	deleteHandler := user.NewDeleteHandler(service)
+	var deleteOptions []user.DeleteHandlerOption
+	if opts != nil && opts.ProfileRecordRemover != nil {
+		deleteOptions = append(deleteOptions, user.WithProfileRecordRemover(opts.ProfileRecordRemover))
+	}
+	deleteHandler := user.NewDeleteHandler(service, deleteOptions...)
 	r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.actor.deleteAccount", deleteHandler.HandleDeleteAccount)
 
 	// social.coves.actor.updateProfile - procedure endpoint (authenticated)
@@ -162,6 +179,16 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 		getBlueskyProfileImportHandler.WithImagePreviewSource(opts.BlueskyProfileImagePreviewSource)
 	}
 	r.With(authMiddleware.RequireAuth).Get("/xrpc/social.coves.actor.getBlueskyProfileImport", getBlueskyProfileImportHandler.ServeHTTP)
+
+	// social.coves.actor.getFirstSignIn - query endpoint (authenticated)
+	// Reports whether the first-sign-in flow is shown to the signed-in user.
+	getFirstSignInHandler := user.NewGetFirstSignInHandler(service)
+	r.With(authMiddleware.RequireAuth).Get("/xrpc/social.coves.actor.getFirstSignIn", getFirstSignInHandler.ServeHTTP)
+
+	// social.coves.actor.dismissFirstSignIn - procedure endpoint (authenticated)
+	// Records that the signed-in user completed or skipped the flow.
+	dismissFirstSignInHandler := user.NewDismissFirstSignInHandler(service)
+	r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.actor.dismissFirstSignIn", dismissFirstSignInHandler.ServeHTTP)
 }
 
 // GetProfile handles social.coves.actor.getProfile
@@ -339,7 +366,10 @@ func respondWithLexiconError(w http.ResponseWriter, err error) {
 		message = pdsErr.Message
 
 	default:
-		// Generic error handling (avoid leaking internal details)
+		// Generic error handling (avoid leaking internal details). The service's
+		// errors carry no email or password (PDS answers are redacted before
+		// they are wrapped), so the error is safe to log.
+		slog.Error("signup: unexpected error", slog.String("error", err.Error()))
 		statusCode = http.StatusInternalServerError
 		errorName = "InternalServerError"
 		message = "An error occurred while processing your request"

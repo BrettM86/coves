@@ -148,7 +148,9 @@ Accepted 2026-11-15, output-loosening (owner-approved):
 
 Published: `richtext.*`, `embed.*`, `actor.*` except
 `actor/getViewerAuthority.json` (and `actor/getLikes.json`, pending its first
-publish), `feed.*`, `aggregator.*`, and
+publish), `actor/checkHandleAvailability.json`,
+`actor/requestEmailVerification.json`, `actor/confirmEmailVerification.json`, `actor/getFirstSignIn.json` and
+`actor/dismissFirstSignIn.json`, `feed.*`, `aggregator.*`, and
 `community.*` (including `post.*` and `comment.*`) except the held-back files
 below, and `notification/defs.json` with its five endpoint files (notifications
 release, 2026-11-05). Once the moderation release runs, also the reviewed moderation package:
@@ -217,6 +219,19 @@ endpoints, which only this instance's admins call
 - `moderation/enqueueClassification.json`
 - `moderation/getCommunityClassificationSummary.json`
 - `moderation/getClassificationMetrics.json`
+
+Also held back permanently, under the same test: `actor/checkHandleAvailability.json`, the
+sign-up form's internal handle check between the AppView and a first-party
+Coves client, which is never published.
+
+Also held back, under the same test, until the sign-up release decides whether
+to publish them: `actor/requestEmailVerification.json` and
+`actor/confirmEmailVerification.json`, which send and check the Coves email
+verification code of a signed-in account hosted on this instance's PDS.
+
+Also held back, under the same test, until the sign-up release decides whether
+to publish them: `actor/getFirstSignIn.json` and `actor/dismissFirstSignIn.json`,
+which read and record the signed-in account's first-sign-in flow state.
 
 Also held back: the nsfw label appeal queue endpoints, which only this
 instance's admins call:

@@ -318,7 +318,7 @@ stack_start() {
     # labeler-front depend on it completing, which starts it and waits for it.
     compose up -d --wait \
         netns postgres postgres-test postgres-plc postgres-relay \
-        plc-directory pds pds2 relay turnstile-stub labeler-front
+        mailpit plc-directory pds pds2 relay turnstile-stub labeler-front
     ok "infrastructure healthy"
 
     # Started only after the relay is healthy, since it consumes the relay's

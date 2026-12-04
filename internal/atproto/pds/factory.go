@@ -18,6 +18,22 @@ import (
 // Each operation reloads the persisted session and retains the ClientApp's
 // configured HTTP transport, including its SSRF guard and local development policy.
 func NewFromOAuthSession(ctx context.Context, oauthClient *oauth.ClientApp, sessionData *oauth.ClientSessionData) (CommitClient, error) {
+	apiClient, err := NewOAuthAPIClient(ctx, oauthClient, sessionData)
+	if err != nil {
+		return nil, err
+	}
+	return &client{
+		apiClient: apiClient,
+		did:       sessionData.AccountDID.String(),
+		host:      sessionData.HostURL,
+	}, nil
+}
+
+// NewOAuthAPIClient returns an XRPC client for the session's PDS with the same
+// coordinated, persisted DPoP auth as NewFromOAuthSession: each request
+// reloads the stored session under its coordination lock. A session that is
+// gone fails with ErrSessionExpired.
+func NewOAuthAPIClient(ctx context.Context, oauthClient *oauth.ClientApp, sessionData *oauth.ClientSessionData) (*atclient.APIClient, error) {
 	if oauthClient == nil {
 		return nil, fmt.Errorf("oauthClient is required")
 	}
@@ -32,12 +48,7 @@ func NewFromOAuthSession(ctx context.Context, oauthClient *oauth.ClientApp, sess
 	}
 	apiClient := sess.APIClient()
 	apiClient.Auth = &sessionAuth{app: oauthClient, did: sessionData.AccountDID, sessionID: sessionData.SessionID}
-
-	return &client{
-		apiClient: apiClient,
-		did:       sessionData.AccountDID.String(),
-		host:      sessionData.HostURL,
-	}, nil
+	return apiClient, nil
 }
 
 // classifyResumeFailure decides whether a failed session resume means the user

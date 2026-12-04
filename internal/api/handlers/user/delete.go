@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"Coves/internal/api/middleware"
 	"Coves/internal/core/users"
@@ -14,13 +15,35 @@ import (
 // DeleteHandler handles account deletion requests
 type DeleteHandler struct {
 	userService users.UserService
+	// removeProfileRecord removes the user's bare Coves profile record through
+	// their OAuth session; nil when not configured.
+	removeProfileRecord func(ctx context.Context, did, sessionID string)
+}
+
+// profileRecordRemoveTimeout bounds the profile record removal that runs
+// before account deletion, so a stalled PDS cannot hold the erasure.
+const profileRecordRemoveTimeout = 5 * time.Second
+
+// DeleteHandlerOption configures a DeleteHandler.
+type DeleteHandlerOption func(*DeleteHandler)
+
+// WithProfileRecordRemover sets the hook that removes the user's bare Coves
+// profile record before their account is deleted.
+func WithProfileRecordRemover(remove func(ctx context.Context, did, sessionID string)) DeleteHandlerOption {
+	return func(h *DeleteHandler) {
+		h.removeProfileRecord = remove
+	}
 }
 
 // NewDeleteHandler creates a new delete handler
-func NewDeleteHandler(userService users.UserService) *DeleteHandler {
-	return &DeleteHandler{
+func NewDeleteHandler(userService users.UserService, opts ...DeleteHandlerOption) *DeleteHandler {
+	handler := &DeleteHandler{
 		userService: userService,
 	}
+	for _, opt := range opts {
+		opt(handler)
+	}
+	return handler
 }
 
 // DeleteAccountResponse represents the response for account deletion
@@ -53,7 +76,19 @@ func (h *DeleteHandler) HandleDeleteAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 3. Delete the account
+	// 3. Remove the bare Coves profile record through the user's OAuth
+	// session while it still exists. Best effort and bounded: the remover
+	// logs its own failures and never blocks the erasure. A request without
+	// an OAuth session (API-key auth) has no session to act through.
+	if h.removeProfileRecord != nil {
+		if session := middleware.GetOAuthSession(r); session != nil && session.AccountDID.String() == userDID {
+			removeCtx, cancelRemove := context.WithTimeout(context.WithoutCancel(r.Context()), profileRecordRemoveTimeout)
+			h.removeProfileRecord(removeCtx, userDID, session.SessionID)
+			cancelRemove()
+		}
+	}
+
+	// 4. Delete the account
 	// The service handles validation, logging, and atomic deletion
 	err := h.userService.DeleteAccount(r.Context(), userDID)
 	if err != nil {
@@ -61,7 +96,7 @@ func (h *DeleteHandler) HandleDeleteAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 4. Return success response
+	// 5. Return success response
 	// Marshal JSON before writing headers to catch encoding errors early
 	response := DeleteAccountResponse{
 		Success: true,

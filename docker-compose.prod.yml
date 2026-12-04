@@ -94,6 +94,8 @@ services:
 
       # PDS connection (separate domain!)
       PDS_URL: https://coves.me
+      # Other URLs that reach the same PDS (clients also use the pds. subdomain)
+      PDS_ADDITIONAL_URLS: https://pds.coves.me
       # The server's own account on the PDS (not the PDS admin), used to
       # publish the built-in feed generator records. PDS_INSTANCE_* are
       # deprecated pass-throughs that fall back to the SERVER_* values, so a
@@ -262,6 +264,15 @@ services:
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
       PDS_ADMIN_PASSWORD: ${PDS_ADMIN_PASSWORD}
+      # Instance-wide daily cap on AppView-triggered emails: sign-up codes,
+      # signed-in email verification codes, and the account deletion codes it
+      # asks the PDS to send. Unset or empty sends none.
+      APPVIEW_EMAIL_DAILY_BUDGET: ${APPVIEW_EMAIL_DAILY_BUDGET:-}
+      # The AppView's own SMTP relay for those codes. Set both or neither.
+      # Unset skips the sign-up code and fails every signed-in
+      # requestEmailVerification (502), so accounts cannot verify.
+      APPVIEW_EMAIL_SMTP_URL: ${APPVIEW_EMAIL_SMTP_URL:-}
+      APPVIEW_EMAIL_FROM_ADDRESS: ${APPVIEW_EMAIL_FROM_ADDRESS:-}
 
       # Telegram operator alerts for user-filed admin reports (optional).
       # Off by default: reports are stored either way, but with alerting off
@@ -379,15 +390,29 @@ services:
       # through the AppView, so this one client_id covers both.
       PDS_OAUTH_TRUSTED_CLIENTS: https://coves.social/oauth-client-metadata.json
 
+      # Branding for PDS emails and the PDS sign-in pages (defaults are Bluesky's).
+      PDS_SERVICE_NAME: Coves
+      PDS_HOME_URL: https://coves.social
+      PDS_LOGO_URL: https://coves.social/logo_512.png
+      PDS_PRIMARY_COLOR: "#f3876a"
+      PDS_PRIVACY_POLICY_URL: https://coves.social/privacy
+      PDS_TERMS_OF_SERVICE_URL: https://coves.social/legal
+
       # Security (set real values in .env)
       PDS_JWT_SECRET: ${PDS_JWT_SECRET}
       PDS_ADMIN_PASSWORD: ${PDS_ADMIN_PASSWORD}
       PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${PDS_ROTATION_KEY}
 
-      # Email (optional, for account recovery)
-      # NOTE: Must set BOTH or NEITHER - PDS fails with partial config
-      # PDS_EMAIL_SMTP_URL: ${PDS_EMAIL_SMTP_URL}
-      # PDS_EMAIL_FROM_ADDRESS: ${PDS_EMAIL_FROM_ADDRESS}
+      # Email (confirmation, password reset), read from /opt/coves/.env.
+      # NOTE: Must set BOTH or NEITHER - PDS fails with partial config.
+      # Both empty (the default) leaves email off: @atproto/pds treats an empty
+      # value as unset.
+      PDS_EMAIL_SMTP_URL: ${PDS_EMAIL_SMTP_URL:-}
+      PDS_EMAIL_FROM_ADDRESS: ${PDS_EMAIL_FROM_ADDRESS:-}
+
+      # Rate limits. Empty (the default) leaves them off. Measure AppView-to-PDS
+      # request volume before enabling (docs/PRODUCTION_DEPLOY.md).
+      PDS_RATE_LIMITS_ENABLED: ${PDS_RATE_LIMITS_ENABLED:-}
 
       # Production mode
       PDS_DEV_MODE: "false"
@@ -429,15 +454,17 @@ services:
   # Handles HTTPS automatically via Let's Encrypt
   # Uses Cloudflare plugin for wildcard SSL certificates (*.coves.social)
   caddy:
-    # Built locally from the official caddy image + caddy-dns/cloudflare, both
-    # pinned (see docker/caddy/Dockerfile). Never a floating third-party tag:
+    # Built locally from the official caddy image + caddy-dns/cloudflare +
+    # mholt/caddy-ratelimit, all pinned (see docker/caddy/Dockerfile). The tag
+    # names the plugin set, so an image built before the rate_limit plugin is
+    # never reused for a Caddyfile that needs it. Never a floating third-party tag:
     # this container holds the Cloudflare tokens and terminates all TLS.
     # Upgrade = bump the Dockerfile pins and the tag below, then `build caddy` +
     # `up -d caddy`.
     build:
       context: ./docker/caddy
       dockerfile: Dockerfile
-    image: coves/caddy:${CADDY_VERSION:-2.11.7}
+    image: coves/caddy:${CADDY_VERSION:-2.11.7-ratelimit-0.1.0}
     container_name: coves-prod-caddy
     logging: *journald-logging
     restart: unless-stopped

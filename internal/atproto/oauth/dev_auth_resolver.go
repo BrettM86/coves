@@ -260,13 +260,14 @@ func (r *DevAuthResolver) StartDevAuthFlow(ctx context.Context, client *OAuthCli
 		"token_endpoint", authMeta.TokenEndpoint,
 		"par_endpoint", authMeta.PushedAuthorizationRequestEndpoint)
 
+	scopes := client.ClientApp.Config.Scopes
 	slog.Debug("dev mode: PAR request details",
 		"client_id", client.ClientApp.Config.ClientID,
 		"callback_url", client.ClientApp.Config.CallbackURL,
-		"scopes", client.Config.Scopes)
+		"scopes", scopes)
 
 	// Send auth request (PAR) using indigo's method
-	info, err := client.ClientApp.SendAuthRequest(ctx, authMeta, client.Config.Scopes, identifier)
+	info, err := client.ClientApp.SendAuthRequest(ctx, authMeta, scopes, identifier)
 	if err != nil {
 		slog.Error("dev mode: PAR request failed",
 			"error", err,

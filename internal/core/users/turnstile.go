@@ -16,7 +16,7 @@ const (
 	defaultTurnstileSiteverifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 	// turnstileHTTPTimeout bounds the round-trip to Cloudflare. Long enough to
 	// tolerate a slow region, short enough that a hung siteverify can't pin a
-	// signup-token request slot for the global request timeout.
+	// create-account request slot for the global request timeout.
 	turnstileHTTPTimeout = 10 * time.Second
 )
 
@@ -46,9 +46,9 @@ type TurnstileOption func(*cloudflareTurnstile)
 // WithSiteverifyURL points the verifier at a siteverify endpoint other than
 // Cloudflare's. It exists for the hermetic CI stack, whose Docker network is
 // `internal: true` and therefore cannot reach challenges.cloudflare.com: the
-// stack runs a stub that answers success, so the signup handshake stays under
-// test without the merge gate depending on a third party being up. Production
-// must never set it — internal/config only reads the env var that reaches here
+// stack runs a stub that answers success, so the createAccount captcha check
+// stays under test without the merge gate depending on a third party being up.
+// Production must never set it — internal/config only reads the env var that reaches here
 // when IS_DEV_ENV is true. An empty url is ignored.
 func WithSiteverifyURL(url string) TurnstileOption {
 	return func(c *cloudflareTurnstile) {
@@ -59,7 +59,7 @@ func WithSiteverifyURL(url string) TurnstileOption {
 }
 
 // NewCloudflareTurnstile returns a verifier bound to the given secret.
-// secret == "" produces a verifier whose Verify always returns ErrSignupTokenDisabled
+// secret == "" produces a verifier whose Verify always returns ErrSignupDisabled
 // (the empty-secret check lives in Verify so misuse surfaces as the right ops
 // signal rather than a silent dead object). Callers should normally guard at
 // construction (see userService); this is the defense-in-depth path.
@@ -93,7 +93,7 @@ type turnstileResponse struct {
 // not server-side hostname matching.
 func (c *cloudflareTurnstile) Verify(ctx context.Context, token, remoteIP string) error {
 	if c.secret == "" {
-		return ErrSignupTokenDisabled
+		return ErrSignupDisabled
 	}
 	if strings.TrimSpace(token) == "" {
 		return &InvalidCaptchaError{Reason: "missing token"}

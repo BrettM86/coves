@@ -102,11 +102,23 @@
       </svg>
     </div>
     <h1>Account Deleted</h1>
-    <p class="message">Your Coves account has been successfully deleted.</p>
+    {{if eq .Account "pds"}}
+    <div data-delete-success="pds">
+      <p class="message">Your Coves account has been successfully deleted.</p>
 
-    <div class="info-box">
-      <p>Your atProto identity has been preserved. You can continue using your Bluesky account and other atProto applications. If you ever want to return to Coves, you can create a new account using the same identity.</p>
+      <div class="info-box">
+        <p>Your account on the Coves PDS has been deleted, including your handle, posts, media and other records stored there. Your Coves data has been removed from the Coves AppView.</p>
+      </div>
     </div>
+    {{else}}
+    <div data-delete-success="appview">
+      <p class="message">Your Coves account has been successfully deleted.</p>
+
+      <div class="info-box">
+        <p>Your atProto identity has been preserved. You can continue using your Bluesky account and other atProto applications. If you ever want to return to Coves, you can create a new account using the same identity.</p>
+      </div>
+    </div>
+    {{end}}
 
     <a href="/" class="btn btn-primary">Return to Homepage</a>
   </div>

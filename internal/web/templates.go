@@ -3,6 +3,7 @@
 package web
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
 	"html/template"
@@ -44,6 +45,25 @@ func (t *Templates) Render(w http.ResponseWriter, name string, data interface{})
 		return fmt.Errorf("failed to execute template %q: %w", name, err)
 	}
 
+	return nil
+}
+
+// RenderStatus renders a named template with the given status code. The page
+// is rendered into a buffer first, so a render failure can still be answered
+// with an error status.
+func (t *Templates) RenderStatus(w http.ResponseWriter, status int, name string, data interface{}) error {
+	tmpl := t.templates.Lookup(name)
+	if tmpl == nil {
+		return fmt.Errorf("template %q not found", name)
+	}
+	var page bytes.Buffer
+	if err := tmpl.Execute(&page, data); err != nil {
+		return fmt.Errorf("failed to execute template %q: %w", name, err)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	// A failed write means the client went away; the status is already sent.
+	_, _ = page.WriteTo(w)
 	return nil
 }
 

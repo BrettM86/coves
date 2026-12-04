@@ -128,10 +128,6 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 	runbook := string(raw)
 
 	heldBackPaths := []string{
-		"moderation/banUser.json",
-		"moderation/getBanStatus.json",
-		"moderation/listBans.json",
-		"moderation/unbanUser.json",
 		"moderation/ruleProposal.json",
 		"moderation/tribunalVote.json",
 		"moderation/vote.json",
@@ -144,6 +140,11 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 		"moderation/listAppeals.json",
 		"moderation/denyAppeal.json",
 		"community/rules.json",
+		"actor/checkHandleAvailability.json",
+		"actor/requestEmailVerification.json",
+		"actor/confirmEmailVerification.json",
+		"actor/getFirstSignIn.json",
+		"actor/dismissFirstSignIn.json",
 	}
 	heldBackSet := make(map[string]struct{}, len(heldBackPaths))
 	for _, path := range heldBackPaths {
@@ -154,6 +155,9 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 		for _, path := range heldBackPaths {
 			assert.Truef(t, strings.Contains(runbook, path),
 				"the runbook must name held-back file %s verbatim so operators do not infer safety from a broad namespace", path)
+			_, statErr := os.Stat(filepath.Join("..", filepath.FromSlash(publishedLexiconPrefix+path)))
+			assert.NoErrorf(t, statErr,
+				"held-back file %s must be a checked-in schema; a stale entry hides nothing", path)
 		}
 	})
 

@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 
 	"Coves/internal/api/middleware"
@@ -10,6 +11,25 @@ import (
 
 	"github.com/go-chi/chi/v5"
 )
+
+// WebRouteOption configures the web handlers RegisterWebRoutes builds.
+type WebRouteOption func(*web.Handlers)
+
+// WithWebProfileRecordRemover sets the hook the /delete-account submit uses to
+// remove the user's bare Coves profile record before erasing them.
+func WithWebProfileRecordRemover(remove func(ctx context.Context, did, sessionID string)) WebRouteOption {
+	return func(h *web.Handlers) {
+		h.SetProfileRecordRemover(remove)
+	}
+}
+
+// WithWebAccountDeleter sets the deleter /delete-account uses for
+// Coves-hosted accounts.
+func WithWebAccountDeleter(d web.AccountDeleter) WebRouteOption {
+	return func(h *web.Handlers) {
+		h.SetAccountDeleter(d)
+	}
+}
 
 // RegisterWebRoutes registers all web page routes for the Coves frontend.
 // This includes the landing page, account deletion flow, and static assets.
@@ -22,8 +42,8 @@ import (
 //
 // turnstileSiteKey is the public Cloudflare Turnstile site key. May be empty;
 // when empty, GET /m/turnstile.html returns 503 and the mobile signup flow
-// fails closed at the captcha step (matching the requestSignupToken handler).
-func RegisterWebRoutes(r chi.Router, oauthClient *oauth.OAuthClient, userService users.UserService, auth *middleware.OAuthAuthMiddleware, publicURL, turnstileSiteKey string) {
+// fails closed at the captcha step (as createAccount does without a Turnstile secret).
+func RegisterWebRoutes(r chi.Router, oauthClient *oauth.OAuthClient, userService users.UserService, auth *middleware.OAuthAuthMiddleware, publicURL, turnstileSiteKey string, opts ...WebRouteOption) {
 	// Initialize templates
 	templates, err := web.NewTemplates()
 	if err != nil {
@@ -32,6 +52,9 @@ func RegisterWebRoutes(r chi.Router, oauthClient *oauth.OAuthClient, userService
 
 	// Create handlers
 	handlers := web.NewHandlers(templates, oauthClient, userService, publicURL, turnstileSiteKey)
+	for _, opt := range opts {
+		opt(handlers)
+	}
 
 	// Landing page
 	r.Get("/", handlers.LandingHandler)

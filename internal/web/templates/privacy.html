@@ -137,6 +137,7 @@
             <li>Votes (likes and downvotes)</li>
             <li>Community memberships</li>
         </ul>
+        <p>Using Coves also writes a public Coves profile record (<code>social.coves.actor.profile</code>) to your PDS repository. When you delete your Coves account while signed in, we try to remove that record if it holds nothing but its creation date.</p>
 
         <h3>1.3 Feed Activity</h3>
         <p>When you are signed in, Coves keeps a short record of your feed activity so your feed does not keep showing you the same posts:</p>
@@ -239,6 +240,7 @@
         <p>We use the following third-party services:</p>
         <ul>
             <li><strong>Cloudflare:</strong> For content delivery, DDoS protection, and DNS. Cloudflare may process your IP address and request metadata. See <a href="https://www.cloudflare.com/privacy/" target="_blank" rel="noopener">Cloudflare's Privacy Policy</a>.</li>
+            <li><strong>Comail (atmos.email):</strong> Relays the account emails sent for accounts hosted on a Coves PDS, such as email verification and account deletion codes. Coves also sends the sign-up code through Comail when you create an account. Comail processes your email address and the content of those emails in order to deliver them. When you enter the sign-up code, Coves records that your email address was verified without storing the address.</li>
         </ul>
         <p>We do not use third-party analytics, advertising networks, or tracking services.</p>
 
@@ -254,7 +256,8 @@
         <p>We retain a limited deletion record containing your account identifier and the deletion date to prevent your deleted data from being imported into Coves again. Moderation and safety reports may also be retained where necessary to investigate abuse, protect users, or meet legal obligations. These records are separate from your public profile and content. They are retained only for those purposes and for as long as necessary.</p>
 
         <h3>6.4 Your PDS and Other Services</h3>
-        <p>Deleting your Coves AppView account does not delete your AT Protocol identity, account, records, or media stored on a Personal Data Server (PDS). This includes a Coves-hosted PDS. PDS deletion is a separate process. Other services may also hold copies of content that was previously public; Coves cannot directly delete copies controlled by those services.</p>
+        <p>If your account is hosted on a Coves PDS, deleting your account at <a href="/delete-account">Delete Account</a> also deletes your account on that PDS, including your AT Protocol account, records, and media stored there. You confirm this with your account password and a deletion code emailed to you.</p>
+        <p>If your account is hosted on any other Personal Data Server (PDS), deleting your Coves AppView account does not delete your AT Protocol identity, account, records, or media stored on that PDS, except the Coves profile record described in section 1.2. Deleting that PDS account is a separate process with its provider. Other services may also hold copies of content that was previously public; Coves cannot directly delete copies controlled by those services.</p>
 
         <h2>7. Your Rights</h2>
         <p>You have the right to:</p>

@@ -70,6 +70,10 @@ A `Probe` returns `(done bool, err error)`. A non-nil error is terminal: a 401 o
 
 **Identity.** `testkit.UniqueID(t)` (or `UniqueIDWithPrefix`) is the only handle and ID generator: a random per-process prefix plus an atomic counter, at most `MaxIDLength` (18) characters to fit the PDS handle label cap. Local PDS accounts persist across runs and counters reset across processes, which is why the prefix exists. Kept stacks accumulate accounts; the prefix makes that harmless. Because the prefix is per process, `-count=N` never varies it: assert structure, not substrings.
 
+**Invites.** The CI `pds` runs with `PDS_INVITE_REQUIRED=true`, as production does; `pds2` stands in for someone else's PDS and keeps invites off. `PDS.CreateAccount` asks `describeServer` whether the PDS needs an invite and, when it does and no `WithInviteCode` was given, mints a single-use one with `PDS.MintInviteCode` (admin API, `PDS_ADMIN_PASSWORD`). A test calling `createAccount` or `social.coves.actor.signup` itself passes `MintInviteCode(t)`. `scripts/ci-bootstrap.sh` mints one for each account it creates.
+
+**Email.** The CI `pds` sends email to the `mailpit` service (SMTP `127.0.0.1:1025`, API `127.0.0.1:8025` inside the namespace; `MAIL_CATCHER_URL` in `.env.ci`). `testkit.NewMailbox(testkit.Endpoints().MailCatcher.BaseURL).AwaitCode(t, address)` waits for the newest message to that address the mailbox has not already returned, and returns the PDS token (`XXXXX-XXXXX`) from its text or HTML body. One `Mailbox` per test keeps a confirmation code and a later reset code apart. The dev stack runs the same catcher, so the helper works there too. The CI AppView sends sign-up codes to the same catcher (`APPVIEW_EMAIL_SMTP_URL=smtp://127.0.0.1:1025`, from `no-reply@coves.test`, in `.env.ci`); `Mailbox.AwaitSignupCode(t, address)` returns the 6-digit code and the message's From address.
+
 **Assertions.** testify everywhere: `require` to stop, `assert` to accumulate. No new bare `t.Errorf`.
 
 ### 3.4 Pipeline contracts

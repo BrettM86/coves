@@ -22,9 +22,9 @@ import (
 // would hold with the firehose completely dead — which is exactly the trap
 // §3.4 was written around. Nothing here may be read as evidence that ingestion
 // works. The pipeline proof for this domain is TestActorProfileIngestion, and
-// the standing rule the whole tier depends on is that a DID enters the index
-// ONLY through this endpoint: every ingestion contract signs an account up here
-// first, which is what makes this surface worth its own contract.
+// every ingestion contract signs an account up here first, which is what makes
+// this surface worth its own contract. (social.coves.actor.createAccount also
+// writes the user row synchronously; its contract is create_account_test.go.)
 //
 // # WHY IT SPEAKS RAW HTTP
 //

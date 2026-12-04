@@ -318,6 +318,9 @@ func (p *PDS) CreateAccount(t TestingT, opts ...AccountOption) *Account {
 		"email":    cfg.email,
 		"password": cfg.password,
 	}
+	if cfg.inviteCode == "" && p.inviteCodeRequired(t) {
+		cfg.inviteCode = p.MintInviteCode(t)
+	}
 	if cfg.inviteCode != "" {
 		payload["inviteCode"] = cfg.inviteCode
 	}

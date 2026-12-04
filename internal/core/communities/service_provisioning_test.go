@@ -145,7 +145,7 @@ func buildCommunityService(t *testing.T, db *sql.DB, pdsServer *testkit.PDS, opt
 		wiring.recordPDSURL,
 		instanceDID,
 		instanceDomain,
-		communities.NewPDSAccountProvisioner(instanceDomain, wiring.provisionerPDSURL, communities.PrivateHostOptions(true)...),
+		communities.NewPDSAccountProvisioner(instanceDomain, wiring.provisionerPDSURL, append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(testkit.PDSAdminPassword()))...),
 		testkit.PasswordAuthFactory(pds.NewFromAccessToken, pds.PrivateHostOptions(true)...),
 		blobService, pipeline,
 		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db))...,

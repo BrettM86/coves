@@ -68,6 +68,23 @@ services:
     profiles:
       - test
 
+  # Mail catcher (Mailpit): every email the dev PDS sends (email confirmation,
+  # password reset) lands here instead of a real inbox.
+  # Web UI and HTTP API: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+    container_name: coves-dev-mailpit
+    ports:
+      - "127.0.0.1:8025:8025"  # Web UI and API (host loopback only)
+      - "127.0.0.1:1025:1025"  # SMTP for a host-run AppView's sign-up codes (host loopback only)
+    networks:
+      - coves-dev
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # Bluesky Personal Data Server (PDS)
   # Handles user repositories, DIDs, and CAR files
   # NOTE: When using --profile plc, PDS waits for PLC directory to be healthy
@@ -107,6 +124,10 @@ services:
       # Disable invite codes for testing
       PDS_INVITE_REQUIRED: "false"
 
+      # Outgoing email goes to the mailpit service (UI on http://localhost:8025)
+      PDS_EMAIL_SMTP_URL: smtp://mailpit:1025
+      PDS_EMAIL_FROM_ADDRESS: no-reply@local.coves.dev
+
       # Development settings
       NODE_ENV: development
       LOG_ENABLED: "true"
@@ -115,6 +136,9 @@ services:
       - pds-data:/pds
     networks:
       - coves-dev
+    depends_on:
+      mailpit:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3001/xrpc/_health"]
       interval: 10s

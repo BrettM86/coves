@@ -42,7 +42,7 @@ func NewRateLimiter(requests int, window time.Duration) *RateLimiter {
 }
 
 // NewNamedRateLimiter creates a rate limiter that tags its 429 logs with name.
-// Pass something route-distinct like "signupToken" or "global".
+// Pass something route-distinct like "createAccount" or "global".
 func NewNamedRateLimiter(name string, requests int, window time.Duration) *RateLimiter {
 	return newRateLimiterWithClock(name, requests, window, func() time.Time {
 		return time.Now().UTC()

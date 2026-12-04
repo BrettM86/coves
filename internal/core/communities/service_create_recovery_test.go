@@ -611,7 +611,7 @@ func TestService_CreateRetryCreatesTheAccountWhenTheFirstNeverReachedThePDS(t *t
 	require.NoError(t, err, "a 502 says nothing about whether the account exists, so the saved credentials must stay")
 
 	unreachable.Store(false)
-	retryService, retryRepo := buildCommunityService(t, db, pdsServer)
+	retryService, retryRepo := buildCommunityService(t, db, pdsServer, withProvisionerPDSURL(proxyURL))
 	community, err := retryService.CreateCommunity(ctx, req)
 	require.NoError(t, err, "the retry must create the account the first create never made")
 	assert.Equal(t, resolveCommunityHandle(t, pdsServer, req.Name), community.DID)

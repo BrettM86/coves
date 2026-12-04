@@ -2,13 +2,8 @@ package users
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,35 +13,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
-
-// mockTurnstile is a test-only TurnstileVerifier that returns a preconfigured
-// error. Mutates internal state on each call to support assertions about the
-// last invocation. NOT safe for concurrent use — tests that exercise multiple
-// goroutines should use stubTurnstile instead.
-type mockTurnstile struct {
-	err error
-	// captured inputs from the last call
-	lastToken    string
-	lastRemoteIP string
-	called       bool
-}
-
-func (m *mockTurnstile) Verify(_ context.Context, token, remoteIP string) error {
-	m.called = true
-	m.lastToken = token
-	m.lastRemoteIP = remoteIP
-	return m.err
-}
-
-// stubTurnstile is a concurrent-safe TurnstileVerifier with no state — always
-// returns the configured error. Use this in tests that fan out across goroutines.
-type stubTurnstile struct {
-	err error
-}
-
-func (s stubTurnstile) Verify(_ context.Context, _, _ string) error {
-	return s.err
-}
 
 // MockUserRepository is a mock implementation of UserRepository
 type MockUserRepository struct {
@@ -890,272 +856,6 @@ func TestUpdateProfile_WhitespaceDID(t *testing.T) {
 	mockRepo.AssertNotCalled(t, "UpdateProfile", mock.Anything, mock.Anything, mock.Anything)
 }
 
-// startMockPDSAdmin returns an httptest server that behaves like a PDS
-// com.atproto.server.createInviteCode admin endpoint. statusCode controls the HTTP
-// response and, when 200, the returned code is "pds-invite-OK".
-func startMockPDSAdmin(t *testing.T, statusCode int) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/xrpc/com.atproto.server.createInviteCode", r.URL.Path)
-		// Basic auth must be "admin:<password>"
-		user, pass, ok := r.BasicAuth()
-		assert.True(t, ok, "basic auth required")
-		assert.Equal(t, "admin", user)
-		assert.NotEmpty(t, pass)
-		// Body must be {"useCount":1}
-		var body map[string]int
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, 1, body["useCount"])
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(statusCode)
-		if statusCode == http.StatusOK {
-			_, _ = w.Write([]byte(`{"code":"pds-invite-OK"}`))
-		} else {
-			_, _ = w.Write([]byte(`{"error":"mock"}`))
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func TestRequestSignupToken_Success(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-	pds := startMockPDSAdmin(t, http.StatusOK)
-
-	service := NewUserService(mockRepo, nil, pds.URL, turnstile, "admin-pw")
-
-	resp, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-		RemoteIP:       "1.2.3.4",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "pds-invite-OK", resp.InviteCode)
-	assert.True(t, turnstile.called)
-	assert.Equal(t, "tok", turnstile.lastToken)
-	assert.Equal(t, "1.2.3.4", turnstile.lastRemoteIP)
-}
-
-func TestRequestSignupToken_CaptchaFail(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{err: &InvalidCaptchaError{Reason: "rejected"}}
-	// PDS endpoint must NOT be called — fail fast if it is.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Fatalf("PDS admin should not be called when captcha fails")
-	}))
-	defer srv.Close()
-
-	service := NewUserService(mockRepo, nil, srv.URL, turnstile, "admin-pw")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "bad",
-	})
-	require.Error(t, err)
-	var captchaErr *InvalidCaptchaError
-	assert.True(t, errors.As(err, &captchaErr))
-}
-
-func TestRequestSignupToken_TurnstileNotConfigured(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	service := NewUserService(mockRepo, nil, "http://unused", nil, "admin-pw")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	// Misconfiguration must surface as ErrSignupTokenDisabled (→ 503), NOT as a
-	// captcha rejection (→ 403). Misconfig is an ops problem, not a user problem.
-	assert.ErrorIs(t, err, ErrSignupTokenDisabled)
-}
-
-func TestRequestSignupToken_PDSAdmin401(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-	pds := startMockPDSAdmin(t, http.StatusUnauthorized)
-
-	service := NewUserService(mockRepo, nil, pds.URL, turnstile, "wrong-pw")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	var mintErr *InviteMintError
-	assert.True(t, errors.As(err, &mintErr))
-	assert.Equal(t, http.StatusUnauthorized, mintErr.StatusCode())
-}
-
-func TestRequestSignupToken_PDSAdmin500(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-	pds := startMockPDSAdmin(t, http.StatusInternalServerError)
-
-	service := NewUserService(mockRepo, nil, pds.URL, turnstile, "admin-pw")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	var mintErr *InviteMintError
-	assert.True(t, errors.As(err, &mintErr))
-	assert.Equal(t, http.StatusInternalServerError, mintErr.StatusCode())
-}
-
-func TestRequestSignupToken_EmptyAdminPassword(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-	// Captcha verifier must NOT be called when the endpoint is disabled — we
-	// don't want to burn a Turnstile token on a misconfigured server.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Fatalf("PDS admin should not be called when password is empty")
-	}))
-	defer srv.Close()
-
-	service := NewUserService(mockRepo, nil, srv.URL, turnstile, "")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrSignupTokenDisabled)
-	assert.False(t, turnstile.called, "turnstile must not run when endpoint is disabled")
-}
-
-// PDS returning HTTP 200 with non-JSON body is a real concern (proxies that
-// serve a static 200 page on backend failure). Must wrap with the sentinel so
-// ops can alert on "PDS is broken" rather than seeing a generic 500.
-func TestRequestSignupToken_PDSAdminReturnsMalformedJSON(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("not-json"))
-	}))
-	t.Cleanup(srv.Close)
-
-	service := NewUserService(mockRepo, nil, srv.URL, turnstile, "admin-pw")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrPDSAdminUnavailable),
-		"malformed JSON must wrap ErrPDSAdminUnavailable; got %v", err)
-}
-
-// 200 OK with an empty code is a PDS misbehavior — surface it as InviteMintError
-// so the handler returns 500, not 503. Pins down current behavior so refactors
-// can't silently change it.
-func TestRequestSignupToken_PDSAdminReturnsEmptyCode(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"code":""}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	service := NewUserService(mockRepo, nil, srv.URL, turnstile, "admin-pw")
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	var mintErr *InviteMintError
-	require.True(t, errors.As(err, &mintErr), "expected InviteMintError; got %v", err)
-	assert.Equal(t, http.StatusOK, mintErr.StatusCode())
-	assert.Contains(t, mintErr.Body(), "empty code")
-}
-
-// withPDSAdminClient replaces the client the service uses for PDS admin calls.
-// Unexported and test-only: it exists so the transport-failure path can be
-// exercised deterministically, not as a production knob.
-func withPDSAdminClient(c *http.Client) UserServiceOption {
-	return func(s *userService) { s.pdsAdminClient = c }
-}
-
-// Transport failure (PDS unreachable) must wrap ErrPDSAdminUnavailable so the
-// handler maps to 503, not a bare 500.
-func TestRequestSignupToken_PDSAdminTransportFailure(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := &mockTurnstile{}
-
-	// The admin call fails in the transport, without a socket: see
-	// failingTransport in turnstile_test.go for why this is injected rather than
-	// dialled at an unreachable address.
-	service := NewUserService(mockRepo, nil, "http://pds.invalid", turnstile, "admin-pw",
-		withPDSAdminClient(unreachableClient()))
-
-	_, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-		TurnstileToken: "tok",
-	})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrPDSAdminUnavailable),
-		"transport failure must wrap ErrPDSAdminUnavailable; got %v", err)
-}
-
-// Concurrent requests must each mint a distinct code — no caching, no reuse.
-// Run under -race to also catch any shared-state mutation in the HTTP client
-// path. Confirms the service is safe to call concurrently from many handlers.
-func TestRequestSignupToken_ConcurrentRequestsMintDistinctCodes(t *testing.T) {
-	mockRepo := new(MockUserRepository)
-	turnstile := stubTurnstile{}
-
-	var (
-		counter   int64
-		counterMu sync.Mutex
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		counterMu.Lock()
-		counter++
-		n := counter
-		counterMu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w, `{"code":"invite-%d"}`, n)
-	}))
-	t.Cleanup(srv.Close)
-
-	service := NewUserService(mockRepo, nil, srv.URL, turnstile, "admin-pw")
-
-	const N = 10
-	codes := make([]string, N)
-	errs := make([]error, N)
-	var wg sync.WaitGroup
-	wg.Add(N)
-	for i := 0; i < N; i++ {
-		go func(i int) {
-			defer wg.Done()
-			resp, err := service.RequestSignupToken(context.Background(), RequestSignupTokenRequest{
-				TurnstileToken: "tok",
-			})
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			codes[i] = resp.InviteCode
-		}(i)
-	}
-	wg.Wait()
-
-	for i, err := range errs {
-		require.NoErrorf(t, err, "goroutine %d failed", i)
-	}
-
-	seen := make(map[string]struct{}, N)
-	for _, c := range codes {
-		assert.NotEmpty(t, c)
-		_, dup := seen[c]
-		assert.Falsef(t, dup, "duplicate code %q — service must not cache/reuse", c)
-		seen[c] = struct{}{}
-	}
-	assert.Len(t, seen, N)
-}
-
 // TestUpdateProfile_TruncatesOnlyBeyondLexiconCaps covers firehose writers,
 // whose records are untrusted. A lexicon-valid value is stored as written, even
 // when its graphemes are several code points each. A value beyond the
@@ -1212,6 +912,14 @@ func TestUpdateProfile_TruncatesOnlyBeyondLexiconCaps(t *testing.T) {
 	}
 }
 
+func (m *MockUserRepository) CreateAccountWithTerms(ctx context.Context, user *User, termsVersion string, acceptedAt time.Time, emailVerified bool) (*User, error) {
+	args := m.Called(ctx, user, termsVersion, acceptedAt, emailVerified)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*User), args.Error(1)
+}
+
 func (m *MockUserRepository) SetBlueskyProfileImportDismissed(ctx context.Context, did string) error {
 	return nil
 }
@@ -1219,6 +927,44 @@ func (m *MockUserRepository) SetBlueskyProfileImportDismissed(ctx context.Contex
 func (m *MockUserRepository) GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error) {
 	return nil, nil
 }
+
+func (m *MockUserRepository) GetFirstSignInState(ctx context.Context, did string) (FirstSignInState, error) {
+	args := m.Called(ctx, did)
+	return args.Get(0).(FirstSignInState), args.Error(1)
+}
+
+func (m *MockUserRepository) SetFirstSignInCompleted(ctx context.Context, did string) error {
+	args := m.Called(ctx, did)
+	return args.Error(0)
+}
+
+func (m *MockUserRepository) GetCovesProfileRecordCandidate(ctx context.Context, did string) (*CovesProfileRecordCandidate, error) {
+	args := m.Called(ctx, did)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*CovesProfileRecordCandidate), args.Error(1)
+}
+
+func (m *MockUserRepository) ListCovesProfileRecordCandidates(ctx context.Context, afterDID string, limit int) ([]CovesProfileRecordCandidate, error) {
+	args := m.Called(ctx, afterDID, limit)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]CovesProfileRecordCandidate), args.Error(1)
+}
+
+func (m *MockUserRepository) MarkCovesProfileRecordSeen(ctx context.Context, did string, at time.Time) error {
+	args := m.Called(ctx, did, at)
+	return args.Error(0)
+}
+
+func (m *MockUserRepository) ClearCovesProfileRecordSeen(ctx context.Context, did string) error {
+	args := m.Called(ctx, did)
+	return args.Error(0)
+}
+
+var _ CovesProfileRecordRepository = (*MockUserRepository)(nil)
 
 // UpdateVerifiedIdentity applies UpdateHandle's handle normalization and
 // validation before the single repository write; an invalid handle writes

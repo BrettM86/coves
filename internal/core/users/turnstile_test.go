@@ -219,7 +219,7 @@ func TestTurnstile_Verify_MissingSecretReturnsDisabled(t *testing.T) {
 	err := v.Verify(context.Background(), "tok", "")
 	require.Error(t, err)
 	// Misconfiguration must surface distinctly from a captcha rejection.
-	assert.ErrorIs(t, err, ErrSignupTokenDisabled)
+	assert.ErrorIs(t, err, ErrSignupDisabled)
 }
 
 // Body must be url-encoded form data with a parseable secret/response pair.

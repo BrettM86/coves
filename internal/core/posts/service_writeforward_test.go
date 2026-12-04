@@ -324,7 +324,7 @@ func newPostFixture(t *testing.T) *postFixture {
 		pdsServer.URL(),
 		instanceDID,
 		instanceDomain,
-		communities.NewPDSAccountProvisioner(instanceDomain, pdsServer.URL(), communities.PrivateHostOptions(true)...),
+		communities.NewPDSAccountProvisioner(instanceDomain, pdsServer.URL(), append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(testkit.PDSAdminPassword()))...),
 		testkit.PasswordAuthFactory(pds.NewFromAccessToken, pds.PrivateHostOptions(true)...),
 		nil, nil,
 		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db))...,

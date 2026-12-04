@@ -63,6 +63,14 @@ func TestNotificationMigration053_ActivationSingleton(t *testing.T) {
 func TestNotificationMigration053_DownAndUpRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
@@ -187,6 +195,14 @@ func TestNotificationMigration053_DownAndUpRoundTrip(t *testing.T) {
 func TestNotificationMigration055_DownAndUpRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
@@ -446,6 +462,14 @@ func TestNotificationMigration093_DownAndUpRoundTrip(t *testing.T) {
 	}
 	require.NoError(t, insertMigrationNotification(db, group), "093 accepts a communityReport group")
 
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),

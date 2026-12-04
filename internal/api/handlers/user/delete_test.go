@@ -79,12 +79,12 @@ func (m *MockUserService) RegisterAccount(ctx context.Context, req users.Registe
 	return args.Get(0).(*users.RegisterAccountResponse), args.Error(1)
 }
 
-func (m *MockUserService) RequestSignupToken(ctx context.Context, req users.RequestSignupTokenRequest) (*users.RequestSignupTokenResponse, error) {
+func (m *MockUserService) CreateHostedAccount(ctx context.Context, req users.CreateHostedAccountRequest) (*users.CreateHostedAccountResponse, error) {
 	args := m.Called(ctx, req)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}
-	return args.Get(0).(*users.RequestSignupTokenResponse), args.Error(1)
+	return args.Get(0).(*users.CreateHostedAccountResponse), args.Error(1)
 }
 
 func (m *MockUserService) IndexHydratedAuthor(ctx context.Context, did, handle, pdsURL string) error {
@@ -418,4 +418,12 @@ func (m *MockUserService) DismissBlueskyProfileImport(ctx context.Context, did s
 
 func (m *MockUserService) GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error) {
 	return nil, nil
+}
+
+func (m *MockUserService) ShouldShowFirstSignIn(ctx context.Context, did string) (bool, error) {
+	return false, nil
+}
+
+func (m *MockUserService) CompleteFirstSignIn(ctx context.Context, did string) error {
+	return nil
 }

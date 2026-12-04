@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"Coves/internal/atproto/pds"
 	"Coves/internal/config"
 	"Coves/internal/core/accountbans"
+	"Coves/internal/core/accountdeletion"
 	"Coves/internal/core/adminreports"
 	"Coves/internal/core/aggregators"
 	"Coves/internal/core/blobreferences"
@@ -29,13 +31,16 @@ import (
 	"Coves/internal/core/communitysignals"
 	"Coves/internal/core/communitysuggestions"
 	"Coves/internal/core/discover"
+	"Coves/internal/core/emailverification"
 	"Coves/internal/core/feedgen"
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/labels"
+	"Coves/internal/core/mailer"
 	"Coves/internal/core/media"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
+	"Coves/internal/core/signupemail"
 	"Coves/internal/core/unfurl"
 	"Coves/internal/core/userblocks"
 	"Coves/internal/core/users"
@@ -99,9 +104,21 @@ type application struct {
 	oauthClient              *oauth.OAuthClient
 	oauthStore               *oauth.MobileAwareStoreWrapper
 	oauthHandler             *oauth.OAuthHandler
-	authMiddleware           *middleware.OAuthAuthMiddleware
-	dualAuth                 *middleware.DualAuthMiddleware
-	serviceAuthValidator     middleware.ServiceAuthValidator
+	// emailVerificationService sends and checks a Coves-hosted account's
+	// email verification code, and reports verified methods on /api/me.
+	emailVerificationService *emailverification.Service
+	// signupEmailService emails the sign-up form's 6-digit code before the
+	// account exists and issues the sign-up ticket.
+	signupEmailService signupemail.Service
+	// accountDeletionService deletes a Coves-hosted account on its PDS from
+	// the /delete-account page.
+	accountDeletionService *accountdeletion.Service
+	// covesProfileRecords writes the Coves profile record at sign-in and
+	// removes a bare one before account deletion, through the user's session.
+	covesProfileRecords  *users.CovesProfileRecords
+	authMiddleware       *middleware.OAuthAuthMiddleware
+	dualAuth             *middleware.DualAuthMiddleware
+	serviceAuthValidator middleware.ServiceAuthValidator
 	// labelerServiceAuthValidator accepts service JWTs issued for the
 	// instance's #atproto_labeler service, the audience a PDS uses when it
 	// proxies com.atproto.moderation.createReport to this labeler.
@@ -587,21 +604,62 @@ func (a *application) buildAdminReportRepository() adminreports.Repository {
 	return postgresRepo.NewAdminReportRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
 }
 
-func (a *application) buildServices(ctx context.Context) error {
-	var turnstileVerifier users.TurnstileVerifier
+// buildMailer builds the AppView's SMTP mailer, or returns nil when the SMTP
+// settings are unset.
+func (a *application) buildMailer() (mailer.Mailer, error) {
+	if a.cfg.Signup.EmailSMTPURL == "" {
+		return nil, nil
+	}
+	smtpMailer, err := mailer.NewSMTPMailer(a.cfg.Signup.EmailSMTPURL, a.cfg.Signup.EmailFromAddress)
+	if err != nil {
+		// The mailer's errors never repeat the URL, which holds the password.
+		return nil, fmt.Errorf("APPVIEW_EMAIL_SMTP_URL: %w", err)
+	}
+	return smtpMailer, nil
+}
+
+// buildSignupEmailService builds the requestSignupEmailCode service. Without
+// a Turnstile secret its verifier stays nil, so every request answers
+// SignupDisabled; with a nil mail (no SMTP settings) every ticket is issued
+// with verification skipped. Keyed hashes use CURSOR_SECRET.
+func (a *application) buildSignupEmailService(mail mailer.Mailer) signupemail.Service {
+	var verifier signupemail.TurnstileVerifier
 	if a.cfg.Signup.TurnstileSecretKey != "" {
-		turnstileVerifier = users.NewCloudflareTurnstile(
+		verifier = users.NewCloudflareTurnstile(
 			a.cfg.Signup.TurnstileSecretKey,
 			users.WithSiteverifyURL(a.cfg.Signup.TurnstileSiteverifyURL),
 		)
 	}
+	return signupemail.NewService(
+		verifier,
+		postgresRepo.NewSignupEmailBudget(a.db, a.cfg.Signup.EmailDailyBudget),
+		mail,
+		postgresRepo.NewSignupEmailTicketRepository(a.db),
+		a.cfg.CursorSecret,
+	)
+}
 
+// buildSignupTickets builds the sign-up ticket redeemer createAccount checks
+// and claims tickets with. It exists under the same condition as the
+// requestSignupEmailCode verifier (a Turnstile secret), since no ticket can be
+// issued otherwise; without it createAccount answers SignupDisabled.
+func (a *application) buildSignupTickets() users.SignupTickets {
+	if a.cfg.Signup.TurnstileSecretKey == "" {
+		return nil
+	}
+	return signupemail.NewTicketRedeemer(postgresRepo.NewSignupEmailTicketRepository(a.db), a.cfg.CursorSecret, nil)
+}
+
+func (a *application) buildServices(ctx context.Context) error {
 	// Profile backfill covers users indexed without profile data — typically
 	// because their profile firehose event was missed — by fetching
 	// social.coves.actor.profile from their PDS asynchronously while the user
 	// is indexed, by either door: the firehose's IndexUser and the OAuth
 	// callback's IndexAuthenticatedUser share that tail.
 	a.accountBans = postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID)
+	// Every DID-keyed email — signed-in verification codes and deletion codes
+	// alike — spends this one budget.
+	emailBudget := postgresRepo.NewEmailBudget(a.db, a.cfg.Signup.EmailDailyBudget)
 	// An erasure queues guarded deletes of the account's role records in
 	// hosted communities; the queue attempts them right after the erasure
 	// commits. The community service it opens repos through is built below,
@@ -616,7 +674,7 @@ func (a *application) buildServices(ctx context.Context) error {
 		a.userRepo,
 		a.identityResolver,
 		a.cfg.PDS.URL,
-		turnstileVerifier,
+		a.buildSignupTickets(),
 		a.cfg.PDS.AdminPassword,
 		// The backfill dials a PDS URL taken from the indexed user's record —
 		// firehose-discovered users bring that value from another instance — so
@@ -629,13 +687,54 @@ func (a *application) buildServices(ctx context.Context) error {
 		users.WithAccountBans(a.accountBans),
 		// So does an account whose PDS confirmed it takendown or suspended.
 		users.WithAccountStatusRestrictions(postgresRepo.NewAccountStatusRepository(a.db)),
+		// A new account's handle is purged from the OAuth client's directory,
+		// whose cached not-found would otherwise fail the first sign-in.
+		users.WithOAuthDirectory(a.oauthClient.ClientApp.Dir),
 		users.WithErasureFollowUp(a.roleRecordDeleteQueue),
 	)
+
+	mail, err := a.buildMailer()
+	if err != nil {
+		return err
+	}
+	a.signupEmailService = a.buildSignupEmailService(mail)
+
+	// Signed-in verification reads the address from this instance's PDS with
+	// the admin credential and mails the code itself; the code's keyed hash
+	// uses CURSOR_SECRET. Without SMTP settings every request fails before
+	// the budget is spent.
+	a.emailVerificationService = emailverification.NewService(
+		a.cfg.PDS.IsCovesPDS,
+		postgresRepo.NewEmailVerificationRepository(a.db),
+		emailverification.NewPDSAccountEmailReader(a.cfg.PDS.URL, a.cfg.PDS.AdminPassword,
+			&http.Client{Timeout: 10 * time.Second}), // coves:allow-bare-client: the PDS URL is operator config (PDS_URL), this instance's own PDS
+		emailBudget,
+		mail,
+		a.cfg.CursorSecret,
+	)
+
+	oauthApp := a.oauthClient.ClientApp
+
+	// Deleting a Coves-hosted account emails a deletion code, which spends the
+	// same budget, and erases the AppView copy through the user service.
+	a.accountDeletionService = accountdeletion.NewService(a.cfg.PDS.IsCovesPDS, emailBudget, a.userService,
+		accountdeletion.PrivateHostOptions(a.allowPrivateHosts())...)
+
+	// The Coves profile record is written and removed as the user, through
+	// the same coordinated, persisted session auth as every other user-session
+	// PDS write.
+	profileRecordRepo, ok := a.userRepo.(users.CovesProfileRecordRepository)
+	if !ok {
+		return fmt.Errorf("user repository %T cannot read Coves profile record candidates", a.userRepo)
+	}
+	a.covesProfileRecords = users.NewCovesProfileRecords(profileRecordRepo,
+		users.NewCovesProfileRecordOAuthClientFactory(oauthApp))
 
 	// The OAuth handler indexes users into the AppView after login, so it
 	// must be built after userService.
 	a.oauthHandler = oauth.NewOAuthHandler(a.oauthClient, a.oauthStore,
-		oauth.WithUserIndexer(a.userService))
+		oauth.WithUserIndexer(a.userService),
+		oauth.WithProfileRecordEnsurer(a.ensureCovesProfileRecord))
 
 	// The remote-fetch SSRF guard is ON in production and off only in dev, where
 	// the PDS, the PLC and every fixture origin live on loopback — exactly what
@@ -1307,4 +1406,17 @@ func (a *application) buildBridgedVotePoller() error {
 		"interval", a.cfg.Instance.BridgedVotePollInterval,
 	)
 	return nil
+}
+
+// ensureCovesProfileRecord is the sign-in hook: it writes the user's Coves
+// profile record if they are eligible. EnsureAtSignIn logs its own failures.
+func (a *application) ensureCovesProfileRecord(ctx context.Context, did, sessionID string) {
+	a.covesProfileRecords.EnsureAtSignIn(ctx, did, sessionID)
+}
+
+// removeBareCovesProfileRecord is the account-deletion hook: it removes the
+// user's Coves profile record if it holds nothing but $type and createdAt.
+// RemoveIfBare logs its own failures.
+func (a *application) removeBareCovesProfileRecord(ctx context.Context, did, sessionID string) {
+	a.covesProfileRecords.RemoveIfBare(ctx, did, sessionID)
 }

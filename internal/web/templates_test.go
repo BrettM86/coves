@@ -278,3 +278,32 @@ func TestTemplatesRender_Privacy(t *testing.T) {
 		t.Error("Privacy page does not contain age requirement")
 	}
 }
+
+// B4 (DoD 10): the privacy page says the sign-up code is sent through Comail,
+// and that Coves records a verified address without storing the address.
+func TestTemplatesRender_PrivacySignupEmailVerification(t *testing.T) {
+	templates, err := NewTemplates()
+	if err != nil {
+		t.Fatalf("NewTemplates() error = %v", err)
+	}
+	w := httptest.NewRecorder()
+	if err := templates.Render(w, "privacy.html", nil); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	body := w.Body.String()
+
+	start := strings.Index(body, "<strong>Comail")
+	if start < 0 {
+		t.Fatal("privacy page has no Comail entry")
+	}
+	entry := body[start:]
+	if end := strings.Index(entry, "</li>"); end >= 0 {
+		entry = entry[:end]
+	}
+	if !strings.Contains(entry, "sign-up code") {
+		t.Errorf("the Comail entry does not say Coves sends the sign-up code through Comail")
+	}
+	if !strings.Contains(body, "records that your email address was verified without storing the address") {
+		t.Errorf("privacy page does not say Coves records a verified address without storing it")
+	}
+}

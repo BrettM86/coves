@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"Coves/internal/api/handlers/adminreport"
@@ -11,6 +12,7 @@ import (
 	"Coves/internal/api/middleware"
 	"Coves/internal/api/reqbody"
 	"Coves/internal/api/routes"
+	"Coves/internal/core/handleavailability"
 	"Coves/internal/core/moderation"
 
 	commentsAPI "Coves/internal/api/handlers/comments"
@@ -92,6 +94,17 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	communityViewer := app.communityViewer()
 	routes.RegisterUserRoutesWithOptions(r, app.userService, app.authMiddleware,
 		app.oauthClient.ClientApp, app.userRouteOptions())
+
+	// The handle availability check asks this instance's PDS directly, never
+	// through the OAuth client's identity cache or the AppView resolver, so a
+	// "not found" answer cannot linger as a cached negative entry.
+	routes.RegisterHandleAvailabilityRoute(r, handleavailability.NewChecker(
+		app.cfg.PDS.URL, app.cfg.Instance.Domain,
+		&http.Client{Timeout: 5 * time.Second}, // coves:allow-bare-client: the PDS URL is operator config (PDS_URL), this instance's own PDS
+	))
+
+	routes.RegisterSignupEmailCodeRoute(r, app.signupEmailService)
+	routes.RegisterEmailVerificationRoutes(r, app.emailVerificationService, app.authMiddleware)
 
 	communityGetOptions := []community.GetHandlerOption{
 		community.WithCommunityBans(postgresRepo.NewCommunityBanRepository(app.db)),
@@ -180,12 +193,21 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 }
 
 func (a *application) userRouteOptions() *routes.UserRouteOptions {
-	return &routes.UserRouteOptions{
+	options := &routes.UserRouteOptions{
 		UserBlockRepo:                    a.userBlockRepo,
 		MediaPipeline:                    a.mediaPipeline,
 		ProfileRevGate:                   a.revGate,
 		BlueskyProfileImagePreviewSource: a.cfg.Media.BlueskyProfileImagePreviewSource,
 	}
+	// Assigned only when built, so a nil service never becomes a non-nil
+	// interface holding a nil pointer.
+	if a.emailVerificationService != nil {
+		options.VerifiedMethods = a.emailVerificationService
+	}
+	if a.covesProfileRecords != nil {
+		options.ProfileRecordRemover = a.removeBareCovesProfileRecord
+	}
+	return options
 }
 
 // registerCommentQueryRoute mounts the comment tree query separately because
@@ -251,7 +273,20 @@ func registerWebRoutes(r chi.Router, app *application) {
 	if app.labelPublisher != nil {
 		r.Method(http.MethodGet, "/.well-known/did.json", labelhandlers.NewDIDDocumentHandler(app.labelPublisher))
 	}
-	routes.RegisterWebRoutes(r, app.oauthClient, app.userService, app.authMiddleware, app.cfg.OAuth.PublicURL, app.cfg.Signup.TurnstileSiteKey)
+	var webOptions []routes.WebRouteOption
+	if app.covesProfileRecords != nil {
+		webOptions = append(webOptions, routes.WithWebProfileRecordRemover(app.removeBareCovesProfileRecord))
+	}
+	if app.accountDeletionService != nil {
+		webOptions = append(webOptions, routes.WithWebAccountDeleter(app.accountDeletionService))
+	}
+	// POST /delete-account accepts only the AppView's own public origin. A
+	// public URL with no origin refuses every POST.
+	if publicURLOrigin(app.cfg.OAuth.PublicURL) == "" {
+		slog.Error("OAuth public URL has no origin; POST /delete-account will refuse every request",
+			"public_url", app.cfg.OAuth.PublicURL)
+	}
+	routes.RegisterWebRoutes(r, app.oauthClient, app.userService, app.authMiddleware, app.cfg.OAuth.PublicURL, app.cfg.Signup.TurnstileSiteKey, webOptions...)
 	slog.Info("web and well-known endpoints registered")
 }
 
@@ -273,6 +308,16 @@ func registerHealthRoutes(r chi.Router, app *application, consumers *consumerSet
 		healthOptions = append(healthOptions, withAcceptanceQueue(app.acceptanceQueue))
 	}
 	r.Get("/health/consumers", consumerHealthHandler(consumers.connectors, app.jetstreamState, healthOptions...))
+}
+
+// publicURLOrigin returns the scheme://host[:port] of publicURL, or "" when it
+// has none.
+func publicURLOrigin(publicURL string) string {
+	parsed, err := url.Parse(publicURL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 // communityViewer is the community viewer reader over the application's role

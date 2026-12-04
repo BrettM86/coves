@@ -18,6 +18,10 @@ type UpdateProfileInput struct {
 	OriginUsername *string
 	OriginURL      *string
 	OriginSoftware *string
+	// CovesProfileRecordSeenAt, when set, records in the same write that the
+	// user's social.coves.actor.profile record exists. The first value is
+	// kept; nil leaves the stored value.
+	CovesProfileRecordSeenAt *time.Time
 }
 
 // ErasureMarkerStore reads and clears the migration-036 erasure markers.
@@ -65,9 +69,23 @@ type ErasureMarkerStore interface {
 	ReinstateAccount(ctx context.Context, did string) (reinstated bool, err error)
 }
 
+// SignupTickets checks, claims and releases sign-up tickets
+// (satisfied by *signupemail.TicketRedeemer).
+type SignupTickets interface {
+	Check(ctx context.Context, ticket, email string, code *string) (emailVerified bool, err error)
+	Claim(ctx context.Context, ticket string) error
+	Release(ctx context.Context, ticket string) error
+}
+
 // UserRepository defines the interface for user data persistence
 type UserRepository interface {
 	Create(ctx context.Context, user *User) (*User, error)
+
+	// CreateAccountWithTerms writes the users row for a newly created hosted
+	// account together with the accepted terms, in one statement: it inserts
+	// the row, or turns an existing row for the DID into an account row.
+	CreateAccountWithTerms(ctx context.Context, user *User, termsVersion string, acceptedAt time.Time, emailVerified bool) (*User, error)
+
 	GetByDID(ctx context.Context, did string) (*User, error)
 	GetByHandle(ctx context.Context, handle string) (*User, error)
 	UpdateHandle(ctx context.Context, did, newHandle string) (*User, error)
@@ -144,6 +162,15 @@ type UserRepository interface {
 	// GetBlueskyProfileImportDismissedAt returns bluesky_profile_import_dismissed_at
 	// for the DID: nil when unset, ErrUserNotFound when no row has the DID.
 	GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error)
+
+	// GetFirstSignInState returns the first-sign-in columns for the DID.
+	// Returns ErrUserNotFound when no row has the DID.
+	GetFirstSignInState(ctx context.Context, did string) (FirstSignInState, error)
+
+	// SetFirstSignInCompleted sets first_sign_in_completed_at to now() when it
+	// is null, leaving an existing value unchanged.
+	// Returns ErrUserNotFound when no row has the DID.
+	SetFirstSignInCompleted(ctx context.Context, did string) error
 }
 
 // UserService defines the interface for user business logic
@@ -157,17 +184,10 @@ type UserService interface {
 	ResolveActorIdentifierToDID(ctx context.Context, identifier string) (string, error)
 	RegisterAccount(ctx context.Context, req RegisterAccountRequest) (*RegisterAccountResponse, error)
 
-	// RequestSignupToken verifies a Cloudflare Turnstile token and, on success,
-	// mints a single-use invite code via the PDS admin API. This endpoint does
-	// NOT validate handle/email — those checks live on the actual signup
-	// endpoint (social.coves.actor.signup) where uniqueness and lexicon rules
-	// are enforced authoritatively. Returns:
-	//   - ErrSignupTokenDisabled  → endpoint not configured (503)
-	//   - InvalidCaptchaError     → captcha rejected by Cloudflare (403)
-	//   - CaptchaUnavailableError → Cloudflare unreachable (503)
-	//   - ErrPDSAdminUnavailable  → PDS admin transport/decode failure (503)
-	//   - InviteMintError         → PDS admin responded with non-2xx (500)
-	RequestSignupToken(ctx context.Context, req RequestSignupTokenRequest) (*RequestSignupTokenResponse, error)
+	// CreateHostedAccount creates an account on this instance's PDS behind the
+	// sign-up ticket and terms checks and records it with the accepted terms,
+	// marking the email verified when the sign-up code proved the address.
+	CreateHostedAccount(ctx context.Context, req CreateHostedAccountRequest) (*CreateHostedAccountResponse, error)
 
 	// IndexUser creates or updates a user in the local database.
 	// This is idempotent - calling it multiple times with the same DID is safe.
@@ -254,4 +274,12 @@ type UserService interface {
 	// GetBlueskyProfileImportDismissedAt returns when the user dismissed the
 	// Bluesky profile import: nil when never, ErrUserNotFound for an unknown DID.
 	GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error)
+
+	// ShouldShowFirstSignIn reports whether the first-sign-in flow is shown:
+	// the user is eligible and has not completed or skipped it.
+	ShouldShowFirstSignIn(ctx context.Context, did string) (bool, error)
+
+	// CompleteFirstSignIn records that the user completed or skipped the
+	// first-sign-in flow. Idempotent: an existing completion is kept.
+	CompleteFirstSignIn(ctx context.Context, did string) error
 }

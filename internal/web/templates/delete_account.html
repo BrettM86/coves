@@ -153,6 +153,45 @@
       background: #2A2F36;
       margin: 24px 0;
     }
+    .error-box {
+      background: rgba(220, 38, 38, 0.12);
+      border: 1px solid rgba(220, 38, 38, 0.4);
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 24px;
+      color: #F3B4B4;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .field {
+      margin-bottom: 20px;
+    }
+    .field label {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+      color: #e4e6e7;
+      margin-bottom: 8px;
+    }
+    .field input {
+      width: 100%;
+      padding: 12px 14px;
+      background: #0B0F14;
+      border: 2px solid #2A3441;
+      border-radius: 8px;
+      color: #e4e6e7;
+      font-size: 16px;
+      outline: none;
+    }
+    .field input:focus {
+      border-color: #FF6B35;
+    }
+    .step-link {
+      display: block;
+      margin-top: 20px;
+      color: #7CB9E8;
+      font-size: 14px;
+    }
     .bluesky-icon {
       width: 20px;
       height: 20px;
@@ -170,6 +209,71 @@
     <p class="subtitle">You are signed in as:</p>
     <div class="handle-display">@{{.Handle}}</div>
 
+    {{if .Step}}
+    <!-- Coves-hosted account: two-step deletion through the PDS -->
+    <div data-delete-step="{{.Step}}">
+      {{with .Error}}
+      <div class="error-box" role="alert" data-delete-error="{{.}}">
+        {{if eq . "wrong_password"}}That password is not correct.
+        {{else if eq . "app_password"}}App passwords cannot delete an account. Enter your main account password.
+        {{else if eq . "invalid_code"}}That deletion code is not valid or has expired. Request a new code and try again.
+        {{else if eq . "account_takedown"}}This account has been taken down and cannot be deleted here. Contact support@coves.social.
+        {{else if eq . "attempt_limit"}}Too many failed attempts. Wait an hour and try again.
+        {{else if eq . "email_rate_limited"}}Too many deletion emails have been sent for this account. Try again later.
+        {{else if eq . "email_budget_exhausted"}}Coves has reached its email limit for today. Try again tomorrow.
+        {{else if eq . "delete_unconfirmed"}}We could not confirm the deletion. Submit again to finish.
+        {{else if eq . "erasure_incomplete"}}Your account server deleted your account, but Coves could not finish removing its copy. Submit again to finish.
+        {{else}}Your account server could not be reached. Nothing was deleted. Try again later.
+        {{end}}
+      </div>
+      {{end}}
+
+      <div class="warning-list">
+        <h3>This will permanently delete:</h3>
+        <ul>
+          <li>Your account on the Coves PDS, including your handle, posts, media and other records stored there</li>
+          <li>All your Coves posts, comments, votes and subscriptions</li>
+          <li>Your profile data on Coves</li>
+        </ul>
+      </div>
+
+      {{if eq .Step "password"}}
+      <p class="subtitle">Enter your account password. We will email you a code to confirm the deletion.</p>
+      <form method="POST" action="/delete-account">
+        <input type="hidden" name="step" value="request_code">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <div class="field">
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+        </div>
+        <div class="button-row">
+          <button type="submit" class="btn btn-primary">Email me a deletion code</button>
+          <a href="/" class="btn btn-secondary">Cancel</a>
+        </div>
+      </form>
+      <a href="/delete-account?step=code" class="step-link">I already have a code</a>
+      {{else}}
+      <p class="subtitle">Enter the deletion code we emailed you and your password again. This cannot be undone.</p>
+      <form method="POST" action="/delete-account">
+        <input type="hidden" name="step" value="delete">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <div class="field">
+          <label for="code">Deletion code</label>
+          <input type="text" id="code" name="code" autocomplete="one-time-code" required>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+        </div>
+        <div class="button-row">
+          <button type="submit" class="btn btn-danger">Delete My Account</button>
+          <a href="/" class="btn btn-secondary">Cancel</a>
+        </div>
+      </form>
+      <a href="/delete-account" class="step-link">Send a new code</a>
+      {{end}}
+    </div>
+    {{else}}
     <div class="warning-list">
       <h3>This will permanently delete:</h3>
       <ul>
@@ -205,6 +309,7 @@
         button.disabled = !checkbox.checked;
       }
     </script>
+    {{end}}
 
     {{else}}
     <!-- Not logged in state -->

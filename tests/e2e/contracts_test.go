@@ -35,19 +35,18 @@
 // Both files that used to break these rules have been dealt with, and neither
 // is an outstanding debt any more.
 //
-// user_signup_test.go and user_signup_token_test.go were rebuilt rather than
-// deleted: they are the API contract (§3.4b) for social.coves.actor.signup and
-// its Turnstile-gated invite handshake, which no other test covers and which
-// every ingestion contract depends on, since a DID enters the index only
-// through that endpoint. Their infra-probe skips are gone (the floor above is
-// the check), their hand-rolled poll loops are testkit waits, and their
-// endpoints come from testkit.Endpoints(). They still speak raw HTTP, and that
-// is now a deliberate, documented choice rather than a leftover: the claim
-// those files make is about what a third-party client with no Go and no session
-// receives on the wire, so routing them through the shared XRPC client would
-// test its marshalling as much as the endpoint. Read their own doc comments
-// before treating them as a template — the rest of the tier should use the
-// client.
+// user_signup_test.go was rebuilt rather than deleted: it is the API contract
+// (§3.4b) for social.coves.actor.signup, which no other test covers and through
+// which every ingestion contract signs its accounts up. (The Turnstile-gated
+// social.coves.actor.createAccount has its own contract in
+// create_account_test.go.) Its infra-probe skips are gone (the floor above is
+// the check), its hand-rolled poll loops are testkit waits, and its endpoints
+// come from testkit.Endpoints(). It still speaks raw HTTP, and that is now a
+// deliberate, documented choice rather than a leftover: the claim it makes is
+// about what a third-party client with no Go and no session receives on the
+// wire, so routing it through the shared XRPC client would test its
+// marshalling as much as the endpoint. Read its own doc comments before
+// treating them as a template — the rest of the tier should use the client.
 //
 // error_recovery_test.go was the other, and it is gone. It broke two of the
 // three rules at once — it instantiated consumers in-process and fed them
@@ -622,9 +621,10 @@ func (p *pipeline) IndexedAccount(t *testing.T, prefix string) *testkit.Account 
 		Handle string `json:"handle"`
 	}
 	err := p.AppView.Procedure(ctx, "social.coves.actor.signup", map[string]string{
-		"handle":   handle,
-		"email":    label + "@test.coves.dev",
-		"password": password,
+		"handle":     handle,
+		"email":      label + "@test.coves.dev",
+		"password":   password,
+		"inviteCode": p.PDS.MintInviteCode(t),
 	}, &signup)
 	if err != nil {
 		t.Fatalf("signing up %s through the AppView: %v", handle, err)

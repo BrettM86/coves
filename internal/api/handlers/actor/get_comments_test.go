@@ -110,7 +110,7 @@ func (m *mockUserServiceForComments) RegisterAccount(ctx context.Context, req us
 	return nil, nil
 }
 
-func (m *mockUserServiceForComments) RequestSignupToken(ctx context.Context, req users.RequestSignupTokenRequest) (*users.RequestSignupTokenResponse, error) {
+func (m *mockUserServiceForComments) CreateHostedAccount(ctx context.Context, req users.CreateHostedAccountRequest) (*users.CreateHostedAccountResponse, error) {
 	return nil, nil
 }
 
@@ -900,4 +900,12 @@ func (m *mockUserServiceForComments) DismissBlueskyProfileImport(ctx context.Con
 
 func (m *mockUserServiceForComments) GetBlueskyProfileImportDismissedAt(ctx context.Context, did string) (*time.Time, error) {
 	return nil, nil
+}
+
+func (m *mockUserServiceForComments) ShouldShowFirstSignIn(ctx context.Context, did string) (bool, error) {
+	return false, nil
+}
+
+func (m *mockUserServiceForComments) CompleteFirstSignIn(ctx context.Context, did string) error {
+	return nil
 }

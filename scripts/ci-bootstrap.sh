@@ -55,6 +55,7 @@ ADMIN_ONE_PASSWORD=${CI_MODERATION_ADMIN_ONE_PASSWORD:?CI_MODERATION_ADMIN_ONE_P
 ADMIN_TWO_HANDLE=${CI_MODERATION_ADMIN_TWO_HANDLE:?CI_MODERATION_ADMIN_TWO_HANDLE must be set (see .env.ci)}
 ADMIN_TWO_PASSWORD=${CI_MODERATION_ADMIN_TWO_PASSWORD:?CI_MODERATION_ADMIN_TWO_PASSWORD must be set (see .env.ci)}
 CI_PROJECT=${COVES_CI_PROJECT:?COVES_CI_PROJECT must be set by the CI runner}
+PDS_ADMIN_PASSWORD=${PDS_ADMIN_PASSWORD:?PDS_ADMIN_PASSWORD must be set (see .env.ci)}
 
 # ---------------------------------------------------------------------------
 # The relay: raise the crawl limit, then announce both PDSes
@@ -135,15 +136,35 @@ raise_host_limits "${PDS2_URL#http://}"
 # PDS accounts
 # ---------------------------------------------------------------------------
 provision_account() {
-    local label=$1 handle=$2 email=$3 password=$4 response body session_code account_did
+    local label=$1 handle=$2 email=$3 password=$4 response body session_code account_did invite_code
     echo "▶ Creating the $label PDS account ($handle)..."
 
-    # The PDS runs with PDS_INVITE_REQUIRED=false, so no invite code is needed.
+    # The PDS runs with PDS_INVITE_REQUIRED=true, as production does: mint a
+    # single-use invite through the admin API first. The credential goes to
+    # curl through a config on stdin rather than argv, and neither it nor the
+    # response is printed.
+    response=$(
+        printf 'user = "admin:%s"\n' "$PDS_ADMIN_PASSWORD" |
+            curl -sS -K - -o /tmp/createInviteCode.out -w '%{http_code}' \
+                -X POST "$PDS_URL/xrpc/com.atproto.server.createInviteCode" \
+                -H 'Content-Type: application/json' \
+                -d '{"useCount":1}'
+    )
+    if [[ $response != 200 ]]; then
+        echo "  ✗ could not mint an invite code for $handle (HTTP $response from createInviteCode)" >&2
+        return 1
+    fi
+    if ! invite_code=$(grep -oE '"code"[[:space:]]*:[[:space:]]*"[^"]+"' /tmp/createInviteCode.out | cut -d '"' -f 4) ||
+        [[ -z $invite_code ]]; then
+        echo "  ✗ createInviteCode response for $handle carried no code" >&2
+        return 1
+    fi
+
     response=$(
         curl -sS -o /tmp/createAccount.out -w '%{http_code}' \
             -X POST "$PDS_URL/xrpc/com.atproto.server.createAccount" \
             -H 'Content-Type: application/json' \
-            -d "{\"handle\":\"$handle\",\"email\":\"$email\",\"password\":\"$password\"}"
+            -d "{\"handle\":\"$handle\",\"email\":\"$email\",\"password\":\"$password\",\"inviteCode\":\"$invite_code\"}"
     )
     body=$(cat /tmp/createAccount.out)
 

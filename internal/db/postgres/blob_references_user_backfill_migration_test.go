@@ -23,6 +23,14 @@ import (
 
 func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
@@ -145,8 +153,11 @@ func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *te
 		t.Helper()
 		var snapshot string
 		// Columns added after this snapshot's schema are left out: index_source
-		// (migration 075) and bluesky_profile_import_dismissed_at (migration 077).
-		require.NoError(t, db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(u) - 'index_source' - 'bluesky_profile_import_dismissed_at' ORDER BY u.did), '[]'::jsonb)::text
+		// (migration 075), bluesky_profile_import_dismissed_at (migration 077),
+		// terms_version and terms_accepted_at (migration 110), and
+		// coves_profile_record_seen_at (migration 111), and first_sign_in_eligible
+		// and first_sign_in_completed_at (migration 112).
+		require.NoError(t, db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(u) - 'index_source' - 'bluesky_profile_import_dismissed_at' - 'terms_version' - 'terms_accepted_at' - 'coves_profile_record_seen_at' - 'first_sign_in_eligible' - 'first_sign_in_completed_at' ORDER BY u.did), '[]'::jsonb)::text
 			FROM users u WHERE did = ANY($1)`, pq.Array(dids)).Scan(&snapshot))
 		return snapshot
 	}
@@ -204,6 +215,18 @@ func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *te
 	firstRun := referencesSnapshot()
 	require.NotEqual(t, "[]", firstRun)
 
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+
+		"112 (users first sign-in state) must be rolled back first")
+
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+
+		"111 (users coves profile record seen) must be rolled back first")
+
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
@@ -314,6 +337,14 @@ func TestUserBlobReferencesBackfill063_PreservesExistingReferencesAndUsers(t *te
 
 func TestUserBlobReferencesBackfill063_PagesPastUsersWithoutImages(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),

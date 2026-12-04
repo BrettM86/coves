@@ -1146,7 +1146,7 @@ func TestPDSConfig_HasServerCredentials(t *testing.T) {
 	}
 }
 
-func TestSignupConfig_TokenEndpointEnabled(t *testing.T) {
+func TestSignupConfig_CreateAccountEnabled(t *testing.T) {
 	tests := []struct {
 		name          string
 		secret        string
@@ -1160,8 +1160,8 @@ func TestSignupConfig_TokenEndpointEnabled(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := SignupConfig{TurnstileSecretKey: tc.secret}
-			if got := s.TokenEndpointEnabled(tc.adminPassword); got != tc.want {
-				t.Errorf("TokenEndpointEnabled() = %v, want %v", got, tc.want)
+			if got := s.CreateAccountEnabled(tc.adminPassword); got != tc.want {
+				t.Errorf("CreateAccountEnabled() = %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -178,6 +178,8 @@ type EndpointSet struct {
 	PLC       ServiceEndpoint
 	Jetstream JetstreamEndpoint
 	AppView   ServiceEndpoint
+	// MailCatcher is the test stack's mail catcher HTTP API.
+	MailCatcher ServiceEndpoint
 }
 
 // Endpoints returns the test stack's coordinates, read from the environment
@@ -234,6 +236,11 @@ func loadEndpoints() EndpointSet {
 			// .env.ci sets, so it is the honest second choice: if the AppView
 			// believes it lives somewhere, that is where tests should call it.
 			BaseURL: trimURL(envOr("APPVIEW_URL", envOr("APPVIEW_PUBLIC_URL", "http://localhost:8081"))),
+		},
+		MailCatcher: ServiceEndpoint{
+			// Mailpit's HTTP API: docker-compose.ci.yml's mailpit inside the
+			// hermetic stack, docker-compose.dev.yml's as published on the host.
+			BaseURL: trimURL(envOr("MAIL_CATCHER_URL", "http://localhost:8025")),
 		},
 	}
 }

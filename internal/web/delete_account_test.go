@@ -194,13 +194,14 @@ func TestDeleteAccountSubmitRequiresCSRFTokenAndSameOrigin(t *testing.T) {
 		wantLocation  string
 		wantDeletedBy []string
 	}{
-		{name: "valid token deletes the session account", token: tokenValid, wantStatus: http.StatusFound, wantLocation: "/delete-account/success", wantDeletedBy: []string{accountDID}},
-		{name: "missing token is forbidden", token: tokenMissing, wantStatus: http.StatusForbidden},
-		{name: "wrong token is forbidden", token: tokenWrong, wantStatus: http.StatusForbidden},
-		{name: "token minted for another session is forbidden", token: tokenOtherSession, wantStatus: http.StatusForbidden},
+		{name: "valid token deletes the session account", token: tokenValid, origin: "https://coves.social", wantStatus: http.StatusFound, wantLocation: "/delete-account/success", wantDeletedBy: []string{accountDID}},
+		{name: "missing token is forbidden", token: tokenMissing, origin: "https://coves.social", wantStatus: http.StatusForbidden},
+		{name: "wrong token is forbidden", token: tokenWrong, origin: "https://coves.social", wantStatus: http.StatusForbidden},
+		{name: "token minted for another session is forbidden", token: tokenOtherSession, origin: "https://coves.social", wantStatus: http.StatusForbidden},
 		{name: "cross-origin Origin is forbidden", token: tokenValid, origin: "https://evil.example", wantStatus: http.StatusForbidden},
 		{name: "Origin with a different scheme is forbidden", token: tokenValid, origin: "http://coves.social", wantStatus: http.StatusForbidden},
-		{name: "Sec-Fetch-Site cross-site is forbidden", token: tokenValid, secFetchSite: "cross-site", wantStatus: http.StatusForbidden},
+		{name: "Sec-Fetch-Site cross-site is forbidden", token: tokenValid, origin: "https://coves.social", secFetchSite: "cross-site", wantStatus: http.StatusForbidden},
+		{name: "missing Origin is forbidden", token: tokenValid, wantStatus: http.StatusForbidden},
 		{name: "same-origin Origin proceeds", token: tokenValid, origin: "https://coves.social", wantStatus: http.StatusFound, wantLocation: "/delete-account/success", wantDeletedBy: []string{accountDID}},
 	}
 

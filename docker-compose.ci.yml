@@ -235,6 +235,27 @@ services:
       postgres-plc:
         condition: service_healthy
 
+  # Mail catcher: `pds` sends its confirmation and password-reset emails here,
+  # and tests read them back through testkit.Mailbox (MAIL_CATCHER_URL in
+  # .env.ci). SMTP on 1025 and the HTTP API on 8025, both loopback-only inside
+  # the namespace. Mailpit offers no STARTTLS by default, so the PDS' nodemailer
+  # sends in plain text without a TLS error. Pinned by digest like everything
+  # else here. sha256:aef2aacc… resolved 2026-11-14 from axllent/mailpit:v1.33.1.
+  mailpit:
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+    network_mode: "service:netns"
+    environment:
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+      MP_UI_BIND_ADDR: 127.0.0.1:8025
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      netns:
+        condition: service_healthy
+
   # Pinned to the same PDS release and digest as production.
   # sha256:26ac2c21… is ghcr.io/bluesky-social/pds:0.4.5044.
   pds:
@@ -253,7 +274,13 @@ services:
       PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: af514fb84c4356241deed29feb392d1ee359f99c05a7b8f7bff2e5f2614f64b2
       PDS_SERVICE_HANDLE_DOMAINS: .local.coves.dev,.coves.social
       PDS_DEV_MODE: "true"
-      PDS_INVITE_REQUIRED: "false"
+      # Invites required, as in production: every account the suite creates
+      # goes through an admin-minted invite (testkit.PDS.CreateAccount and
+      # scripts/ci-bootstrap.sh mint one).
+      PDS_INVITE_REQUIRED: "true"
+      # 127.0.0.1 rather than localhost: mailpit binds IPv4 loopback only.
+      PDS_EMAIL_SMTP_URL: smtp://127.0.0.1:1025
+      PDS_EMAIL_FROM_ADDRESS: no-reply@local.coves.dev
       NODE_ENV: development
       LOG_ENABLED: "false"
       LOG_LEVEL: warn
@@ -271,6 +298,8 @@ services:
       retries: 30
     depends_on:
       plc-directory:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
       labeler-tls-cert:
         condition: service_completed_successfully
@@ -503,8 +532,9 @@ services:
 
   # Stands in for Cloudflare's Turnstile siteverify endpoint.
   #
-  # The AppView verifies captcha tokens server-side during the signup handshake
-  # (tests/e2e/user_signup_token_test.go exercises it). That call went to
+  # The AppView verifies captcha tokens server-side in
+  # social.coves.actor.createAccount (tests/e2e/create_account_test.go
+  # exercises it). That call went to
   # challenges.cloudflare.com, which the egress block makes unreachable — and
   # which a merge gate should not depend on regardless: a Cloudflare outage
   # would fail everyone's builds. .env.ci points TURNSTILE_SITEVERIFY_URL here

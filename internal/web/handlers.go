@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"Coves/internal/api/middleware"
 	"Coves/internal/api/reqbody"
@@ -24,13 +26,24 @@ type Handlers struct {
 	userService      users.UserService
 	publicURL        string
 	turnstileSiteKey string
+	// removeProfileRecord removes the user's bare Coves profile record through
+	// their OAuth session; nil when not configured.
+	removeProfileRecord func(ctx context.Context, did, sessionID string)
+	// accountDeleter runs the two-step deletion for Coves-hosted accounts;
+	// nil when not configured, which leaves every account on the
+	// confirmation form.
+	accountDeleter AccountDeleter
 }
+
+// profileRecordRemoveTimeout bounds the profile record removal that runs
+// before account deletion, so a stalled PDS cannot hold the erasure.
+const profileRecordRemoveTimeout = 5 * time.Second
 
 // NewHandlers creates a new Handlers instance with the provided dependencies.
 // turnstileSiteKey is the public Cloudflare Turnstile site key injected into the
 // /m/turnstile.html page. May be empty — in which case TurnstileHandler returns 503.
 // publicURL is the browser-facing origin that POST /delete-account requires
-// in its Origin header when one is sent.
+// in its Origin header.
 func NewHandlers(templates *Templates, oauthClient *oauth.OAuthClient, userService users.UserService, publicURL, turnstileSiteKey string) *Handlers {
 	return &Handlers{
 		templates:        templates,
@@ -39,6 +52,12 @@ func NewHandlers(templates *Templates, oauthClient *oauth.OAuthClient, userServi
 		publicURL:        publicURL,
 		turnstileSiteKey: turnstileSiteKey,
 	}
+}
+
+// SetProfileRecordRemover sets the hook that removes the user's bare Coves
+// profile record before their account is deleted.
+func (h *Handlers) SetProfileRecordRemover(remove func(ctx context.Context, did, sessionID string)) {
+	h.removeProfileRecord = remove
 }
 
 // LandingPageData holds data for the landing page template.
@@ -79,9 +98,46 @@ type DeleteAccountPageData struct {
 	LoggedIn bool
 	Handle   string
 	DID      string
-	// CSRFToken is the session-bound token the deletion form posts back.
+	// Step is the Coves-hosted deletion step ("password" or "code"); empty
+	// for the single confirmation form used for other PDSes.
+	Step string
+	// Error is the error code of a failed Coves-hosted step, or empty.
+	Error string
+	// CSRFToken is the session-bound token the deletion forms post back.
 	// Empty when no CSRF key is available, in which case submits are refused.
 	CSRFToken string
+}
+
+// DeleteAccountSuccessPageData contains the data for the deletion success
+// template.
+type DeleteAccountSuccessPageData struct {
+	// Account is "pds" when the Coves-hosted PDS account was deleted too, and
+	// "appview" when only the AppView copy was erased.
+	Account string
+}
+
+// renderDeleteAccountPage renders the signed-in delete page for did with the
+// given status, hosted step and error code. The request must have passed
+// auth.OptionalAuth with a live session, whose CSRF token the forms carry.
+func (h *Handlers) renderDeleteAccountPage(w http.ResponseWriter, r *http.Request, status int, did, step, errorCode string) {
+	data := DeleteAccountPageData{LoggedIn: true, DID: did, Step: step, Error: errorCode}
+	if session := middleware.GetOAuthSession(r); session != nil {
+		if token, ok := h.deleteAccountCSRFToken(did, session.SessionID); ok {
+			data.CSRFToken = token
+		} else {
+			slog.Error("delete account: CSRF key unavailable; deletion form will be refused", "did", did)
+		}
+	}
+	user, err := h.userService.GetUserByDID(r.Context(), did)
+	if err != nil || user == nil {
+		slog.Warn("delete account: failed to get user by DID", "did", did, "error", err)
+	} else {
+		data.Handle = user.Handle
+	}
+	if err := h.templates.RenderStatus(w, status, "delete_account.html", data); err != nil {
+		slog.Error("failed to render delete account template", "error", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+	}
 }
 
 // deleteAccountCSRFKeyLabel separates the delete-account CSRF key from every
@@ -105,16 +161,16 @@ func (h *Handlers) deleteAccountCSRFToken(did, sessionID string) (string, bool) 
 
 // isSameOriginRequest reports whether a state-changing browser request comes
 // from the configured public origin. A Sec-Fetch-Site of cross-site is
-// refused; an Origin header, when present, must match publicURL's scheme and
-// host (including port). A missing Origin header is allowed. An unparsable
-// public URL refuses every request that carries an Origin header.
+// refused, and the Origin header must be present and match publicURL's scheme
+// and host (including port). A missing Origin header is refused, and so is
+// every request while publicURL has no scheme and host.
 func (h *Handlers) isSameOriginRequest(r *http.Request) bool {
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false
 	}
 	origin := r.Header.Get("Origin")
 	if origin == "" {
-		return true
+		return false
 	}
 	public, err := url.Parse(h.publicURL)
 	if err != nil || public.Scheme == "" || public.Host == "" {
@@ -130,10 +186,12 @@ func (h *Handlers) isSameOriginRequest(r *http.Request) bool {
 // DeleteAccountPageHandler renders the delete account page.
 // GET /delete-account, behind auth.OptionalAuth: the signed-in view is shown
 // only when the middleware found a live server-side session.
+//
+// A Coves-hosted account gets the two-step flow: step 1 asks for the password
+// and has the PDS email a deletion code; ?step=code shows step 2, which takes
+// the password and the code. Other accounts get the confirmation form.
 func (h *Handlers) DeleteAccountPageHandler(w http.ResponseWriter, r *http.Request) {
-	data := DeleteAccountPageData{
-		LoggedIn: false,
-	}
+	data := DeleteAccountPageData{}
 
 	did := middleware.GetUserDID(r)
 	session := middleware.GetOAuthSession(r)
@@ -148,9 +206,14 @@ func (h *Handlers) DeleteAccountPageHandler(w http.ResponseWriter, r *http.Reque
 			} else {
 				slog.Error("delete account: CSRF key unavailable; deletion form will be refused", "did", did)
 			}
+			if h.covesHosted(session) {
+				data.Step = deleteStepPassword
+				if r.URL.Query().Get("step") == deleteStepCode {
+					data.Step = deleteStepCode
+				}
+			}
 		} else {
-			slog.Warn("delete account: failed to get user by DID",
-				"did", did, "error", err)
+			slog.Warn("delete account: failed to get user by DID", "did", did, "error", err)
 		}
 	}
 
@@ -164,7 +227,8 @@ func (h *Handlers) DeleteAccountPageHandler(w http.ResponseWriter, r *http.Reque
 // POST /delete-account, behind auth.OptionalAuth. Without a live server-side
 // session (logged out in another tab, expired) the stale cookie is cleared and
 // the browser is sent back to the page. The request must be same-origin and
-// carry the CSRF token rendered for the caller's session.
+// carry the CSRF token rendered for the caller's session; the account deleted
+// is always that session's DID.
 func (h *Handlers) DeleteAccountSubmitHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -178,14 +242,14 @@ func (h *Handlers) DeleteAccountSubmitHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	if !h.isSameOriginRequest(r) {
-		slog.Warn("delete account submit: cross-origin request refused", "did", did)
+		slog.Warn("delete account submit: cross-origin request refused", "did", did, "origin", r.Header.Get("Origin"))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
-	// Parse form to check the CSRF token and confirmation checkbox. The
-	// legitimate payload is two small fields, so cap the body far below
-	// net/http's 10MB form default before ParseForm reads it.
+	// The legitimate payload is a CSRF token plus a step, a password and a
+	// code, or a single checkbox field, so cap the body far below net/http's
+	// 10MB form default before ParseForm reads it.
 	r.Body = http.MaxBytesReader(w, r.Body, int64(reqbody.LimitTiny))
 	if err := r.ParseForm(); err != nil { // coves:allow-raw-body-decode: form endpoint, not JSON — capped by the MaxBytesReader on the line above
 		slog.Error("delete account submit: failed to parse form", "error", err)
@@ -200,11 +264,25 @@ func (h *Handlers) DeleteAccountSubmitHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if h.covesHosted(session) {
+		h.hostedDeleteSubmit(w, r, session)
+		return
+	}
+
 	// Verify confirmation checkbox was checked
 	if r.FormValue("confirm") != "true" {
 		slog.Warn("delete account submit: confirmation not checked", "did", did)
 		http.Redirect(w, r, "/delete-account", http.StatusFound)
 		return
+	}
+
+	// Remove the bare Coves profile record through the user's OAuth session
+	// while it still exists. Best effort and bounded: the remover logs its own
+	// failures and never blocks the erasure.
+	if h.removeProfileRecord != nil {
+		removeCtx, cancelRemove := context.WithTimeout(context.WithoutCancel(ctx), profileRecordRemoveTimeout)
+		h.removeProfileRecord(removeCtx, did, session.SessionID)
+		cancelRemove()
 	}
 
 	// Delete the user's account
@@ -226,8 +304,15 @@ func (h *Handlers) DeleteAccountSubmitHandler(w http.ResponseWriter, r *http.Req
 
 // DeleteAccountSuccessHandler renders the deletion success page
 // GET /delete-account/success
+//
+// ?account=pds shows the Coves-hosted copy; anything else shows the AppView
+// copy.
 func (h *Handlers) DeleteAccountSuccessHandler(w http.ResponseWriter, r *http.Request) {
-	if err := h.templates.Render(w, "delete_success.html", nil); err != nil {
+	data := DeleteAccountSuccessPageData{Account: "appview"}
+	if r.URL.Query().Get("account") == "pds" {
+		data.Account = "pds"
+	}
+	if err := h.templates.Render(w, "delete_success.html", data); err != nil {
 		slog.Error("failed to render delete success template", "error", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
@@ -271,7 +356,7 @@ type TurnstilePageData struct {
 // widget, and the success callback posts the token back to Flutter via the
 // "Turnstile" JS channel.
 //
-// Symmetric with the requestSignupToken endpoint: if TURNSTILE_SITE_KEY is
+// Symmetric with the createAccount endpoint: if TURNSTILE_SITE_KEY is
 // missing the handler returns 503 rather than rendering a broken widget.
 // The signup flow then fails closed at the captcha step.
 func (h *Handlers) TurnstileHandler(w http.ResponseWriter, r *http.Request) {

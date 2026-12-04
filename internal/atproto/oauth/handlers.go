@@ -177,7 +177,14 @@ type OAuthHandler struct {
 	devResolver         *DevHandleResolver // For dev mode: resolve handles via local PDS
 	devAuthResolver     *DevAuthResolver   // For dev mode: bypass HTTPS validation for localhost OAuth
 	allowedRedirectURIs map[string]bool    // Combined allowlist for mobile + external OAuth clients
+	// ensureProfileRecord writes the signed-in user's Coves profile record
+	// after the login's identity has been indexed; nil when not configured.
+	ensureProfileRecord func(ctx context.Context, did, sessionID string)
 }
+
+// profileRecordEnsureTimeout bounds the sign-in profile record hook, which
+// runs inline before the callback answers.
+const profileRecordEnsureTimeout = 3 * time.Second
 
 // indexAuthenticatedIdentity indexes the account whose login just completed,
 // and reports only the failure the caller must not shrug off.
@@ -228,6 +235,14 @@ type OAuthHandlerOption func(*OAuthHandler)
 func WithUserIndexer(indexer UserIndexer) OAuthHandlerOption {
 	return func(h *OAuthHandler) {
 		h.userIndexer = indexer
+	}
+}
+
+// WithProfileRecordEnsurer sets the hook that writes the signed-in user's
+// Coves profile record after the login's identity has been indexed.
+func WithProfileRecordEnsurer(ensure func(ctx context.Context, did, sessionID string)) OAuthHandlerOption {
+	return func(h *OAuthHandler) {
+		h.ensureProfileRecord = ensure
 	}
 }
 
@@ -478,9 +493,9 @@ func (h *OAuthHandler) HandleMobileLogin(w http.ResponseWriter, r *http.Request)
 
 	// SECURITY FIX 4: Store CSRF server-side tied to OAuth state
 	// Add mobile data to context so the store wrapper can capture it when
-	// SaveAuthRequestInfo is called by indigo's StartAuthFlow.
+	// SaveAuthRequestInfo is called by the login start.
 	// This is necessary because PAR redirects don't include the state in the URL,
-	// so we can't extract it after StartAuthFlow returns.
+	// so we can't extract it after the login start returns.
 	mobileCtx := ContextWithMobileFlowData(ctx, MobileOAuthData{
 		CSRFToken:   csrfToken,
 		RedirectURI: mobileRedirectURI,
@@ -813,6 +828,12 @@ handleVerificationPassed:
 			clearMobileCookies(w)
 			h.webErrorRedirect(w, r, "server_error")
 			return
+		} else if h.ensureProfileRecord != nil {
+			// Best effort and bounded: the hook logs its own failures, and a
+			// stalled PDS must not hold the login past the deadline.
+			ensureCtx, cancelEnsure := context.WithTimeout(context.WithoutCancel(ctx), profileRecordEnsureTimeout)
+			h.ensureProfileRecord(ensureCtx, sessData.AccountDID.String(), sessData.SessionID)
+			cancelEnsure()
 		}
 	}
 

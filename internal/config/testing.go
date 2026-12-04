@@ -28,9 +28,11 @@ var loadedEnvVars = []string{
 	"HOSTED_COMMUNITY_VOTE_BRIDGE_HOST",
 	"PDS_URL", "SERVER_HANDLE", "SERVER_REPO_PASSWORD", "PDS_ADMIN_PASSWORD",
 	"PDS_INSTANCE_HANDLE", "PDS_INSTANCE_PASSWORD", // deprecated fallbacks, still read
+	"PDS_ADDITIONAL_URLS",
 	"JETSTREAM_FEEDS", "REDRIVE_INTERVAL", "IDENTITY_NEGATIVE_CACHE_TTL",
 	"CURSOR_SECRET",
 	"TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "TURNSTILE_SITEVERIFY_URL",
+	"APPVIEW_EMAIL_DAILY_BUDGET", "APPVIEW_EMAIL_SMTP_URL", "APPVIEW_EMAIL_FROM_ADDRESS",
 	// The IMAGE_PROXY_* set is read by imageproxy.ConfigFromEnv rather than by
 	// this package — except IMAGE_PROXY_ENABLED, which Load re-reads through
 	// boolVar because it gates a security invariant. Either way this list is a

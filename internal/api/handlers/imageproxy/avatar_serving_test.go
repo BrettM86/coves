@@ -94,7 +94,7 @@ func provisionCommunityAvatar(t *testing.T, width, height int, fill color.Color)
 		endpoints.PDS.BaseURL,
 		fixtures.InstanceDID(),
 		handleDomain,
-		communities.NewPDSAccountProvisioner(handleDomain, endpoints.PDS.BaseURL, communities.PrivateHostOptions(true)...),
+		communities.NewPDSAccountProvisioner(handleDomain, endpoints.PDS.BaseURL, append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(testkit.PDSAdminPassword()))...),
 		nil, // no PDS client factory: provisioning uses the password session
 		blobs.NewBlobService(endpoints.PDS.BaseURL, blobs.PrivateHostOptions(true)...), pipeline,
 		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db))...,

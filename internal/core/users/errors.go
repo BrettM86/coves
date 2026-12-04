@@ -25,13 +25,6 @@ var (
 	// existing user instead of failing.
 	ErrUserAlreadyExists = errors.New("user with DID already exists")
 
-	// ErrSignupTokenDisabled signals that the captcha-gated signup-token endpoint
-	// is not configured (missing TURNSTILE_SECRET_KEY or PDS_ADMIN_PASSWORD).
-	// Distinct from a captcha rejection — operators should see this as a 503,
-	// not a 403, so misconfiguration is observable rather than silently hidden
-	// behind "captcha failed".
-	ErrSignupTokenDisabled = errors.New("signup token endpoint not configured")
-
 	// ErrReinstateFailed is the shared sentinel for "the erasure marker could
 	// not be cleared", declared in internal/core/errors because the OAuth
 	// callback reads it and this package imports oauth. See that declaration
@@ -44,7 +37,34 @@ var (
 	// a non-2xx status. Surface to clients as 503 so ops can alert on "PDS is
 	// down" separately from "PDS rejected our request".
 	ErrPDSAdminUnavailable = errors.New("PDS admin API unavailable")
+
+	// ErrSignupDisabled means the create-account call is not configured.
+	ErrSignupDisabled = errors.New("signup not configured")
+
+	// ErrInvalidTermsVersion means the caller did not accept the current terms.
+	ErrInvalidTermsVersion = errors.New("terms version not accepted")
+
+	// ErrAccountDetailsNotAccepted means the PDS refused the account details
+	// for a reason the caller is not told (e.g. email already taken).
+	ErrAccountDetailsNotAccepted = errors.New("can't create an account with these details")
+
+	// ErrEmailAlreadyRegistered means a verified address already has an account.
+	ErrEmailAlreadyRegistered = errors.New("email already registered")
 )
+
+// AccountSetupIncompleteError means the PDS account exists but the AppView
+// could not finish setting it up. DID is empty when the PDS's success answer
+// could not be read.
+type AccountSetupIncompleteError struct {
+	DID string
+}
+
+func (e *AccountSetupIncompleteError) Error() string {
+	if e.DID == "" {
+		return "account created but setup is incomplete"
+	}
+	return fmt.Sprintf("account %s created but setup is incomplete", e.DID)
+}
 
 // Domain errors for user service operations
 // These map to lexicon error types defined in social.coves.actor.signup

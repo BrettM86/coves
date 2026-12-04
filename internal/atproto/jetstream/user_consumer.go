@@ -515,6 +515,10 @@ func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string,
 	input.OriginUsername = &origin.OriginUsername
 	input.OriginURL = &origin.OriginURL
 	input.OriginSoftware = &origin.OriginSoftware
+	// The account's own profile record exists: record it in the same write,
+	// so the sign-in and backfill paths skip this user.
+	seenAt := time.Now()
+	input.CovesProfileRecordSeenAt = &seenAt
 
 	_, err = c.userService.UpdateProfile(ctx, did, input)
 	if err != nil {

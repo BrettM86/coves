@@ -24,6 +24,10 @@ type User struct {
 	OriginSoftware string `json:"originSoftware,omitempty" db:"origin_software"`
 	// IndexSource records why the users row exists.
 	IndexSource IndexSource `json:"-" db:"index_source"`
+	// TermsVersion is the terms version the account accepted at signup; empty = none.
+	TermsVersion string `json:"-" db:"terms_version"`
+	// TermsAcceptedAt is when the account accepted TermsVersion; nil = never.
+	TermsAcceptedAt *time.Time `json:"-" db:"terms_accepted_at"`
 }
 
 // IndexSource is why a users row exists.
@@ -62,21 +66,21 @@ type RegisterAccountResponse struct {
 	PDSURL     string `json:"pdsUrl"`
 }
 
-// RequestSignupTokenRequest is the input to the bot-gated signup-token handshake.
-// The endpoint is pure captcha-gated invite minting — handle/email validation
-// belongs to the actual signup endpoint (social.coves.actor.signup), which
-// enforces uniqueness and lexicon constraints there. RemoteIP is populated by
-// the handler from the request and is intentionally not JSON-serialized —
-// clients must not supply it.
-type RequestSignupTokenRequest struct {
-	TurnstileToken string `json:"turnstileToken"`
-
-	RemoteIP string `json:"-"`
+// CreateHostedAccountRequest is the input to social.coves.actor.createAccount.
+// EmailCode is a pointer so an omitted code (nil) differs from an empty one.
+type CreateHostedAccountRequest struct {
+	Handle               string  `json:"handle"`
+	Email                string  `json:"email"`
+	Password             string  `json:"password"`
+	AcceptedTermsVersion string  `json:"acceptedTermsVersion"`
+	SignupTicket         string  `json:"signupTicket"`
+	EmailCode            *string `json:"emailCode"`
 }
 
-// RequestSignupTokenResponse returns a freshly minted single-use PDS invite code.
-type RequestSignupTokenResponse struct {
-	InviteCode string `json:"inviteCode"`
+// CreateHostedAccountResponse is the output of social.coves.actor.createAccount.
+type CreateHostedAccountResponse struct {
+	DID    string `json:"did"`
+	Handle string `json:"handle"`
 }
 
 // ProfileStats contains aggregated user statistics
@@ -126,4 +130,11 @@ type ProfileViewerState struct {
 	// Blocking is the AT-URI of the block record if the viewer has blocked this user.
 	// nil if the viewer has not blocked this user.
 	Blocking *string `json:"blocking,omitempty"`
+}
+
+// FirstSignInState is the stored first-sign-in state of one user. It is
+// private UI state: no profile view or User field carries it.
+type FirstSignInState struct {
+	Eligible    bool
+	CompletedAt *time.Time
 }

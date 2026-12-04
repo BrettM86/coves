@@ -279,8 +279,12 @@ test-e2e-dev: ## T2 against the long-lived DEV stack (debugging only - not how C
 	@# allowlist (.env.dev sets MODERATION_ADMINS empty), so these contracts
 	@# would fatal here on every run. Prefix rather than a list, as with
 	@# "Federat", so a new moderation contract is excluded without an edit.
-	@bash -c 'source ./scripts/lib/runner-ready.sh && run_pipeline_tier -skip "^TestReliability|Federat|^TestModeration"'
-	@echo "$(GREEN)✓ Pipeline tier complete (against the dev stack; no reliability suite, no federation contracts, no moderation contracts)$(RESET)"
+	@#
+	@# "^TestCIPDSRequiresInviteCodes$$" asserts the CI PDS requires invites as
+	@# production does; the dev PDS stays invites-off (docker-compose.dev.yml
+	@# PDS_INVITE_REQUIRED "false"), so it would fail here by design.
+	@bash -c 'source ./scripts/lib/runner-ready.sh && run_pipeline_tier -skip "^TestReliability|Federat|^TestModeration|^TestCIPDSRequiresInviteCodes$$"'
+	@echo "$(GREEN)✓ Pipeline tier complete (against the dev stack; no reliability suite, no federation contracts, no moderation contracts, no CI PDS invite check)$(RESET)"
 
 test-db-reset: ## Reset test database
 	@echo "$(GREEN)Resetting test database...$(RESET)"

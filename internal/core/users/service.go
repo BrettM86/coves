@@ -22,6 +22,8 @@ import (
 	"Coves/internal/core/accountstatus"
 	"Coves/internal/core/blobs"
 	"Coves/internal/validation"
+
+	indigoidentity "github.com/bluesky-social/indigo/atproto/identity"
 )
 
 // atProto handle validation regex (per official atProto spec: https://atproto.com/specs/handle)
@@ -52,7 +54,7 @@ const (
 
 // pdsAdminCallTimeout bounds outbound calls to the PDS admin API. Generous
 // enough for cold disk reads on the PDS, tight enough that a hung admin call
-// can't pin a captcha-verified caller for the request's full lifetime.
+// can't pin a sign-up caller for the request's full lifetime.
 const pdsAdminCallTimeout = 10 * time.Second
 
 // profileBackfillTimeout bounds the detached profile-backfill fetch+store. The
@@ -73,13 +75,13 @@ type userService struct {
 	// Empty disables the check. See validateLocalHandleNamespace.
 	instanceDomain string
 
-	// turnstile verifies Cloudflare Turnstile tokens during the signup-token
-	// handshake. nil → RequestSignupToken returns ErrSignupTokenDisabled (503).
-	turnstile TurnstileVerifier
+	// signupTickets checks and claims sign-up tickets for the create-account
+	// call. nil → CreateHostedAccount returns ErrSignupDisabled (503).
+	signupTickets SignupTickets
 
 	// pdsAdminPassword authenticates against the PDS admin API for minting
 	// single-use invite codes. Paired with the literal admin username "admin"
-	// (PDS convention). Empty → RequestSignupToken returns ErrSignupTokenDisabled.
+	// (PDS convention). Empty → CreateHostedAccount returns ErrSignupDisabled.
 	pdsAdminPassword string
 
 	// pdsAdminClient is reused across calls so HTTP/1.1 keep-alive and TLS
@@ -92,6 +94,11 @@ type userService struct {
 	// events that were missed (a profile is written once at rkey "self", so a
 	// missed create event is never re-emitted). nil → backfill disabled.
 	profileBackfillClient *http.Client
+
+	// oauthDirectory is the OAuth client's identity directory, purged of a new
+	// account's handle so its cached not-found does not fail the first sign-in.
+	// nil → nothing to purge.
+	oauthDirectory indigoidentity.Directory
 }
 
 // NewProfileBackfillClient builds the client the detached profile backfill
@@ -257,15 +264,14 @@ func (s *userService) validateLocalHandleNamespace(handle string) error {
 }
 
 // NewUserService creates a new user service.
-// turnstile and pdsAdminPassword may be nil/empty when the signup-token endpoint
-// is not enabled (e.g., integration tests that don't exercise bot protection); in
-// that case RequestSignupToken returns ErrSignupTokenDisabled — surfaced as 503,
-// distinct from a captcha rejection so misconfiguration is observable.
+// signupTickets and pdsAdminPassword may be nil/empty when the create-account
+// call is not enabled; in that case CreateHostedAccount returns
+// ErrSignupDisabled — surfaced as 503 so misconfiguration is observable.
 func NewUserService(
 	userRepo UserRepository,
 	identityResolver identity.Resolver,
 	defaultPDS string,
-	turnstile TurnstileVerifier,
+	signupTickets SignupTickets,
 	pdsAdminPassword string,
 	opts ...UserServiceOption,
 ) UserService {
@@ -273,7 +279,7 @@ func NewUserService(
 		userRepo:         userRepo,
 		identityResolver: identityResolver,
 		defaultPDS:       defaultPDS,
-		turnstile:        turnstile,
+		signupTickets:    signupTickets,
 		pdsAdminPassword: pdsAdminPassword,
 		pdsAdminClient:   &http.Client{Timeout: pdsAdminCallTimeout}, // coves:allow-bare-client: pdsAdminClient talks to the AppView's own PDS from operator config
 	}
@@ -536,7 +542,7 @@ func (s *userService) RegisterAccount(ctx context.Context, req RegisterAccountRe
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("PDS returned status %d: %s", resp.StatusCode, string(body))
+		return nil, accountRefusalError(resp.StatusCode, body, req.Handle, req.Email, req.Password)
 	}
 
 	var pdsResp RegisterAccountResponse
@@ -562,32 +568,6 @@ func (s *userService) RegisterAccount(ctx context.Context, req RegisterAccountRe
 	}
 
 	return &pdsResp, nil
-}
-
-// RequestSignupToken verifies a Cloudflare Turnstile token and, on success, mints
-// a single-use PDS invite code. This endpoint does NOT validate handle/email —
-// the actual signup endpoint (social.coves.actor.signup) is the authoritative
-// place for those checks (uniqueness, lexicon constraints, PDS rules). This
-// keeps the captcha gate honest: one job, one round-trip.
-//
-// Returns ErrSignupTokenDisabled when the endpoint is unconfigured (missing
-// Turnstile secret or PDS admin password) — distinct from a captcha rejection so
-// operators see misconfiguration as a 503, not a sea of spurious 403s.
-func (s *userService) RequestSignupToken(ctx context.Context, req RequestSignupTokenRequest) (*RequestSignupTokenResponse, error) {
-	if s.turnstile == nil || s.pdsAdminPassword == "" {
-		return nil, ErrSignupTokenDisabled
-	}
-
-	if err := s.turnstile.Verify(ctx, req.TurnstileToken, req.RemoteIP); err != nil {
-		return nil, err
-	}
-
-	code, err := s.mintInviteCode(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	return &RequestSignupTokenResponse{InviteCode: code}, nil
 }
 
 // mintInviteCode calls the PDS admin createInviteCode XRPC. The literal
@@ -1169,4 +1149,37 @@ func (s *userService) GetBlueskyProfileImportDismissedAt(ctx context.Context, di
 		return nil, fmt.Errorf("reading Bluesky profile import dismissal: %w", err)
 	}
 	return dismissedAt, nil
+}
+
+// ShouldShowFirstSignIn reports whether the first-sign-in flow is shown: the
+// user is eligible and has not completed or skipped it.
+func (s *userService) ShouldShowFirstSignIn(ctx context.Context, did string) (bool, error) {
+	did = strings.TrimSpace(did)
+	if did == "" {
+		return false, &InvalidDIDError{DID: did, Reason: "DID is required"}
+	}
+	if !strings.HasPrefix(did, "did:") {
+		return false, &InvalidDIDError{DID: did, Reason: "must start with 'did:'"}
+	}
+	state, err := s.userRepo.GetFirstSignInState(ctx, did)
+	if err != nil {
+		return false, fmt.Errorf("reading first-sign-in state: %w", err)
+	}
+	return state.Eligible && state.CompletedAt == nil, nil
+}
+
+// CompleteFirstSignIn records that the user completed or skipped the
+// first-sign-in flow, keeping an existing completion.
+func (s *userService) CompleteFirstSignIn(ctx context.Context, did string) error {
+	did = strings.TrimSpace(did)
+	if did == "" {
+		return &InvalidDIDError{DID: did, Reason: "DID is required"}
+	}
+	if !strings.HasPrefix(did, "did:") {
+		return &InvalidDIDError{DID: did, Reason: "must start with 'did:'"}
+	}
+	if err := s.userRepo.SetFirstSignInCompleted(ctx, did); err != nil {
+		return fmt.Errorf("completing first sign-in: %w", err)
+	}
+	return nil
 }

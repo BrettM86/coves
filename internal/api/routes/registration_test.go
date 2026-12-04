@@ -14,9 +14,12 @@ import (
 	"Coves/internal/api/middleware"
 	"Coves/internal/atproto/oauth"
 	"Coves/internal/core/communities"
+	"Coves/internal/core/emailverification"
 	"Coves/internal/core/feedgen"
+	"Coves/internal/core/handleavailability"
 	"Coves/internal/core/media"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/signupemail"
 	"Coves/internal/core/userblocks"
 
 	indigooauth "github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -175,15 +178,30 @@ var declaredRoutes = []declaredRoute{
 	// revisiting rather than a statement that the route is free.
 	{http.MethodGet, "/xrpc/com.atproto.identity.resolveHandle", authNone, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.actor.signup", authNone, 0, false},
-	// The bot gate in front of account creation. Its budget is the whole
-	// mechanism: a Turnstile token buys one PDS invite code, so the cost of
-	// bulk-probing the handshake is whatever this number says it is.
-	{http.MethodPost, "/xrpc/social.coves.actor.requestSignupToken", authNone, 5, false},
+	// Account creation on this instance's PDS, behind a Turnstile check. Each
+	// call can create a PDS account and send an email, so this budget bounds
+	// how fast one client can do either.
+	{http.MethodPost, "/xrpc/social.coves.actor.createAccount", authNone, 5, false},
+	// RegisterSignupEmailCodeRoute — the sign-up form's email verification
+	// code. Every passing call can send an email, so it shares createAccount's budget.
+	{http.MethodPost, "/xrpc/social.coves.actor.requestSignupEmailCode", authNone, 5, false},
+	// RegisterHandleAvailabilityRoute — the sign-up form's advisory handle
+	// check. Every query that passes validation reaches the PDS, so this budget
+	// bounds how fast one client can probe it.
+	{http.MethodGet, "/xrpc/social.coves.actor.checkHandleAvailability", authNone, 60, false},
 	{http.MethodPost, "/xrpc/social.coves.actor.deleteAccount", authRequired, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.actor.updateProfile", authRequired, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.actor.importBlueskyProfile", authRequired, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.actor.dismissBlueskyProfileImport", authRequired, 0, false},
 	{http.MethodGet, "/xrpc/social.coves.actor.getBlueskyProfileImport", authRequired, 0, false},
+	// First-sign-in flow state for the signed-in account.
+	{http.MethodGet, "/xrpc/social.coves.actor.getFirstSignIn", authRequired, 0, false},
+	{http.MethodPost, "/xrpc/social.coves.actor.dismissFirstSignIn", authRequired, 0, false},
+	// RegisterEmailVerificationRoutes — send and check the signed-in account's
+	// email verification code. No route limiter: the AppView email budget spent
+	// on each request is the limiter, and confirmation sends no email.
+	{http.MethodPost, "/xrpc/social.coves.actor.requestEmailVerification", authRequired, 0, false},
+	{http.MethodPost, "/xrpc/social.coves.actor.confirmEmailVerification", authRequired, 0, false},
 
 	// RegisterMediaRoutes — social.coves.media.*
 	{http.MethodPost, "/xrpc/social.coves.media.uploadImage", authRequired, 0, false},
@@ -459,6 +477,10 @@ func (u *probeUnsealer) sawToken(token string) bool {
 // and makes a violation of it a crash rather than a quiet result.
 type unreachableUserBlockService struct{ userblocks.Service }
 
+// unreachableSignupEmailService is a non-nil signupemail.Service whose methods
+// panic if reached, for the same reason as unreachableUserBlockService.
+type unreachableSignupEmailService struct{ signupemail.Service }
+
 // builtRouter is the router plus the collaborator the classifier watches.
 type builtRouter struct {
 	mux      *chi.Mux
@@ -499,6 +521,9 @@ var theRouter = sync.OnceValue(func() builtRouter {
 		panic(err)
 	}
 	RegisterUserRoutesWithOptions(mux, &stubUserService{}, auth, indigooauth.NewClientApp(&clientConfig, nil), &UserRouteOptions{MediaPipeline: pipeline})
+	RegisterHandleAvailabilityRoute(mux, handleavailability.NewChecker("http://unused.invalid", "coves.social", http.DefaultClient))
+	RegisterSignupEmailCodeRoute(mux, unreachableSignupEmailService{})
+	RegisterEmailVerificationRoutes(mux, emailverification.NewService(nil, nil, nil, nil, nil, ""), auth)
 	RegisterCommunityRoutes(mux, nil, nil, auth, communities.CreationAnyone, moderation.NewAllowlistAuthority(nil))
 	RegisterPostRoutes(mux, nil, nil, nil, auth, auth, moderation.NewAllowlistAuthority(nil), "did:plc:testinstance")
 	RegisterVoteRoutes(mux, nil, auth)
@@ -797,7 +822,7 @@ func TestRoutes_GuardsMatchTheDeclaration(t *testing.T) {
 //
 // A limiter whose number has drifted is worse than no limiter, because the
 // route looks protected. The two numbers that matter most are the smallest:
-// requestSignupToken at 5, which is the cost of probing the bot gate, and the
+// createAccount at 5, which is the cost of probing the bot gate, and the
 // OAuth login family at 10, which is the cost of a credential-stuffing attempt.
 func TestRoutes_BudgetsMatchTheDeclaration(t *testing.T) {
 	t.Parallel()

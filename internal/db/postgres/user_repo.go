@@ -11,6 +11,7 @@ import (
 
 	"Coves/internal/atproto/embedblobs"
 	"Coves/internal/core/communities"
+	"Coves/internal/core/emailverification"
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/users"
 	"Coves/internal/validation"
@@ -114,12 +115,14 @@ func (r *postgresUserRepo) Create(ctx context.Context, user *users.User) (*users
 // GetByDID retrieves a user by their DID
 func (r *postgresUserRepo) GetByDID(ctx context.Context, did string) (*users.User, error) {
 	user := &users.User{}
-	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source FROM users WHERE did = $1`
+	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source, terms_version, terms_accepted_at FROM users WHERE did = $1`
 
-	var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware sql.NullString
+	var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware, termsVersion sql.NullString
+	var termsAcceptedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, did).
 		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
-			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource)
+			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource,
+			&termsVersion, &termsAcceptedAt)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, users.ErrUserNotFound
@@ -128,6 +131,11 @@ func (r *postgresUserRepo) GetByDID(ctx context.Context, did string) (*users.Use
 		return nil, fmt.Errorf("failed to get user by DID: %w", err)
 	}
 
+	user.TermsVersion = termsVersion.String
+	if termsAcceptedAt.Valid {
+		acceptedAt := termsAcceptedAt.Time
+		user.TermsAcceptedAt = &acceptedAt
+	}
 	user.DisplayName = displayName.String
 	user.Description = description.String
 	user.AvatarCID = avatarCID.String
@@ -503,6 +511,14 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	// 2. Delete OAuth requests (explicit DELETE)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_requests WHERE did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete oauth_requests for did=%s: %w", did, err)
+	}
+
+	// 2a. Delete Coves email verification state (migration 114)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_verifications WHERE did = $1`, did); err != nil {
+		return fmt.Errorf("failed to delete user_verifications for did=%s: %w", did, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM email_verification_codes WHERE did = $1`, did); err != nil {
+		return fmt.Errorf("failed to delete email_verification_codes for did=%s: %w", did, err)
 	}
 
 	// 3. Delete community subscriptions (explicit DELETE)
@@ -957,6 +973,11 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 		args = append(args, *input.OriginSoftware)
 		argNum++
 	}
+	if input.CovesProfileRecordSeenAt != nil {
+		setClauses = append(setClauses, fmt.Sprintf("coves_profile_record_seen_at = COALESCE(coves_profile_record_seen_at, $%d)", argNum))
+		args = append(args, *input.CovesProfileRecordSeenAt)
+		argNum++
+	}
 
 	// Add the DID as the final parameter for the WHERE clause
 	args = append(args, did)
@@ -1020,6 +1041,79 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 	return user, nil
 }
 
+// CreateAccountWithTerms writes a hosted account's users row with its
+// accepted terms version and time.
+//
+// The row and both terms columns are written by one upsert, so a row never
+// exists without the acceptance: a new DID is inserted as an account row, and
+// an existing row for the DID (indexed from the firehose first, or seen only
+// as an author) becomes an account row with the new handle, PDS URL and terms.
+// When emailVerified, the same transaction records the email verification at
+// acceptedAt, unless the DID has been erased.
+//
+// The erasure gate (shared erasure lock) is taken first, before the ban
+// subject lock and the users upsert: taking it after the upsert would hold
+// the users row while waiting on a Delete that holds the exclusive erasure
+// lock and waits on that row.
+func (r *postgresUserRepo) CreateAccountWithTerms(ctx context.Context, user *users.User, termsVersion string, acceptedAt time.Time, emailVerified bool) (*users.User, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("failed to start account create transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	erased, err := erasureGateTx(ctx, tx, user.DID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check account erasure: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+communities.BanSubjectLockKeySQL+`)`, user.DID); err != nil {
+		return nil, fmt.Errorf("failed to lock user DID: %w", err)
+	}
+
+	created := &users.User{}
+	var storedTermsVersion sql.NullString
+	var storedAcceptedAt sql.NullTime
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO users (did, handle, pds_url, index_source, terms_version, terms_accepted_at)
+		VALUES ($1, $2, $3, 'account', $4, $5)
+		ON CONFLICT (did) DO UPDATE SET
+			handle = EXCLUDED.handle,
+			pds_url = EXCLUDED.pds_url,
+			index_source = 'account',
+			terms_version = EXCLUDED.terms_version,
+			terms_accepted_at = EXCLUDED.terms_accepted_at,
+			updated_at = NOW()
+		RETURNING did, handle, pds_url, created_at, updated_at, index_source, terms_version, terms_accepted_at`,
+		user.DID, user.Handle, user.PDSURL, termsVersion, acceptedAt.UTC().Truncate(time.Microsecond)).
+		Scan(&created.DID, &created.Handle, &created.PDSURL, &created.CreatedAt, &created.UpdatedAt,
+			&created.IndexSource, &storedTermsVersion, &storedAcceptedAt)
+	if err != nil {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "users_handle_key" {
+			return nil, users.ErrHandleAlreadyTaken
+		}
+		return nil, fmt.Errorf("failed to write account row with terms: %w", err)
+	}
+	if emailVerified && !erased {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO user_verifications (did, method, verified_at)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (did, method) DO NOTHING`,
+			user.DID, emailverification.MethodEmail, acceptedAt.UTC()); err != nil {
+			return nil, fmt.Errorf("failed to record email verification: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit account create transaction: %w", err)
+	}
+
+	created.TermsVersion = storedTermsVersion.String
+	if storedAcceptedAt.Valid {
+		stored := storedAcceptedAt.Time
+		created.TermsAcceptedAt = &stored
+	}
+	return created, nil
+}
+
 // SetBlueskyProfileImportDismissed sets bluesky_profile_import_dismissed_at to
 // now() when it is null.
 // It returns ErrUserNotFound when no row has the DID.
@@ -1063,4 +1157,55 @@ func (r *postgresUserRepo) GetBlueskyProfileImportDismissedAt(ctx context.Contex
 		return nil, nil
 	}
 	return &dismissedAt.Time, nil
+}
+
+// GetFirstSignInState reads the first-sign-in columns for one DID.
+// It returns ErrUserNotFound when no row has the DID.
+func (r *postgresUserRepo) GetFirstSignInState(ctx context.Context, did string) (users.FirstSignInState, error) {
+	if !strings.HasPrefix(did, "did:") {
+		return users.FirstSignInState{}, &users.InvalidDIDError{DID: did, Reason: "must start with 'did:'"}
+	}
+
+	var eligible bool
+	var completedAt sql.NullTime
+	err := r.db.QueryRowContext(ctx,
+		`SELECT first_sign_in_eligible, first_sign_in_completed_at FROM users WHERE did = $1`, did).
+		Scan(&eligible, &completedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return users.FirstSignInState{}, users.ErrUserNotFound
+	}
+	if err != nil {
+		return users.FirstSignInState{}, fmt.Errorf("failed to get first-sign-in state for did=%s: %w", did, err)
+	}
+	state := users.FirstSignInState{Eligible: eligible}
+	if completedAt.Valid {
+		state.CompletedAt = &completedAt.Time
+	}
+	return state, nil
+}
+
+// SetFirstSignInCompleted sets first_sign_in_completed_at to now() when it is
+// null. It returns ErrUserNotFound when no row has the DID.
+func (r *postgresUserRepo) SetFirstSignInCompleted(ctx context.Context, did string) error {
+	if !strings.HasPrefix(did, "did:") {
+		return &users.InvalidDIDError{DID: did, Reason: "must start with 'did:'"}
+	}
+
+	// COALESCE keeps an existing completion, and still matches the row so a
+	// missing user is distinguishable from an already-completed one.
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE users
+		SET first_sign_in_completed_at = COALESCE(first_sign_in_completed_at, NOW())
+		WHERE did = $1`, did)
+	if err != nil {
+		return fmt.Errorf("failed to set first-sign-in completion for did=%s: %w", did, err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to check first-sign-in completion for did=%s: %w", did, err)
+	}
+	if rowsAffected == 0 {
+		return users.ErrUserNotFound
+	}
+	return nil
 }

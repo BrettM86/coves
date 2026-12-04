@@ -23,6 +23,14 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	var existingCommunities int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM communities`).Scan(&existingCommunities))
 	require.Zero(t, existingCommunities, "the cloned database must contain no communities")
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
@@ -197,6 +205,14 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	require.Equal(t, oldUpdated, updated.UTC().Format(time.RFC3339))
 	firstRun := referencesSnapshot()
 	require.NotEqual(t, "[]", firstRun)
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
@@ -290,6 +306,14 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 
 func TestCommunityBlobReferencesBackfill064_PagesPastCommunitiesWithoutImages(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
+	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
+	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),
+		"112 (users first sign-in state) must be rolled back first")
+	require.EqualValues(t, 111, testkit.MigrateDownOne(t, db, 111),
+		"111 (users coves profile record seen) must be rolled back first")
+	require.EqualValues(t, 110, testkit.MigrateDownOne(t, db, 110),
+		"110 (signup terms and email budget) must be rolled back first")
 	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
