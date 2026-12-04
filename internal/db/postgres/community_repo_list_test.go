@@ -231,3 +231,77 @@ func TestCommunityRepo_ListVisibilityFilter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{public.Name, unlisted.Name}, namesOf(listed))
 }
+
+func TestCommunityRepo_ListOffsetPaginationReturnsEveryTiedCommunityOnce(t *testing.T) {
+	t.Parallel()
+
+	// Every sort key ties: one name, one creation time, no subscribers, no
+	// posts. Only DID and handle are unique, so the listing must still put the
+	// ties in one stable order, or offset pages repeat some communities and
+	// skip others.
+	db := testkit.DB(t)
+	repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+	createdAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	const communityCount = 40
+	seeded := make([]string, 0, communityCount)
+	for i := 0; i < communityCount; i++ {
+		did := fmt.Sprintf("did:plc:listtie%02d", i)
+		_, err := repo.Create(context.Background(), &communities.Community{
+			DID:                    did,
+			Handle:                 fmt.Sprintf("c-tie%02d.coves.social", i),
+			Name:                   "tied",
+			DisplayName:            "tied",
+			OwnerDID:               did,
+			CreatedByDID:           "did:plc:lister",
+			HostedByDID:            "did:web:coves.social",
+			Visibility:             "public",
+			AllowExternalDiscovery: true,
+			CreatedAt:              createdAt,
+			UpdatedAt:              createdAt,
+			RecordURI:              "at://" + did + "/social.coves.community.profile/self",
+		})
+		require.NoErrorf(t, err, "seeding community %s", did)
+		seeded = append(seeded, did)
+	}
+
+	const pageSize = 3
+	for _, sort := range []string{"popular", "active", "new", "alphabetical", ""} {
+		t.Run("sort="+sort, func(t *testing.T) {
+			var collected []string
+			for offset := 0; ; offset += pageSize {
+				require.LessOrEqualf(t, offset, 2*communityCount, "pagination did not terminate")
+				page, err := repo.List(context.Background(), communities.ListCommunitiesRequest{
+					Limit:  pageSize,
+					Offset: offset,
+					Sort:   sort,
+				})
+				require.NoError(t, err)
+				for _, c := range page {
+					collected = append(collected, c.DID)
+				}
+				if len(page) < pageSize {
+					break
+				}
+			}
+
+			seen := map[string]int{}
+			var duplicated []string
+			for _, did := range collected {
+				seen[did]++
+				if seen[did] == 2 {
+					duplicated = append(duplicated, did)
+				}
+			}
+			var missing []string
+			for _, did := range seeded {
+				if seen[did] == 0 {
+					missing = append(missing, did)
+				}
+			}
+			assert.Emptyf(t, duplicated, "communities returned on more than one page")
+			assert.Emptyf(t, missing, "communities never returned on any page")
+			assert.ElementsMatch(t, seeded, collected)
+		})
+	}
+}

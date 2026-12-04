@@ -926,7 +926,7 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 		sortOrder = "DESC"
 	}
 
-	// Get communities with pagination
+	// Get communities with pagination. c.id is a unique tiebreaker so OFFSET pages never overlap or skip tied rows.
 	query := fmt.Sprintf(`
 		SELECT c.id, c.did, c.handle, c.name, c.display_name, c.description, c.description_facets,
 			c.avatar_cid, c.banner_cid, c.owner_did, c.created_by_did, c.hosted_by_did,
@@ -938,7 +938,7 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 		FROM communities c
 		%s
 		%s
-		ORDER BY %s %s
+		ORDER BY %s %s, c.id ASC
 		LIMIT $%d OFFSET $%d`,
 		joinClause, whereClause, sortColumn, sortOrder, argCount, argCount+1)
 
