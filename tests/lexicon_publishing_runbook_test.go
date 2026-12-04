@@ -144,7 +144,6 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 		"moderation/listAppeals.json",
 		"moderation/denyAppeal.json",
 		"community/rules.json",
-		"community/moderator.json",
 	}
 	heldBackSet := make(map[string]struct{}, len(heldBackPaths))
 	for _, path := range heldBackPaths {

@@ -164,7 +164,8 @@ the community ban record `moderation/ban.json`, which Coves moderators (through
 `community.banAccount`) and Tidepool write to a community's repo and the
 AppView indexes;
 once the media release below runs, `media/uploadImage.json`; and, once the
-community roster release below runs, `community/getModerators.json`,
+community roster release below runs, the role record
+`community/moderator.json`, `community/getModerators.json`,
 `community/getActorRoles.json`, `moderation/getCommunityState.json` and the
 two roster procedures `community/resignModerator.json` and
 `community/removeModerator.json`, with the invitation schemas
@@ -193,10 +194,9 @@ Additive change awaiting publication: `community/removal.json`,
 Removal and ban records written through the community moderation procedures
 carry it; instance-authority and automatic removal and ban writes leave it out.
 Role records carry it on creation, invitation accepts, both records of an
-ownership transfer and owner back-fill. Step 2's `--update` republish
-of `community/removal.json` carries it, and `moderation/ban.json` has the field
-at its first publish in step 3e. Neither has run. `community/moderator.json`
-is held back (below) and has the field at its first publish.
+ownership transfer and owner back-fill. `community/removal.json` was republished with
+it on 2026-12-04. `moderation/ban.json` has the field at its first publish in
+step 3e, and `community/moderator.json` at its first publish in step 6.
 
 Held back, because the governance and tribunal design has not landed. Paths
 are relative to `internal/atproto/lexicon/social/coves/`, and the test fails if
@@ -206,9 +206,6 @@ a publish command names any of them:
 - `moderation/tribunalVote.json`
 - `moderation/vote.json`
 - `community/rules.json`
-- `community/moderator.json` (redesigned for the community roster: a record in
-  the community's repo at the subject's derived key, carrying `subject`, `role`,
-  `createdAt` and the optional `moderator`; awaiting publication)
 
 Also held back: the content classifier review, operations and metrics
 endpoints, which only this instance's admins call
@@ -229,9 +226,8 @@ instance's admins call:
 
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.
-`community/rules.json` and `community/moderator.json` share the published
-`community` authority, so only the explicit file list keeps them off the
-network.
+`community/rules.json` shares the published `community` authority, so only the
+explicit file list keeps it off the network.
 
 ## Publishing identity and DNS delegation
 
@@ -449,12 +445,14 @@ goat lex resolve social.coves.media.uploadImage
 #    procedures and query (a moderator bans or unbans an account, and lists
 #    the community's bans), and the report queue query and procedure (a
 #    moderator lists the community's reported posts and comments, and
-#    dismisses an entry); the community.moderator record they read and
-#    write stays held back.
+#    dismisses an entry); and the community.moderator role record they read
+#    and write (a record in the community's repo at the subject's derived key,
+#    carrying `subject`, `role`, `createdAt` and the optional `moderator`).
 #    moderation.getCommunityState needs the _lexicon.moderation DNS authority
 #    from step 3a first, so run this step after step 3a. The invitation
 #    schemas reference community.defs#invitationView, which step 2 publishes.
 goat lex publish \
+  internal/atproto/lexicon/social/coves/community/moderator.json \
   internal/atproto/lexicon/social/coves/community/getModerators.json \
   internal/atproto/lexicon/social/coves/community/getActorRoles.json \
   internal/atproto/lexicon/social/coves/moderation/getCommunityState.json \
@@ -511,10 +509,12 @@ still refuses them in a publish command.
 deleted stays live until it is explicitly removed with
 `goat lex unpublish <nsid>`. A 2026-07 directory sweep published three schemas
 that should not be live: `social.coves.community.post.search` (never served,
-replaced by `feed.searchPosts`), and the held-back `community.rules` and
-`community.moderator`. All three were unpublished; as of 2026-10-06 none of
-them resolves. If `goat lex resolve` ever succeeds for one of them, unpublish
-it again.
+replaced by `feed.searchPosts`), the held-back `community.rules`, and the
+pre-redesign `community.moderator`. All three were unpublished; as of
+2026-10-06 none of them resolved. `community.rules` and `post.search` must stay
+unpublished; if `goat lex resolve` ever succeeds for one of them, unpublish it
+again. The redesigned `community.moderator` role record is published in
+step 6.
 
 `social.coves.feed.getAll` and `social.coves.feed.getCommunity` were published
 with no route and their files are deleted; `social.coves.feed.getFeed`
