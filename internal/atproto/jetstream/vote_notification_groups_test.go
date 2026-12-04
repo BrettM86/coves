@@ -346,8 +346,9 @@ func TestVoteConsumer_UpvoteGroupRecipientEligibility(t *testing.T) {
 	}
 }
 
-// Q4: an aggregator or erased voter gives no group, while the vote itself is
-// still indexed and counted. An eligible voter on the same post is the control.
+// Q4: an aggregator or erased voter gives no group. An aggregator's vote is
+// still indexed and counted; an erased voter's vote is dropped (no row, no
+// count). An eligible voter on the same post is the control.
 func TestVoteConsumer_UpvoteGroupVoterEligibility(t *testing.T) {
 	t.Parallel()
 	for _, gate := range []string{"aggregator", "erased"} {
@@ -367,10 +368,19 @@ func TestVoteConsumer_UpvoteGroupVoterEligibility(t *testing.T) {
 			require.NoError(t, err)
 			consumer := fixture.consumer()
 			t.Run("suppressed", func(t *testing.T) {
-				deliverGroupVote(t, consumer, voter, fixture.post, "up", fixture.createdAt)
-				require.Equal(t, 1, readSubjectCounts(t, fixture.db,
+				wantUpvotes := 1
+				if gate == "erased" {
+					event := upvoteGroupEvent(voter, fixture.post, "up", fixture.createdAt, testkit.TID())
+					require.NoError(t, consumer.HandleEvent(context.Background(), event))
+					require.Zero(t, countRows(t, fixture.db, `SELECT count(*) FROM votes WHERE uri = $1`,
+						"at://"+voter+"/social.coves.feed.vote/"+event.Commit.RKey), "the erased voter's vote must not be indexed")
+					wantUpvotes = 0
+				} else {
+					deliverGroupVote(t, consumer, voter, fixture.post, "up", fixture.createdAt)
+				}
+				require.Equal(t, wantUpvotes, readSubjectCounts(t, fixture.db,
 					`SELECT upvote_count, downvote_count, score FROM posts WHERE uri = $1`, fixture.post).Upvotes,
-					"the %s voter's vote must still be counted", gate)
+					"the %s voter's vote count", gate)
 				require.Zero(t, groupCount(t, fixture.db, fixture.author, fixture.post),
 					"an %s voter must not create a group", gate)
 			})

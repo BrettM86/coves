@@ -208,13 +208,14 @@ func TestVoteConsumer_UpvoteGroupMaintenanceErasedVoter(t *testing.T) {
 			laterURI := "at://" + voter + "/social.coves.feed.vote/" + later.Commit.RKey
 			require.NotEqual(t, originalURI, laterURI, "the later vote must use a new record key")
 			require.NoError(t, consumer.HandleEvent(context.Background(), later))
-			require.Equal(t, 1, countRows(t, fixture.db, `SELECT count(*) FROM votes
-				WHERE uri = $1 AND voter_did = $2 AND subject_uri = $3 AND direction = $4 AND deleted_at IS NULL`,
-				laterURI, voter, fixture.post, direction), "the erased voter's later vote must be accepted")
+			require.Zero(t, countRows(t, fixture.db, `SELECT count(*) FROM votes WHERE uri = $1`, laterURI),
+				"the erased voter's later vote must be dropped, regardless of direction")
 			require.Equal(t, 1, countRows(t, fixture.db, `SELECT count(*) FROM jetstream_record_revs
 				WHERE record_uri = $1 AND rev = $2`, laterURI, revB), "the new record's newer rev must be claimed")
-			require.Zero(t, groupCount(t, fixture.db, fixture.author, fixture.post),
-				"group deleted: A's later vote is not qualifying after erasure, regardless of direction")
+			// The dropped vote runs no fan-out, so the now-empty group is left for
+			// the read rule and the empty-group sweep.
+			require.Equal(t, 1, countRows(t, fixture.db, `SELECT count(*) FROM notifications WHERE id = $1`, groupID),
+				"the dropped vote must not maintain the group")
 		})
 	}
 }
@@ -543,8 +544,12 @@ func TestVoteConsumer_UpvoteGroupMaintenanceReplacementDeleteFirstWaitsOnErasure
 	require.Equal(t, 1, countRows(t, fixture.db, `SELECT count(*) FROM deleted_accounts WHERE did = $1`, voter))
 	require.Zero(t, countRows(t, fixture.db, `SELECT count(*) FROM votes WHERE uri = $1`, oldURI),
 		"A's upvote must be hard-deleted by the fixture erasure")
-	exists, active := voteRowState(t, fixture.db, replacementURI)
-	require.True(t, exists && active, "the replacement must finish indexing after the erasure lock is released")
-	require.Zero(t, groupCount(t, fixture.db, fixture.author, fixture.post),
-		"A is erased and has no qualifying upvote, so the old group must be deleted")
+	require.Zero(t, countRows(t, fixture.db, `SELECT count(*) FROM votes WHERE uri = $1`, replacementURI),
+		"the replacement must be dropped once the erasure lock is released and A's marker is visible")
+	require.Equal(t, 1, countRows(t, fixture.db, `SELECT count(*) FROM jetstream_record_revs WHERE record_uri = $1`, replacementURI),
+		"the dropped replacement's rev must still be claimed")
+	// The dropped replacement runs no fan-out, so the now-empty group is left for
+	// the read rule and the empty-group sweep.
+	require.Equal(t, 1, groupCount(t, fixture.db, fixture.author, fixture.post),
+		"the dropped replacement must not maintain the group")
 }

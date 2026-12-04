@@ -14,6 +14,7 @@ import (
 	"Coves/internal/core/posts"
 	"Coves/internal/core/users"
 	"Coves/internal/core/votes"
+	"Coves/internal/db/postgres"
 )
 
 // A vote names its subject by AT-URI and nothing else, so the collection segment
@@ -45,8 +46,8 @@ type VoteEventConsumer struct {
 	voteRepo    votes.Repository
 	userService users.UserService
 	db          *sql.DB // Direct DB access for atomic vote count updates
-	// deletedAccounts gates votes whose SUBJECT lives in an erased account's
-	// repo. nil means no gate.
+	// deletedAccounts gates votes cast by an erased account, or whose SUBJECT
+	// lives in one. nil means no gate (notifications' gate still covers voters).
 	deletedAccounts DeletedAccountLookup
 	// notifications writes upvote groups inside the index transaction; nil disables them.
 	notifications notifications.Repository
@@ -64,9 +65,9 @@ type VoteEventConsumer struct {
 // VoteEventConsumerOption configures optional VoteEventConsumer behaviour.
 type VoteEventConsumerOption func(*VoteEventConsumer)
 
-// WithVoteDeletedAccounts installs the erased-account gate for vote subjects.
-// Without it no gate runs, and a vote naming an erased account's post is
-// treated as an ordinary not-yet-indexed subject.
+// WithVoteDeletedAccounts installs the erased-account gate for vote voters and
+// subjects. Without it no subject gate runs, and a vote naming an erased
+// account's post is treated as an ordinary not-yet-indexed subject.
 func WithVoteDeletedAccounts(lookup DeletedAccountLookup) VoteEventConsumerOption {
 	return func(c *VoteEventConsumer) { c.deletedAccounts = lookup }
 }
@@ -115,7 +116,7 @@ func NewVoteEventConsumer(
 func (c *VoteEventConsumer) RevGated() bool { return true }
 
 // ErasureGated reports whether this consumer consults the erasure marker before
-// indexing a vote whose subject lives in another repo. Unlike RevGated it is not
+// indexing a vote, for its voter and for a subject in another repo. Unlike RevGated it is not
 // hardwired: the lookup arrives through WithVoteDeletedAccounts, so a wiring
 // mistake in cmd/server silently produces a consumer that treats an erased
 // account's post as an ordinary late one and indexes votes pointing into content
@@ -429,14 +430,33 @@ func (c *VoteEventConsumer) indexVoteAndUpdateCounts(ctx context.Context, vote *
 	var voterErased bool
 	if c.notifications != nil {
 		// Lock before touching votes, posts or comments: waiting for the shared
-		// erasure lock while holding a content row could deadlock with Delete. An
-		// erased voter's vote is still indexed; fan-out determines eligibility
-		// from this gate's answer, which the lock keeps true for the transaction,
-		// and performs upvote-group maintenance under this lock.
+		// erasure lock while holding a content row could deadlock with Delete.
+		// The lock keeps this answer true for the transaction, and fan-out does
+		// upvote-group maintenance under it.
 		voterErased, err = c.notifications.ErasureGateTx(ctx, tx, vote.VoterDID)
 		if err != nil {
 			return false, fmt.Errorf("check vote voter erasure before indexing: %w", err)
 		}
+	} else if c.deletedAccounts != nil {
+		// Same lock and ordering as ErasureGateTx. The marker read follows the
+		// lock wait in its own statement, so it sees a deletion that committed
+		// while this transaction waited.
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared("+postgres.ErasureLockKeySQL+")", vote.VoterDID); err != nil {
+			return false, fmt.Errorf("lock vote voter against erasure: %w", err)
+		}
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM deleted_accounts WHERE did = $1)`, vote.VoterDID).Scan(&voterErased); err != nil {
+			return false, fmt.Errorf("check vote voter erasure before indexing: %w", err)
+		}
+	}
+	// An erased voter's vote is dropped like a vote on a deleted subject: no
+	// row, no count change, and the commit keeps the rev advance as a tombstone.
+	if voterErased {
+		if commitErr := tx.Commit(); commitErr != nil {
+			return false, fmt.Errorf("failed to commit transaction: %w", commitErr)
+		}
+		log.Printf("Dropped vote by erased account: %s (%s on %s)", vote.URI, vote.Direction, vote.SubjectURI)
+		return false, nil
 	}
 	// The ban subject lock is held from before the index order is drawn below
 	// until commit, so a concurrent ban or unban of the voter commits on one
