@@ -221,14 +221,9 @@ func (r *postgresAdminReportRepo) ListByStatus(ctx context.Context, status strin
 	return reports, nil
 }
 
-// UpdateStatus updates a report's status and resolution details
-// Sets resolved_by, resolution_notes, and resolved_at when resolving or dismissing
-//
-// KNOWN DEFECT: the non-terminal branch touches status alone, so resolved_by,
-// resolution_notes and resolved_at survive a move back to "open". The row then
-// reads as an open report resolved by someone at a specific time, and any
-// time-to-resolution metric counts it as closed
-// (see TestAdminReportRepo_ReopeningKeepsTheStaleResolution).
+// UpdateStatus updates a report's status and resolution details.
+// Resolving or dismissing sets resolved_by, resolution_notes and resolved_at;
+// any other status (e.g. reopening to "open" or "reviewing") clears them.
 func (r *postgresAdminReportRepo) UpdateStatus(ctx context.Context, id int64, status, resolvedBy, notes string) error {
 	var query string
 	var args []interface{}
@@ -245,10 +240,14 @@ func (r *postgresAdminReportRepo) UpdateStatus(ctx context.Context, id int64, st
 		`
 		args = []interface{}{status, resolvedBy, notes, time.Now(), id}
 	} else {
-		// For other status changes (e.g., open -> reviewing), don't set resolution fields
+		// Non-terminal statuses carry no resolution, so clear any left from an
+		// earlier resolve or dismiss
 		query = `
 			UPDATE admin_reports
-			SET status = $1
+			SET status = $1,
+				resolved_by = NULL,
+				resolution_notes = NULL,
+				resolved_at = NULL
 			WHERE id = $2
 		`
 		args = []interface{}{status, id}

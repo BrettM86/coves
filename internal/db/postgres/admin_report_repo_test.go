@@ -595,45 +595,45 @@ func TestAdminReportRepo_UpdateStatus(t *testing.T) {
 	})
 }
 
-// TestAdminReportRepo_ReopeningKeepsTheStaleResolution pins a lost-update
-// hazard in the status machine.
-//
-// KNOWN DEFECT: UpdateStatus only writes the resolution columns on the way IN
-// to resolved/dismissed. Moving a report back to open or reviewing takes the
-// short branch, which touches status alone — so resolved_by, resolution_notes
-// and resolved_at survive the reopen. The row then reads as an open report that
-// was resolved by someone at a particular time, and any admin view rendering
-// "resolved by X" from a non-NULL column shows a resolution for a report that
-// is back in the queue.
-//
-// The correct behaviour is to NULL the three columns when leaving a terminal
-// status.
-func TestAdminReportRepo_ReopeningKeepsTheStaleResolution(t *testing.T) {
+// TestAdminReportRepo_ReopeningClearsTheResolution checks that moving a
+// resolved or dismissed report back to a non-terminal status NULLs
+// resolved_by, resolution_notes and resolved_at.
+func TestAdminReportRepo_ReopeningClearsTheResolution(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	repo, _ := adminReportRepoAndDB(t)
 
-	report := adminReportFixture(t)
-	require.NoError(t, repo.Create(ctx, report))
-	require.NoError(t, repo.UpdateStatus(ctx, report.ID,
-		string(adminreports.StatusResolved), "did:plc:admin00000007", "closed in error"))
+	cases := []struct {
+		name     string
+		terminal adminreports.Status
+		reopened adminreports.Status
+		want     string
+	}{
+		{name: "resolved to open", terminal: adminreports.StatusResolved, reopened: adminreports.StatusOpen, want: "open"},
+		{name: "dismissed to reviewing", terminal: adminreports.StatusDismissed, reopened: adminreports.StatusReviewing, want: "reviewing"},
+	}
 
-	require.NoError(t, repo.UpdateStatus(ctx, report.ID, string(adminreports.StatusOpen), "", ""))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			repo, _ := adminReportRepoAndDB(t)
 
-	reopened, err := repo.ListByStatus(ctx, string(adminreports.StatusOpen), 10, 0)
-	require.NoError(t, err)
-	require.Len(t, reopened, 1)
+			report := adminReportFixture(t)
+			require.NoError(t, repo.Create(ctx, report))
+			require.NoError(t, repo.UpdateStatus(ctx, report.ID,
+				string(tc.terminal), "did:plc:admin00000007", "closed in error"))
 
-	require.NotNil(t, reopened[0].ResolvedBy,
-		"IF THIS FAILED (issue 2026-07-31-admin-report-reopen-keeps-stale-resolution.md), reopening now clears resolved_by and the defect is FIXED — assert nil for "+
-			"all three resolution columns and delete this pin")
-	assert.Equal(t, "did:plc:admin00000007", *reopened[0].ResolvedBy,
-		"an open report still names the admin who resolved it")
-	require.NotNil(t, reopened[0].ResolutionNotes)
-	assert.Equal(t, "closed in error", *reopened[0].ResolutionNotes)
-	assert.NotNil(t, reopened[0].ResolvedAt,
-		"and still carries a resolution time, so 'time to resolution' counts this report as closed "+
-			"while it sits in the open queue")
+			require.NoError(t, repo.UpdateStatus(ctx, report.ID, string(tc.reopened), "", ""))
+
+			reopened, err := repo.ListByStatus(ctx, string(tc.reopened), 10, 0)
+			require.NoError(t, err)
+			require.Len(t, reopened, 1)
+			assert.Equal(t, report.ID, reopened[0].ID)
+			assert.Equal(t, tc.want, string(reopened[0].Status))
+			assert.Nil(t, reopened[0].ResolvedBy, "a reopened report must not name a resolver")
+			assert.Nil(t, reopened[0].ResolutionNotes, "a reopened report must not carry resolution notes")
+			assert.Nil(t, reopened[0].ResolvedAt, "a reopened report must not carry a resolution time")
+		})
+	}
 }
 
 // TestAdminReportRepo_ExtractPQError covers the classifier both error-mapping
