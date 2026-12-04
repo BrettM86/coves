@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	covesLexicon "Coves/internal/atproto/lexicon"
+
 	lexicon "github.com/bluesky-social/indigo/atproto/lexicon"
 )
 
@@ -171,32 +173,16 @@ func TestLexiconDefinitionOnlySchemas(t *testing.T) {
 	t.Logf("Resolved %d definitions across %d definition-only lexicons", resolved, definitionOnly)
 }
 
+// TestLexiconCrossReferences requires every ref and refs value in the published
+// schema tree to resolve, with no hand-maintained list of refs to check.
 func TestLexiconCrossReferences(t *testing.T) {
-	// Create a new catalog
 	catalog := lexicon.NewBaseCatalog()
-
-	// Load all schemas
-	if err := catalog.LoadDirectory("../internal/atproto/lexicon"); err != nil {
+	if err := catalog.LoadDirectory(lexiconDir); err != nil {
 		t.Fatalf("Failed to load lexicon schemas: %v", err)
 	}
 
-	// Test specific cross-references that should work
-	crossRefs := map[string]string{
-		"social.coves.richtext.facet#byteSlice":      "byteSlice definition in facet schema",
-		"social.coves.community.rules#rule":          "rule definition in community rules",
-		"social.coves.actor.defs#profileView":        "profileView definition in actor defs",
-		"social.coves.actor.defs#profileStats":       "profileStats definition in actor defs",
-		"social.coves.actor.defs#viewerState":        "viewerState definition in actor defs",
-		"social.coves.community.defs#communityView":  "communityView definition in community defs",
-		"social.coves.community.defs#communityStats": "communityStats definition in community defs",
-	}
-
-	for ref, description := range crossRefs {
-		t.Run(ref, func(t *testing.T) {
-			if _, err := catalog.Resolve(ref); err != nil {
-				t.Errorf("Failed to resolve cross-reference %s (%s): %v", ref, description, err)
-			}
-		})
+	if err := covesLexicon.ValidateCrossReferences(os.DirFS(lexiconDir), catalog); err != nil {
+		t.Fatalf("Lexicon cross-references do not resolve: %v", err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	covesLexicon "Coves/internal/atproto/lexicon"
 	"Coves/internal/validation"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -53,7 +54,7 @@ func main() {
 	}
 
 	// Validate cross-references between schemas
-	if err := validateCrossReferences(catalog, *verbose); err != nil {
+	if err := validateCrossReferences(catalog, *schemaPath, *verbose); err != nil {
 		log.Fatalf("Cross-reference validation failed: %v", err)
 	}
 
@@ -453,69 +454,14 @@ func isRecordSchema(catalog lexicon.Catalog, ref string) bool {
 	return isRecord
 }
 
-// validateCrossReferences validates that all schema references resolve correctly
-func validateCrossReferences(catalog *lexicon.BaseCatalog, verbose bool) error {
-	knownRefs := []string{
-		// Rich text facets
-		"social.coves.richtext.facet",
-		"social.coves.richtext.facet#byteSlice",
-		"social.coves.richtext.facet#mention",
-		"social.coves.richtext.facet#link",
-		"social.coves.richtext.facet#bold",
-		"social.coves.richtext.facet#italic",
-		"social.coves.richtext.facet#strikethrough",
-		"social.coves.richtext.facet#spoiler",
-
-		// Embed views
-		"social.coves.embed.external#view",
-		"social.coves.embed.external#viewExternal",
-		"social.coves.embed.post#view",
-
-		// Moderation views
-		"social.coves.moderation.defs#banView",
-
-		// Post types and views
-		"social.coves.community.post.defs#postView",
-		"social.coves.community.post.defs#authorView",
-		"social.coves.community.post.defs#communityRef",
-		"social.coves.community.post.defs#postStats",
-		"social.coves.community.post.defs#viewerState",
-		"social.coves.community.post.defs#notFoundPost",
-		"social.coves.community.post.defs#blockedPost",
-
-		// Post record types (removed - no longer exists in new structure)
-
-		// Actor definitions
-		"social.coves.actor.defs#profileView",
-		"social.coves.actor.defs#profileViewDetailed",
-		"social.coves.actor.defs#profileStats",
-		"social.coves.actor.defs#viewerState",
-
-		// Community definitions
-		"social.coves.community.defs#communityView",
-		"social.coves.community.defs#communityViewDetailed",
-		"social.coves.community.defs#communityStats",
-		"social.coves.community.defs#viewerState",
-		"social.coves.community.rules#rule",
+// validateCrossReferences checks that every ref in the schema directory resolves in the catalog.
+func validateCrossReferences(catalog *lexicon.BaseCatalog, schemaPath string, verbose bool) error {
+	if err := covesLexicon.ValidateCrossReferences(os.DirFS(schemaPath), catalog); err != nil {
+		return err
 	}
-
-	var errors []string
 	if verbose {
-		fmt.Println("\n🔍 Validating cross-references between schemas:")
+		fmt.Println("\n🔍 Cross-references resolved")
 	}
-
-	for _, ref := range knownRefs {
-		if _, err := catalog.Resolve(ref); err != nil {
-			errors = append(errors, fmt.Sprintf("Failed to resolve reference %s: %v", ref, err))
-		} else if verbose {
-			fmt.Printf("  ✅ %s\n", ref)
-		}
-	}
-
-	if len(errors) > 0 {
-		return fmt.Errorf("cross-reference validation failed:\n%s", strings.Join(errors, "\n"))
-	}
-
 	return nil
 }
 
