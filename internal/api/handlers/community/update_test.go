@@ -140,6 +140,21 @@ func TestUpdateHandler_OmittedFieldsStayNil(t *testing.T) {
 	assert.Nil(t, forwarded.ContentWarnings)
 }
 
+func TestUpdateHandler_EmptyContentWarningsReachTheServiceAsEmpty(t *testing.T) {
+	t.Parallel()
+
+	// An explicit empty list is how a client clears every content warning; nil
+	// means "keep the stored list". A handler that collapsed [] to nil would make
+	// clearing impossible while every other test kept passing. The absent-field
+	// half of this contract is TestUpdateHandler_OmittedFieldsStayNil.
+	forwarded, w := updatedBy(t, "did:plc:author", `{"communityDid":"did:plc:community","contentWarnings":[]}`)
+
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	require.NotNil(t, forwarded.ContentWarnings,
+		"an explicit empty contentWarnings must reach the service as a non-nil empty slice")
+	assert.Empty(t, forwarded.ContentWarnings)
+}
+
 func TestUpdateHandler_DerivesTheUpdaterFromTheSession(t *testing.T) {
 	t.Parallel()
 

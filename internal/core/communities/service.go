@@ -932,8 +932,12 @@ func (s *communityService) UpdateCommunity(ctx context.Context, req UpdateCommun
 		profile["moderationType"] = existing.ModerationType
 	}
 
-	if len(req.ContentWarnings) > 0 {
-		profile["contentWarnings"] = req.ContentWarnings
+	// nil keeps the existing warnings; a non-nil list replaces them, and an
+	// empty list clears them by omitting the field.
+	if req.ContentWarnings != nil {
+		if len(req.ContentWarnings) > 0 {
+			profile["contentWarnings"] = req.ContentWarnings
+		}
 	} else if len(existing.ContentWarnings) > 0 {
 		profile["contentWarnings"] = existing.ContentWarnings
 	}
@@ -1001,7 +1005,7 @@ func (s *communityService) UpdateCommunity(ctx context.Context, req UpdateCommun
 	if req.ModerationType != nil {
 		updated.ModerationType = *req.ModerationType
 	}
-	if len(req.ContentWarnings) > 0 {
+	if req.ContentWarnings != nil {
 		updated.ContentWarnings = req.ContentWarnings
 	}
 	updated.RecordURI = recordURI
