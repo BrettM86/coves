@@ -464,14 +464,23 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		return fmt.Errorf("failed to load stored comment for update: %w", err)
 	}
 
-	// RECENCY GUARD: a redriven (DeadLetterRedriver) or rewound update can arrive
+	// RECENCY GUARD, for rev-less events only (old dead letters, synthetic
+	// events): a redriven (DeadLetterRedriver) or rewound update can arrive
 	// AFTER a newer update was already indexed. indexed_at is the watermark of the
 	// last applied event for this row (event time, see indexedAtForEvent in
-	// post_consumer.go); an event whose time_us is not strictly newer is skipped,
-	// or a stale replay would silently revert newer content. Skipping is SUCCESS
-	// (the newer state wins) — an error would re-dead-letter an event that must
-	// never be applied. The UPDATE below repeats this comparison atomically.
-	if evTime, ok := eventTime(timeUS); ok && !storedIndexedAt.Before(evTime) {
+	// post_consumer.go); a rev-less event whose time_us is not strictly newer is
+	// skipped, or a stale replay would silently revert newer content. Skipping is
+	// SUCCESS (the newer state wins) — an error would re-dead-letter an event
+	// that must never be applied. The UPDATE below repeats this comparison
+	// atomically.
+	//
+	// An event that carries a rev is ordered by the rev gate: each Jetstream
+	// feed stamps its own time_us, so a newer-rev edit can carry an older
+	// time_us than the edit it supersedes, and comparing times would wrongly
+	// reject it. A row the gate has never ordered (no gate row, such as one
+	// indexed before rev gating) still needs the time guard, which the UPDATE
+	// below applies once the gate claim reports that.
+	if evTime, ok := eventTime(timeUS); ok && commit.Rev == "" && !storedIndexedAt.Before(evTime) {
 		log.Printf("INFO: skipping stale comment update for %s (event time %s <= last indexed %s; newer state already applied)",
 			uri, evTime.Format(time.RFC3339Nano), storedIndexedAt.Format(time.RFC3339Nano))
 		return nil
@@ -541,11 +550,15 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 	}
 
 	// Single atomic UPDATE, issued inline (mirroring post_consumer) rather than via
-	// commentRepo.Update because the consumer additionally needs the recency guard:
-	// the WHERE clause re-checks that indexed_at is strictly older than the event's
-	// time_us ($11) and the SET advances indexed_at to the event time on every
-	// applied update, so a stale redriven update can never clobber a concurrently
-	// applied newer one (the Go pre-check above only exists for clean logging).
+	// commentRepo.Update because the consumer additionally needs the recency guard.
+	// For an event the rev gate did not order ($12 false: no rev, or no gate
+	// row before this event) the WHERE clause re-checks that indexed_at
+	// is strictly older than the event's time_us ($11) and the SET moves indexed_at
+	// to the event time, so a stale redriven update can never clobber a
+	// concurrently applied newer one (the Go pre-check above only exists for clean
+	// logging). For a gate-ordered event ($12 true) the rev gate orders the write,
+	// the time condition is inert, and indexed_at only moves forward (GREATEST),
+	// keeping the watermark that rev-less stale-redrive checks use monotone.
 	// The bridged columns and inclusive score keep repo.Update's semantics: apply the
 	// incoming aggregate only when incomingAsOf ($10) is non-NULL and newer-or-equal
 	// to the stored asOf, and always recompute score from LIVE native counts so
@@ -567,8 +580,9 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 			content_labels = $6,
 			langs = $7,
 			indexed_at = CASE
-				WHEN $11::bigint > 0 THEN to_timestamp($11::bigint / 1000000.0)
-				ELSE indexed_at END,
+				WHEN $11::bigint <= 0 THEN indexed_at
+				WHEN $12::boolean THEN GREATEST(indexed_at, to_timestamp($11::bigint / 1000000.0))
+				ELSE to_timestamp($11::bigint / 1000000.0) END,
 			bridged_upvote_count = CASE
 				WHEN $10::timestamptz IS NOT NULL AND (bridged_stats_as_of IS NULL OR $10 >= bridged_stats_as_of)
 				THEN $8 ELSE bridged_upvote_count END,
@@ -591,16 +605,16 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 			FROM comments WHERE uri = $1 FOR UPDATE
 		) old
 		WHERE id = old.old_id AND deleted_at IS NULL
-		  AND ($11::bigint <= 0 OR indexed_at < to_timestamp($11::bigint / 1000000.0))
+		  AND ($12::boolean OR $11::bigint <= 0 OR indexed_at < to_timestamp($11::bigint / 1000000.0))
 		RETURNING (old.old_content IS DISTINCT FROM content OR old.old_embed IS DISTINCT FROM embed
 			OR (old.old_nsfw_self_labelled AND NOT ` + postgres.NSFWSelfLabelledSQL("comments.content_labels") + `))
 	`
 	// REV GATE + UPDATE in one transaction. The gate (strictly-newer rev wins)
-	// is the cross-feed ordering guard: the time_us recency guard in the WHERE
-	// clause below cannot reject a stale copy delivered by ANOTHER feed, because
-	// each feed stamps its own emission time — a pre-edit update replayed by the
-	// lagging bsky feed carries a NEWER time_us than the edit it would regress.
-	// Only rev, assigned by the repo itself, orders events across feeds.
+	// is the cross-feed ordering guard: time_us cannot order events across
+	// feeds, because each feed stamps its own emission time — a pre-edit update
+	// replayed by the lagging bsky feed carries a NEWER time_us than the edit it
+	// would regress, and a newer edit can carry an OLDER one. Only rev, assigned
+	// by the repo itself, orders events across feeds.
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -611,7 +625,7 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		}
 	}()
 
-	won, err := tryAdvanceRecordRev(ctx, tx, uri, commit.Rev)
+	won, revOrdered, err := claimRecordRev(ctx, tx, uri, commit.Rev)
 	if err != nil {
 		return err
 	}
@@ -670,12 +684,12 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		uri, commit.CID, commentRecord.Content,
 		facetsJSON, embedJSON, labelsJSON, pq.Array(commentRecord.Langs),
 		incomingUp, incomingDn, incomingAsOf,
-		timeUS,
+		timeUS, revOrdered,
 	).Scan(&classifiedFieldsChanged)
 
-	// The comment can be soft-deleted — or overtaken by a concurrent NEWER update
-	// (recency guard) — between the load above and this UPDATE; the WHERE guards then
-	// match no rows. Both cases are success: the row's current state supersedes this
+	// The comment can be soft-deleted — or, for an event the gate did not
+	// order, be newer than the event (recency guard) — between the load above
+	// and this UPDATE; the WHERE guards then match no rows. Both cases are success: the row's current state supersedes this
 	// event, so skip instead of erroring (an error would re-dead-letter the event).
 	// The deferred rollback also reverts the gate advance, which is the conservative
 	// choice: a replay re-evaluates against whatever state superseded this event.
@@ -728,10 +742,11 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 }
 
 // blockRejectedUpdateMedia blocks the images of a rejected comment update for
-// the commenter when the comment has an active removal. An event stale by rev
-// or by event time blocks nothing. Both guards are decided under the gate and
-// comment row locks, in the transaction that inserts the blocks, and advance
-// nothing, because the rejected content is never applied.
+// the commenter when the comment has an active removal. An event stale by rev,
+// or by event time when the gate cannot order it (no rev, or no gate row),
+// blocks nothing. Both guards are decided under the gate and comment row
+// locks, in the transaction that inserts the blocks, and advance nothing,
+// because the rejected content is never applied.
 func (c *CommentEventConsumer) blockRejectedUpdateMedia(ctx context.Context, uri, commenterDID, rev string, timeUS int64, embed map[string]interface{}) error {
 	blobCIDs := embeds.CommentImageCIDs(embed)
 	if c.mediaReconciler == nil || len(blobCIDs) == 0 {
@@ -746,7 +761,7 @@ func (c *CommentEventConsumer) blockRejectedUpdateMedia(ctx context.Context, uri
 			log.Printf("Failed to rollback transaction: %v", rollbackErr)
 		}
 	}()
-	stale, err := lockedRecordRevIsStale(ctx, tx, uri, rev)
+	stale, _, err := lockedRecordRevIsStale(ctx, tx, uri, rev)
 	if err != nil {
 		return err
 	}

@@ -377,7 +377,7 @@ func TestCommentConsumer_MentionEdit_ActivationUsesStoredCreatedAt(t *testing.T)
 
 func TestCommentConsumer_MentionEdit_NonqualifyingUpdates(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"older revision", "older event time", "already deleted", "concurrent delete", "concurrent recency loss"} {
+	for _, name := range []string{"older revision", "rev-less older event time", "already deleted", "concurrent delete", "rev-less concurrent recency loss"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			fixture := newMentionEditFixture(t)
@@ -397,7 +397,8 @@ func TestCommentConsumer_MentionEdit_NonqualifyingUpdates(t *testing.T) {
 				event.Commit.Rev = revA
 				require.Less(t, event.Commit.Rev, fixture.revision)
 				require.NoError(t, fixture.consumer.HandleEvent(ctx, event))
-			case "older event time":
+			case "rev-less older event time":
+				event.Commit.Rev = ""
 				event.TimeUS = time.Now().Add(-time.Hour).UnixMicro()
 				require.NoError(t, fixture.consumer.HandleEvent(ctx, event))
 			case "already deleted":
@@ -408,7 +409,7 @@ func TestCommentConsumer_MentionEdit_NonqualifyingUpdates(t *testing.T) {
 				event.Commit.Rev = testkit.TID()
 				require.Less(t, revision, event.Commit.Rev)
 				require.NoError(t, fixture.consumer.HandleEvent(ctx, event))
-			case "concurrent delete", "concurrent recency loss":
+			case "concurrent delete", "rev-less concurrent recency loss":
 				results := make(chan error, 1)
 				started := false
 				finished := false
@@ -417,6 +418,9 @@ func TestCommentConsumer_MentionEdit_NonqualifyingUpdates(t *testing.T) {
 						commentErasureResult(t, ctx, results, "HandleEvent(update) after fixture rollback")
 					}
 				})
+				if name == "rev-less concurrent recency loss" {
+					event.Commit.Rev = ""
+				}
 				transaction, processID := mentionEditRowTransaction(t, ctx, fixture.gate.db)
 				if name == "concurrent delete" {
 					_, err := transaction.ExecContext(ctx, `UPDATE comments SET deleted_at = now() WHERE uri = $1`, fixture.uri)
@@ -431,7 +435,7 @@ func TestCommentConsumer_MentionEdit_NonqualifyingUpdates(t *testing.T) {
 				require.NoError(t, transaction.Commit())
 				commentErasureResult(t, ctx, results, "HandleEvent(update)")
 				finished = true
-				if name == "concurrent recency loss" {
+				if name == "rev-less concurrent recency loss" {
 					var content string
 					require.NoError(t, fixture.gate.db.QueryRow(`SELECT content FROM comments WHERE uri = $1`, fixture.uri).Scan(&content))
 					assert.Equal(t, contentBefore, content, "zero-row update preserves original content")

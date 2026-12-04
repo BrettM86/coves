@@ -60,24 +60,37 @@ type revGateQuerier interface {
 // a duplicate replay or a stale cross-feed copy the caller must skip.
 // An empty rev bypasses the gate (returns true without writing).
 func tryAdvanceRecordRev(ctx context.Context, q revGateQuerier, uri, rev string) (bool, error) {
+	won, _, err := claimRecordRev(ctx, q, uri, rev)
+	return won, err
+}
+
+// claimRecordRev is tryAdvanceRecordRev that also reports whether a gate row
+// existed before this claim. A won claim with no prior row means the rev gate
+// has ordered nothing for this record yet (a row indexed without a rev, such
+// as the acceptance direct fetch, or one indexed before rev gating), so the
+// caller must still order the event by event time. An empty rev bypasses the
+// gate and reports no prior row.
+func claimRecordRev(ctx context.Context, q revGateQuerier, uri, rev string) (won, hadPriorGateRow bool, err error) {
 	if rev == "" {
-		return true, nil
+		return true, false, nil
 	}
-	result, err := q.ExecContext(ctx, `
+	// xmax is zero on a freshly inserted row and non-zero on a row the
+	// ON CONFLICT branch updated. A conflict whose WHERE is false returns no row.
+	err = q.QueryRowContext(ctx, `
 		INSERT INTO jetstream_record_revs (record_uri, rev)
 		VALUES ($1, $2)
 		ON CONFLICT (record_uri) DO UPDATE
 		SET rev = EXCLUDED.rev, updated_at = NOW()
 		WHERE jetstream_record_revs.rev < EXCLUDED.rev
-	`, uri, rev)
-	if err != nil {
-		return false, fmt.Errorf("failed to advance record rev for %s: %w", uri, err)
+		RETURNING (xmax <> 0)
+	`, uri, rev).Scan(&hadPriorGateRow)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, true, nil
 	}
-	rows, err := result.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("failed to check record rev advance for %s: %w", uri, err)
+		return false, false, fmt.Errorf("failed to advance record rev for %s: %w", uri, err)
 	}
-	return rows > 0, nil
+	return true, hadPriorGateRow, nil
 }
 
 // recordRevIsStale reports whether the stored rev for the record URI is
@@ -104,22 +117,22 @@ func recordRevIsStale(ctx context.Context, q revGateQuerier, uri, rev string) (b
 // ends. A same-record event's tryAdvanceRecordRev waits on that lock, so no
 // newer event can commit between this answer and tx's commit. It advances
 // nothing. With no gate row there is nothing to lock and the event is not
-// stale.
-func lockedRecordRevIsStale(ctx context.Context, tx *sql.Tx, uri, rev string) (bool, error) {
+// stale; gateRowFound reports whether a gate row existed, so the caller can
+// fall back to event time for a record the gate has never ordered.
+func lockedRecordRevIsStale(ctx context.Context, tx *sql.Tx, uri, rev string) (stale, gateRowFound bool, err error) {
 	if rev == "" {
-		return false, nil
+		return false, false, nil
 	}
-	var stale bool
-	err := tx.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT rev >= $2 FROM jetstream_record_revs WHERE record_uri = $1 FOR UPDATE`, uri, rev,
 	).Scan(&stale)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("failed to lock record rev for %s: %w", uri, err)
+		return false, false, fmt.Errorf("failed to lock record rev for %s: %w", uri, err)
 	}
-	return stale, nil
+	return stale, true, nil
 }
 
 // logSkippedStaleRev is the single, grep-able log line for gate skips.

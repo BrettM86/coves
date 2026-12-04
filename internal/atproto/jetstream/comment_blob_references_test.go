@@ -220,6 +220,7 @@ func TestCommentBlobReferences_SkippedEventsPreserveReferences(t *testing.T) {
 		operation     string
 		olderRev      bool
 		olderTime     bool
+		revless       bool
 		deleteFirst   bool
 		invalidRoot   bool
 		changedParent bool
@@ -229,7 +230,7 @@ func TestCommentBlobReferences_SkippedEventsPreserveReferences(t *testing.T) {
 		{name: "invalid create on new rkey", operation: "create", newRkey: true, invalidRoot: true, permanent: true},
 		{name: "thread-changing update", operation: "update", changedParent: true, permanent: true},
 		{name: "older rev update with newer event time", operation: "update", olderRev: true},
-		{name: "newer rev update with older event time", operation: "update", olderTime: true},
+		{name: "rev-less update with older event time", operation: "update", olderTime: true, revless: true},
 		{name: "update after author delete", operation: "update", deleteFirst: true},
 		{name: "active re-create with changed parent", operation: "create", changedParent: true},
 		{name: "stale delete", operation: "delete", olderRev: true},
@@ -262,6 +263,9 @@ func TestCommentBlobReferences_SkippedEventsPreserveReferences(t *testing.T) {
 			rev := revs[3]
 			if test.olderRev {
 				rev = revs[0]
+			}
+			if test.revless {
+				rev = ""
 			}
 			eventTime := base + 2_000_000
 			if test.olderTime {

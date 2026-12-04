@@ -370,16 +370,24 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 		return false, nil
 	}
 
-	// RECENCY GUARD: a redriven (DeadLetterRedriver) or rewound update can arrive
+	// RECENCY GUARD, for rev-less events only (old dead letters, synthetic
+	// events): a redriven (DeadLetterRedriver) or rewound update can arrive
 	// AFTER a newer update was already indexed. indexed_at is the watermark of the
-	// last applied event for this row (event time, see indexedAtForEvent); an event
-	// whose time_us is not strictly newer must be skipped, or a stale replay would
-	// silently revert newer content. Skipping is SUCCESS (the newer state wins) —
-	// returning an error would re-dead-letter an event that must never be applied.
-	// This Go pre-check exists for clean logging; the UPDATE below repeats the
-	// comparison atomically so a concurrent newer write between this read and the
-	// write still cannot be clobbered.
-	if evTime, ok := eventTime(in.timeUS); ok && !in.storedIndexedAt.Before(evTime) {
+	// last applied event for this row (event time, see indexedAtForEvent); a
+	// rev-less event whose time_us is not strictly newer must be skipped, or a
+	// stale replay would silently revert newer content. Skipping is SUCCESS (the
+	// newer state wins) — returning an error would re-dead-letter an event that
+	// must never be applied. This Go pre-check exists for clean logging; the
+	// UPDATE below repeats the comparison atomically so a concurrent newer write
+	// between this read and the write still cannot be clobbered.
+	//
+	// An event that carries a rev is ordered by the rev gate: each Jetstream
+	// feed stamps its own time_us, so a newer-rev edit can carry an older
+	// time_us than the edit it supersedes, and comparing times would wrongly
+	// reject it. A row the gate has never ordered (no gate row: indexed by the
+	// acceptance direct fetch, or before rev gating) still needs the time
+	// guard, which the UPDATE below applies once the gate claim reports that.
+	if evTime, ok := eventTime(in.timeUS); ok && in.rev == "" && !in.storedIndexedAt.Before(evTime) {
 		log.Printf("INFO: skipping stale post update for %s (event time %s <= last indexed %s; newer state already applied)",
 			in.uri, evTime.Format(time.RFC3339Nano), in.storedIndexedAt.Format(time.RFC3339Nano))
 		return false, nil
@@ -403,10 +411,14 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 	// are never clobbered. $10 is the incoming asOf (NULL => no bridged change); the
 	// stored asOf is read directly from the row, keeping the compare atomic.
 	//
-	// $11 is the event's Jetstream time_us. The WHERE clause repeats the recency
-	// guard atomically (indexed_at must be strictly older than the event, unless the
-	// event carries no timestamp), and indexed_at is advanced to the event time on
-	// every applied update so the NEXT stale replay is blocked too.
+	// $11 is the event's Jetstream time_us and $12 is true when the rev gate
+	// ordered the event (it carries a rev and a gate row already existed). For
+	// any other event the WHERE clause repeats the recency guard
+	// atomically (indexed_at must be strictly older than the event, unless the
+	// event carries no timestamp) and indexed_at is set to the event time. For a
+	// rev-bearing event the rev gate is the ordering authority, so the time
+	// condition is inert and indexed_at only moves forward (GREATEST), keeping
+	// the watermark that rev-less stale-redrive checks compare against monotone.
 	//
 	// The FROM subquery locks the row and reads its pre-update classified
 	// fields, so RETURNING can report whether title, content or embed changed,
@@ -429,8 +441,9 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 				  OR content_labels IS DISTINCT FROM $7
 				THEN NOW() ELSE edited_at END,
 			indexed_at = CASE
-				WHEN $11::bigint > 0 THEN to_timestamp($11::bigint / 1000000.0)
-				ELSE indexed_at END,
+				WHEN $11::bigint <= 0 THEN indexed_at
+				WHEN $12::boolean THEN GREATEST(indexed_at, to_timestamp($11::bigint / 1000000.0))
+				ELSE to_timestamp($11::bigint / 1000000.0) END,
 			bridged_upvote_count = CASE
 				WHEN $10::timestamptz IS NOT NULL AND (bridged_stats_as_of IS NULL OR $10 >= bridged_stats_as_of)
 				THEN $8 ELSE bridged_upvote_count END,
@@ -453,18 +466,18 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 			FROM posts WHERE id = $1 FOR UPDATE
 		) old
 		WHERE id = old.old_id AND deleted_at IS NULL
-		  AND ($11::bigint <= 0 OR indexed_at < to_timestamp($11::bigint / 1000000.0))
+		  AND ($12::boolean OR $11::bigint <= 0 OR indexed_at < to_timestamp($11::bigint / 1000000.0))
 		RETURNING community_did,
 			(old.old_title IS DISTINCT FROM title OR old.old_content IS DISTINCT FROM content
 			  OR old.old_embed IS DISTINCT FROM embed
 			  OR (old.old_nsfw_self_labelled AND NOT ` + postgres.NSFWSelfLabelledSQL("posts.content_labels") + `))
 	`
 	// REV GATE + UPDATE in one transaction. The gate (strictly-newer rev wins)
-	// is the cross-feed ordering guard: the time_us recency guard in the WHERE
-	// clause below cannot reject a stale copy delivered by ANOTHER feed, because
-	// each feed stamps its own emission time — a pre-edit update replayed by the
-	// lagging bsky feed carries a NEWER time_us than the edit it would regress.
-	// Only rev, assigned by the repo itself, orders events across feeds.
+	// is the cross-feed ordering guard: time_us cannot order events across
+	// feeds, because each feed stamps its own emission time — a pre-edit update
+	// replayed by the lagging bsky feed carries a NEWER time_us than the edit it
+	// would regress, and a newer edit can carry an OLDER one. Only rev, assigned
+	// by the repo itself, orders events across feeds.
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("failed to begin transaction: %w", err)
@@ -475,7 +488,7 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 		}
 	}()
 
-	won, err := tryAdvanceRecordRev(ctx, tx, in.uri, in.rev)
+	won, revOrdered, err := claimRecordRev(ctx, tx, in.uri, in.rev)
 	if err != nil {
 		return false, err
 	}
@@ -513,12 +526,12 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 		in.storedID, in.cid, in.title, in.content,
 		in.facets, in.embed, in.labels,
 		in.bridgedUpvotes, in.bridgedDownvotes, in.bridgedAsOf,
-		in.timeUS,
+		in.timeUS, revOrdered,
 	).Scan(&communityDID, &classifiedFieldsChanged)
 
-	// A post can be soft-deleted — or overtaken by a concurrent NEWER update (recency
-	// guard) — between the load above and this UPDATE; the WHERE guards then match no
-	// rows. Report that as a skip instead of falsely logging a successful update.
+	// A post can be soft-deleted — or, for an event the gate did not order,
+	// be newer than the event (recency guard) — between the load above and
+	// this UPDATE; the WHERE guards then match no rows. Report that as a skip instead of falsely logging a successful update.
 	// Both cases are success: the row's current state supersedes this event.
 	if errors.Is(err, sql.ErrNoRows) {
 		// The deferred rollback also reverts the gate advance — conservative: a
@@ -913,7 +926,8 @@ func (c *PostEventConsumer) commitIncomingMediaWrite(ctx context.Context, tx *sq
 
 // blockIncomingMedia blocks the blobs of an incoming post event that writes no
 // post row. It is a no-op unless the post has an active removal, and a no-op
-// for an event that is stale by rev, or by event time when timeUS is positive.
+// for an event that is stale by rev, or by event time when the gate cannot
+// order it (see lockCurrentIncomingEvent).
 func (c *PostEventConsumer) blockIncomingMedia(ctx context.Context, uri, ownerDID, rev string, timeUS int64, embed sql.NullString) error {
 	blobCIDs := incomingPostBlobCIDs(embed)
 	if c.mediaReconciler == nil || len(blobCIDs) == 0 {
@@ -962,11 +976,15 @@ func lockContentRow(ctx context.Context, tx *sql.Tx, lockQuery, uri string) (ind
 // refuses to index is still the newest for its record, and holds the locks
 // that keep that answer and the active-removal read after it true until tx
 // ends. It locks in the order every same-record write does: the rev gate row,
-// then the content row. A stale event, by rev or by an event time (when timeUS
-// is positive) not after the row's indexed_at, returns false. It advances
-// nothing, because the refused content is never applied.
+// then the content row. An event stale by rev returns false. Event time is
+// compared only when the gate cannot order the event: it carries no rev, or
+// the record has no gate row (indexed by the acceptance direct fetch, or
+// before rev gating). Each Jetstream feed stamps its own time_us, so a
+// newer-rev event can carry an older time_us than the applied state. Then an
+// event time (when timeUS is positive) not after the row's indexed_at returns
+// false. It advances nothing, because the refused content is never applied.
 func lockCurrentIncomingEvent(ctx context.Context, tx *sql.Tx, lockQuery, consumer, uri, rev string, timeUS int64) (bool, error) {
-	stale, err := lockedRecordRevIsStale(ctx, tx, uri, rev)
+	stale, gateRowFound, err := lockedRecordRevIsStale(ctx, tx, uri, rev)
 	if err != nil {
 		return false, err
 	}
@@ -978,7 +996,7 @@ func lockCurrentIncomingEvent(ctx context.Context, tx *sql.Tx, lockQuery, consum
 	if err != nil {
 		return false, err
 	}
-	if evTime, ok := eventTime(timeUS); ok && found && !indexedAt.Before(evTime) {
+	if evTime, ok := eventTime(timeUS); ok && found && !gateRowFound && !indexedAt.Before(evTime) {
 		log.Printf("INFO: not blocking media of stale %s event for %s (event time %s <= last indexed %s)",
 			consumer, uri, evTime.Format(time.RFC3339Nano), indexedAt.Format(time.RFC3339Nano))
 		return false, nil

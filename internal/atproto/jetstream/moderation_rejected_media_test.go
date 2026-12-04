@@ -178,11 +178,25 @@ func TestModerationStaleRejectedEventAddsNoBlocks(t *testing.T) {
 		require.NoError(t, c.h.posts.HandleEvent(t.Context(), c.postCommunityChange(c.revs[1], c.started.Add(3*time.Second))))
 		c.assertImageBNotBlocked(t)
 	})
-	t.Run("postv2 community change older by event time", func(t *testing.T) {
+	// Rev-less events (old dead letters, synthetic events) have only event
+	// time to order them.
+	t.Run("rev-less postv2 community change older by event time", func(t *testing.T) {
 		c := newRejectedMediaCase(t, "late post retarget", false, true)
-		require.NoError(t, c.h.posts.HandleEvent(t.Context(), pv2Event(pv2Author, "update", c.postRkey, c.revs[1],
+		require.NoError(t, c.h.posts.HandleEvent(t.Context(), pv2Event(pv2Author, "update", c.postRkey, "",
 			editMediaCID("newer post record"), c.started.Add(2*time.Second).UnixMicro(), postModerationRecord(c.imageA))))
-		require.NoError(t, c.h.posts.HandleEvent(t.Context(), c.postCommunityChange(c.revs[2], c.started.Add(time.Second))))
+		require.NoError(t, c.h.posts.HandleEvent(t.Context(), c.postCommunityChange("", c.started.Add(time.Second))))
+		c.assertImageBNotBlocked(t)
+	})
+	// A row indexed without a rev (the direct fetch) has no gate row, so event
+	// time is the only order a rev-bearing event can be judged by.
+	t.Run("postv2 community change older by event time on a row with no gate row", func(t *testing.T) {
+		c := newRejectedMediaCase(t, "gateless post retarget", false, true)
+		_, err := c.h.db.ExecContext(t.Context(), `DELETE FROM jetstream_record_revs WHERE record_uri = $1`, c.post.URI)
+		require.NoError(t, err)
+		_, err = c.h.db.ExecContext(t.Context(), `UPDATE posts SET indexed_at = $2 WHERE uri = $1`,
+			c.post.URI, c.started.Add(2*time.Second))
+		require.NoError(t, err)
+		require.NoError(t, c.h.posts.HandleEvent(t.Context(), c.postCommunityChange(c.revs[1], c.started.Add(time.Second))))
 		c.assertImageBNotBlocked(t)
 	})
 	t.Run("comment threading change older by rev", func(t *testing.T) {
@@ -193,6 +207,32 @@ func TestModerationStaleRejectedEventAddsNoBlocks(t *testing.T) {
 			editMediaCID("rethreaded comment record"), c.started.Add(3*time.Second), c.imageA, c.imageB))
 		require.ErrorIs(t, err, ErrPermanentEvent)
 		c.assertImageBNotBlocked(t)
+	})
+}
+
+// Each Jetstream feed stamps its own time_us, so a rejected event with a newer
+// rev can carry an older time_us than the update already applied. Rev orders
+// it: it is current, and its images must be blocked.
+func TestModerationNewerRevRejectedEventWithOlderTimeBlocksImages(t *testing.T) {
+	t.Run("postv2 community change", func(t *testing.T) {
+		c := newRejectedMediaCase(t, "newer rev post retarget", false, true)
+		require.NoError(t, c.h.posts.HandleEvent(t.Context(), pv2Event(pv2Author, "update", c.postRkey, c.revs[1],
+			editMediaCID("applied post record"), c.started.Add(5*time.Second).UnixMicro(), postModerationRecord(c.imageA))))
+		c.subject.CID = editMediaCID("applied post record")
+		require.NoError(t, c.h.posts.HandleEvent(t.Context(), c.postCommunityChange(c.revs[2], c.started.Add(time.Second))))
+		c.assertContentUnchanged(t)
+		c.assertImageBBlockedForAuthorOnly(t)
+	})
+	t.Run("comment threading change", func(t *testing.T) {
+		c := newRejectedMediaCase(t, "newer rev comment rethread", true, true)
+		require.NoError(t, c.h.comments.HandleEvent(t.Context(), editMediaCommentEvent(c.post, "update", c.commentRkey, c.revs[1],
+			editMediaCID("applied comment record"), c.started.Add(5*time.Second), c.imageA)))
+		c.subject.CID = editMediaCID("applied comment record")
+		err := c.h.comments.HandleEvent(t.Context(), editMediaCommentEvent(c.otherPost, "update", c.commentRkey, c.revs[2],
+			editMediaCID("rethreaded comment record"), c.started.Add(time.Second), c.imageA, c.imageB))
+		require.ErrorIs(t, err, ErrPermanentEvent, "the threading change itself must still be rejected")
+		c.assertContentUnchanged(t)
+		c.assertImageBBlockedForAuthorOnly(t)
 	})
 }
 
@@ -251,8 +291,15 @@ func TestModerationRejectedEventRechecksFreshnessUnderLock(t *testing.T) {
 		}{
 			// A cross-feed copy carries a newer emission time, so only rev orders it.
 			{name: "newer by rev", newerRev: 2, refusedRev: 1, newerAt: 2 * time.Second, refusedAt: 3 * time.Second},
-			{name: "newer by event time", newerRev: 1, refusedRev: 2, newerAt: 2 * time.Second, refusedAt: time.Second},
+			// Rev-less events (index -1) are ordered by event time alone.
+			{name: "newer by event time", newerRev: -1, refusedRev: -1, newerAt: 2 * time.Second, refusedAt: time.Second},
 		} {
+			revAt := func(c *rejectedMediaCase, index int) string {
+				if index < 0 {
+					return ""
+				}
+				return c.revs[index]
+			}
 			t.Run(path.name+" superseded "+newer.name, func(t *testing.T) {
 				c := newRejectedMediaCase(t, "fresh "+path.name+" "+newer.name, path.comment, true)
 				// The pool is three connections: the held event, the refused
@@ -260,13 +307,13 @@ func TestModerationRejectedEventRechecksFreshnessUnderLock(t *testing.T) {
 				observer, err := c.h.db.Conn(t.Context())
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = observer.Close() })
-				commit := c.holdNewerEvent(t, c.revs[newer.newerRev], c.started.Add(newer.newerAt))
+				commit := c.holdNewerEvent(t, revAt(c, newer.newerRev), c.started.Add(newer.newerAt))
 
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				refusedDone := make(chan error, 1)
 				go func() {
-					refusedDone <- path.deliver(ctx, c, c.revs[newer.refusedRev], c.started.Add(newer.refusedAt))
+					refusedDone <- path.deliver(ctx, c, revAt(c, newer.refusedRev), c.started.Add(newer.refusedAt))
 				}()
 				testkit.WaitFor(t, 5*time.Second, func() (bool, error) {
 					if len(refusedDone) > 0 {

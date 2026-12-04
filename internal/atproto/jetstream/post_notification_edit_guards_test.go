@@ -40,7 +40,7 @@ func postEditRowTransaction(t *testing.T, ctx context.Context, db *sql.DB, uri s
 
 func TestPostNotificationEdit_NonqualifyingUpdatesPreserveNotifications(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"stale revision", "recency guard", "already soft deleted", "concurrent delete", "concurrent recency advancement"} {
+	for _, name := range []string{"stale revision", "rev-less recency guard", "already soft deleted", "concurrent delete", "rev-less concurrent recency advancement"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			db := testkit.DB(t)
@@ -72,14 +72,15 @@ func TestPostNotificationEdit_NonqualifyingUpdatesPreserveNotifications(t *testi
 				event.Commit.Rev = revisions[0]
 				require.Less(t, event.Commit.Rev, revisions[1])
 				require.NoError(t, consumer.HandleEvent(ctx, event))
-			case "recency guard":
+			case "rev-less recency guard":
+				event.Commit.Rev = ""
 				event.TimeUS = indexedAt.Add(-time.Second).UnixMicro()
 				require.NoError(t, consumer.HandleEvent(ctx, event))
 			case "already soft deleted":
 				_, err := db.ExecContext(ctx, `UPDATE posts SET deleted_at = NOW() WHERE uri = $1`, uri)
 				require.NoError(t, err, "fixture: leave the original notification present on the deleted row")
 				require.NoError(t, consumer.HandleEvent(ctx, event))
-			case "concurrent delete", "concurrent recency advancement":
+			case "concurrent delete", "rev-less concurrent recency advancement":
 				results := make(chan error, 1)
 				started, finished := false, false
 				t.Cleanup(func() {
@@ -87,6 +88,9 @@ func TestPostNotificationEdit_NonqualifyingUpdatesPreserveNotifications(t *testi
 						commentErasureResult(t, ctx, results, "HandleEvent(post edit) after fixture rollback")
 					}
 				})
+				if name == "rev-less concurrent recency advancement" {
+					event.Commit.Rev = ""
+				}
 				transaction, processID := postEditRowTransaction(t, ctx, db, uri)
 				if name == "concurrent delete" {
 					_, err := transaction.ExecContext(ctx, `UPDATE posts SET deleted_at = NOW() WHERE uri = $1`, uri)
@@ -102,7 +106,7 @@ func TestPostNotificationEdit_NonqualifyingUpdatesPreserveNotifications(t *testi
 				require.NoError(t, transaction.Commit())
 				commentErasureResult(t, ctx, results, "HandleEvent(post edit)")
 				finished = true
-				if name == "concurrent recency advancement" {
+				if name == "rev-less concurrent recency advancement" {
 					var content string
 					require.NoError(t, db.QueryRowContext(ctx, `SELECT content FROM posts WHERE uri = $1`, uri).Scan(&content))
 					require.Equal(t, "mentions @"+handles[0], content, "zero-row edit must preserve original content")

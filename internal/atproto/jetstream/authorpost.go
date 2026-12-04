@@ -865,8 +865,8 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 
 // blockIgnoredUpdateMedia blocks, for the author only, the images of a postv2
 // update the consumer ignores, when the post has an active removal. A stale
-// event (older by rev or by event time than the indexed state) blocks nothing:
-// the newer state supersedes it. Both guards are decided under the gate and
+// event (older by rev, or by event time when the gate cannot order it, than
+// the indexed state) blocks nothing: the newer state supersedes it. Both guards are decided under the gate and
 // post row locks, in the transaction that inserts the blocks, and neither
 // advances anything, because the ignored content is never applied.
 func (c *PostEventConsumer) blockIgnoredUpdateMedia(ctx context.Context, uri, authorDID, rev string, timeUS int64, embed map[string]interface{}) error {
@@ -1287,8 +1287,9 @@ func (c *PostEventConsumer) applyAcceptance(
 	// are both idempotent and run on every delivery, so a failure after the
 	// direct fetch committed the root is repaired by redelivery, which finds the
 	// root indexed and skips the fetch. A root indexed by the fetch never passes
-	// through upsertAuthorPost (its own event, if it arrives, loses the recency
-	// guard), so this is the only place its held removals are applied.
+	// through upsertAuthorPost (its own event, if it arrives, finds no gate row
+	// and is ordered by the recency guard), so this is the only place its held
+	// removals are applied.
 	if c.communityCommentRemovals != nil {
 		if err := c.communityCommentRemovals.ApplyHeldForRoot(ctx, decision.Subject.URI); err != nil {
 			return fmt.Errorf("applying held community comment removals under accepted post %s: %w", decision.Subject.URI, err)
