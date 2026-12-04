@@ -806,11 +806,7 @@ func TestAggregatorRepo_UpdateAuthorization(t *testing.T) {
 				"aggregator it did not")
 	})
 
-	// Pinned. created_by is NOT NULL in the schema and CreateAuthorization
-	// writes it verbatim, but UpdateAuthorization pipes it through nullString —
-	// so an update carrying no CreatedBy tries to write NULL and dies on the
-	// constraint instead of on a validation check.
-	t.Run("an update with no author fails on the constraint rather than on validation", func(t *testing.T) {
+	t.Run("updates a grant that was created with no author", func(t *testing.T) {
 		t.Parallel()
 		db := testkit.DB(t)
 		repo := NewAggregatorRepository(db, credentialciphertest.Fixed())
@@ -818,21 +814,21 @@ func TestAggregatorRepo_UpdateAuthorization(t *testing.T) {
 		aggregatorDID := indexAggregator(t, repo, "Authorless")
 		communityDID := indexAuthorizingCommunity(t, db)
 		granted := enabledAuthorization(t, aggregatorDID, communityDID)
+		granted.CreatedBy = ""
 		require.NoError(t, repo.CreateAuthorization(ctx, granted))
 
-		granted.CreatedBy = ""
-		err := repo.UpdateAuthorization(ctx, granted)
-		require.Error(t, err)
-		assert.ErrorContains(t, err, "created_by",
-			"IF THIS FAILED (issue 2026-07-31-update-authorization-rejects-rows-create-accepted.md) the defect is FIXED — delete this pin. CreateAuthorization writes "+
-				"created_by verbatim and UpdateAuthorization wraps it in nullString, so the same "+
-				"empty value inserts happily and then cannot be updated. The right fix is to write it "+
-				"verbatim here too (or to reject it before the SQL), rather than to hand the handler a "+
-				"raw not-null violation it can only map to a 500")
+		granted.Enabled = false
+		require.NoError(t, repo.UpdateAuthorization(ctx, granted),
+			"a row CreateAuthorization accepted with no author must also be updatable")
 
-		unharmed, err := repo.GetAuthorization(ctx, aggregatorDID, communityDID)
+		authorized, err := repo.IsAuthorized(ctx, aggregatorDID, communityDID)
 		require.NoError(t, err)
-		assert.Equal(t, communityDID, unharmed.CreatedBy, "the failed update must not have partially applied")
+		assert.False(t, authorized)
+
+		stored, err := repo.GetAuthorization(ctx, aggregatorDID, communityDID)
+		require.NoError(t, err)
+		assert.False(t, stored.Enabled)
+		assert.Equal(t, "", stored.CreatedBy)
 	})
 }
 

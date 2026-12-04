@@ -564,13 +564,6 @@ func (r *postgresAggregatorRepo) GetAuthorizationByURI(ctx context.Context, reco
 }
 
 // UpdateAuthorization updates an existing authorization
-//
-// KNOWN DEFECT: created_by is written through nullString here but verbatim in
-// CreateAuthorization, and the column is NOT NULL. An authorization with an
-// empty CreatedBy therefore inserts and can never be updated — the update fails
-// on a raw not-null violation (mapped to 500) rather than a validation error.
-// Write it verbatim here too, or reject it before SQL
-// (see TestAggregatorRepo_UpdateAuthorization).
 func (r *postgresAggregatorRepo) UpdateAuthorization(ctx context.Context, auth *aggregators.Authorization) error {
 	query := `
 		UPDATE aggregator_authorizations SET
@@ -605,7 +598,7 @@ func (r *postgresAggregatorRepo) UpdateAuthorization(ctx context.Context, auth *
 		auth.Enabled,
 		config,
 		auth.CreatedAt,
-		nullString(auth.CreatedBy),
+		auth.CreatedBy,
 		disabledAt,
 		nullString(auth.DisabledBy),
 		auth.IndexedAt,
