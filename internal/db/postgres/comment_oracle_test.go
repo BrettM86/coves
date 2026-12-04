@@ -40,7 +40,10 @@ func oracleListByParentQuery(
 	viewerDID string,
 	rankedAt time.Time,
 ) (string, []any, time.Time, error) {
-	orderBy, timeFilter := r.buildCommentSortClause(sort, timeframe)
+	orderBy, timeFilter, err := r.buildCommentSortClause(sort, timeframe)
+	if err != nil {
+		return "", nil, time.Time{}, err
+	}
 
 	cursorFilter, cursorValues, err := r.parseCommentCursor(cursor, sort)
 	if err != nil {
@@ -174,7 +177,10 @@ func oracleListByParentWithHotRankAt(
 	if len(result) > limit && limit > 0 {
 		result = result[:limit]
 		lastComment := result[len(result)-1]
-		cursorStr := r.buildCommentCursor(lastComment, sort, rankedAt)
+		cursorStr, err := r.buildCommentCursor(lastComment, sort, rankedAt)
+		if err != nil {
+			return nil, nil, err
+		}
 		nextCursor = &cursorStr
 	}
 

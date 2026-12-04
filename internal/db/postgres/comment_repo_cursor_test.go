@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"Coves/internal/core/comments"
+	"Coves/internal/core/feedgen"
 
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
@@ -64,9 +65,12 @@ func TestCommentRepo_BuildCommentSortClause(t *testing.T) {
 	// the same ORDER BY would be one sort mode with three names.
 	t.Run("each mode orders by its own key", func(t *testing.T) {
 		t.Parallel()
-		hot, _ := env.impl.buildCommentSortClause("hot", "")
-		top, _ := env.impl.buildCommentSortClause("top", "")
-		fresh, _ := env.impl.buildCommentSortClause("new", "")
+		hot, _, err := env.impl.buildCommentSortClause("hot", "")
+		require.NoError(t, err)
+		top, _, err := env.impl.buildCommentSortClause("top", "")
+		require.NoError(t, err)
+		fresh, _, err := env.impl.buildCommentSortClause("new", "")
+		require.NoError(t, err)
 
 		assert.Equal(t, "hot_rank DESC, c.score DESC, c.created_at DESC, c.uri DESC", hot)
 		assert.Equal(t, "c.score DESC, c.created_at DESC, c.uri DESC", top)
@@ -81,27 +85,36 @@ func TestCommentRepo_BuildCommentSortClause(t *testing.T) {
 		}
 	})
 
-	t.Run("an unrecognised mode falls back to hot", func(t *testing.T) {
+	// A sort the repository has not been taught must fail, not borrow another
+	// sort's ordering: a NULL hot_rank under the hot ORDER BY orders like top.
+	t.Run("an unrecognised or empty mode is rejected", func(t *testing.T) {
 		t.Parallel()
-		hot, _ := env.impl.buildCommentSortClause("hot", "")
-		fallback, _ := env.impl.buildCommentSortClause("nonsense", "")
-		assert.Equal(t, hot, fallback,
-			"the sort string reaches here from a query parameter; without a default arm the ORDER BY "+
-				"would be empty and Postgres would return the thread in whatever order the plan produced")
+		for _, sort := range []string{"nonsense", "best", ""} {
+			orderBy, timeFilter, err := env.impl.buildCommentSortClause(sort, "week")
+			assert.ErrorIsf(t, err, ErrUnknownCommentSort, "sort %q", sort)
+			assert.Emptyf(t, orderBy, "sort %q", sort)
+			assert.Emptyf(t, timeFilter, "sort %q", sort)
 
-		empty, _ := env.impl.buildCommentSortClause("", "")
-		assert.Equal(t, hot, empty)
+			cursor, err := env.impl.buildCommentCursor(&comments.Comment{
+				URI:       "at://did:plc:example/social.coves.community.comment/abc",
+				CreatedAt: time.Now(),
+			}, sort, time.Now())
+			assert.ErrorIsf(t, err, ErrUnknownCommentSort, "cursor for sort %q", sort)
+			assert.Emptyf(t, cursor, "cursor for sort %q", sort)
+		}
 	})
 
 	// A timeframe is meaningless for a chronological or a decayed ranking — "the
 	// best comments of this week" is a question only "top" can answer.
 	t.Run("only top takes a timeframe", func(t *testing.T) {
 		t.Parallel()
-		_, topFilter := env.impl.buildCommentSortClause("top", "week")
+		_, topFilter, err := env.impl.buildCommentSortClause("top", "week")
+		require.NoError(t, err)
 		assert.Contains(t, topFilter, "INTERVAL '7 days'")
 
-		for _, sort := range []string{"hot", "new", "nonsense", ""} {
-			_, filter := env.impl.buildCommentSortClause(sort, "week")
+		for _, sort := range []string{"hot", "new"} {
+			_, filter, err := env.impl.buildCommentSortClause(sort, "week")
+			require.NoError(t, err)
 			assert.Emptyf(t, filter, "%q must ignore the timeframe: applying it would silently hide "+
 				"every older comment in a thread the reader asked to see chronologically", sort)
 		}
@@ -354,43 +367,50 @@ func TestCommentRepo_ParseCommentCursor(t *testing.T) {
 	})
 }
 
-// TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded pins the parser half of
-// the unrecognised-sort defect.
-//
-// buildCommentSortClause defaults an unknown sort to the hot ORDER BY, so the
-// query runs and returns a sensible first page. parseCommentCursor's default
-// arm returns no filter and NO ERROR, so the cursor built from that page is
-// thrown away on the next request. The two halves disagree about what an
-// unknown sort means, and the disagreement is silent in both directions.
-//
-// Either would be defensible on its own: reject the sort, or default both arms
-// to hot. What is not defensible is accepting the cursor and ignoring it.
-//
-// REACHABILITY: no production caller can reach this today.
-// comment_service.go:1327-1333 validates Sort against {hot, top, new} and
-// returns an error before the repository is called, so an unrecognised sort
-// dies one layer up. This is pinned anyway because the guard is in a DIFFERENT
-// package from the two functions that disagree, nothing enforces the
-// relationship, and the defect goes live the moment a fourth sort is added to
-// the service's allow-list without both repository arms learning it — which is
-// exactly the change someone will make when they add "controversial".
-func TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded(t *testing.T) {
+// TestCommentSortGenerator_RejectsUnknownSort: a comment generator built for a
+// sort other than hot, top or new must refuse every request with
+// ErrUnknownCommentSort, on the paged single-parent path (with and without a
+// cursor) and on the unpaged multi-parent batch path. Before the fix each path
+// guessed differently: the paged query ordered like top, the batch query
+// computed hot, and a cursor was silently discarded so page two repeated page
+// one.
+func TestCommentSortGenerator_RejectsUnknownSort(t *testing.T) {
 	t.Parallel()
 	env := commentEnvFor(t)
-	cursor := commentEncodeCursor("2026-03-04T05:06:07Z|at://did:plc:x/social.coves.community.comment/y")
+	firstParent := env.root
+	secondParent := env.seed(commentSpec{rkey: "unknownsortparent"})
+	env.seed(commentSpec{rkey: "unknownsortreply1", parent: firstParent})
+	env.seed(commentSpec{rkey: "unknownsortreply2", parent: secondParent})
 
-	filter, values, err := env.impl.parseCommentCursor(&cursor, "wildly-unknown")
-	assert.NoError(t, err,
-		"an unknown sort should reject the cursor with comments.ErrInvalidCursor, or default to the "+
-			"hot parser the way buildCommentSortClause defaults to the hot ORDER BY. "+
-			"If this fails, the defect is fixed — delete this pin")
-	assert.Empty(t, filter, "the cursor was discarded, so the next page starts at the top again")
-	assert.Empty(t, values)
+	wellFormedCursor := commentEncodeCursor("2026-03-04T05:06:07Z|at://did:plc:x/social.coves.community.comment/y")
 
-	orderBy, _ := env.impl.buildCommentSortClause("wildly-unknown", "")
-	assert.Contains(t, orderBy, "hot_rank",
-		"and the ORDER BY half of the same unknown sort did NOT default to nothing — it defaulted "+
-			"to hot, which is the inconsistency")
+	rows := []struct {
+		name    string
+		request feedgen.CommentSkeletonRequest
+	}{
+		{
+			name:    "single parent, no cursor",
+			request: feedgen.CommentSkeletonRequest{Parents: []string{firstParent}, LimitPerParent: 10},
+		},
+		{
+			name: "single parent, well-formed cursor",
+			request: feedgen.CommentSkeletonRequest{
+				Parents: []string{firstParent}, LimitPerParent: 10, Cursor: wellFormedCursor,
+			},
+		},
+		{
+			name:    "two parents, no cursor",
+			request: feedgen.CommentSkeletonRequest{Parents: []string{firstParent, secondParent}, LimitPerParent: 10},
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			generator := newCommentSortGenerator(env.db, "controversial")
+			page, err := generator.CommentSkeleton(env.ctx, row.request)
+			assert.True(t, errors.Is(err, ErrUnknownCommentSort),
+				"an unrecognised sort must be rejected with ErrUnknownCommentSort; got err=%v page=%+v", err, page)
+		})
+	}
 }
 
 func TestCommentRepo_ThreadSortModes(t *testing.T) {

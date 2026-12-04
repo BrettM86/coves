@@ -732,8 +732,9 @@ func commentHotRankFromValuesSQL(scoreExpr, createdAtExpr, nowExpr string) strin
 		scoreExpr, createdAtExpr, nowExpr)
 }
 
-// buildCommentSortClause returns the ORDER BY SQL and optional time filter
-func (r *postgresCommentRepo) buildCommentSortClause(sort, timeframe string) (string, string) {
+// buildCommentSortClause returns the ORDER BY SQL and optional time filter.
+// A sort other than hot, top or new returns ErrUnknownCommentSort.
+func (r *postgresCommentRepo) buildCommentSortClause(sort, timeframe string) (string, string, error) {
 	var orderBy string
 	switch sort {
 	case "hot":
@@ -746,15 +747,7 @@ func (r *postgresCommentRepo) buildCommentSortClause(sort, timeframe string) (st
 		// Created at DESC, then uri DESC
 		orderBy = `c.created_at DESC, c.uri DESC`
 	default:
-		// Default to hot
-		//
-		// KNOWN DEFECT: parentPageQuery in feedgen_comments.go sets rankColumn
-		// to the hot rank only when sort == "hot", so for any other unrecognised
-		// value this leading key is NULL for every row and the order falls back
-		// to score DESC ("top" order), while parentsBatchQuery's default arm
-		// does compute the rank. Masked because CommentSortGenerator is only
-		// built for hot, top, and new; update both arms if adding a fourth sort.
-		orderBy = `hot_rank DESC, c.score DESC, c.created_at DESC, c.uri DESC`
+		return "", "", fmt.Errorf("%w: %q", ErrUnknownCommentSort, sort)
 	}
 
 	// Add time filter for "top" sort
@@ -763,7 +756,7 @@ func (r *postgresCommentRepo) buildCommentSortClause(sort, timeframe string) (st
 		timeFilter = r.buildCommentTimeFilter(timeframe)
 	}
 
-	return orderBy, timeFilter
+	return orderBy, timeFilter, nil
 }
 
 // buildCommentTimeFilter returns SQL filter for timeframe
@@ -935,13 +928,7 @@ func (r *postgresCommentRepo) parseCommentCursor(cursor *string, sort string) (s
 		return filter, []interface{}{rankedAt, int(score), createdAt, uri}, nil
 
 	default:
-		// KNOWN DEFECT: an unrecognised sort discards the cursor with no error,
-		// while buildCommentSortClause still produces an ORDER BY for the same
-		// value (so page two repeats page one). Masked because
-		// CommentSortGenerator is only built for hot, top, and new; update both
-		// parseCommentCursor and buildCommentCursor if adding a fourth sort
-		// (see TestCommentRepo_UnknownSortCursorIsSilentlyDiscarded).
-		return "", nil, nil
+		return "", nil, fmt.Errorf("%w: %q", ErrUnknownCommentSort, sort)
 	}
 }
 
@@ -950,7 +937,8 @@ func (r *postgresCommentRepo) parseCommentCursor(cursor *string, sort string) (s
 // rankedAt is used by the hot sort only: the rank clock of the walk, carried forward
 // unchanged so every page ranks as of the instant page one was ranked at. The hot
 // cursor carries no rank; the next page recomputes the boundary's rank in SQL.
-func (r *postgresCommentRepo) buildCommentCursor(comment *comments.Comment, sort string, rankedAt time.Time) string {
+// A sort other than hot, top or new returns ErrUnknownCommentSort.
+func (r *postgresCommentRepo) buildCommentCursor(comment *comments.Comment, sort string, rankedAt time.Time) (string, error) {
 	var cursorStr string
 	const delimiter = "|"
 
@@ -983,10 +971,10 @@ func (r *postgresCommentRepo) buildCommentCursor(comment *comments.Comment, sort
 			comment.URI)
 
 	default:
-		cursorStr = comment.URI
+		return "", fmt.Errorf("%w: %q", ErrUnknownCommentSort, sort)
 	}
 
-	return base64.URLEncoding.EncodeToString([]byte(cursorStr))
+	return base64.URLEncoding.EncodeToString([]byte(cursorStr)), nil
 }
 
 // commentServedUnderDeclaredRootPredicate returns a predicate on comments alias c

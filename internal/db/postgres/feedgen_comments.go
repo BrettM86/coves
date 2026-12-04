@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -12,6 +13,11 @@ import (
 
 	"github.com/lib/pq"
 )
+
+// ErrUnknownCommentSort is returned for a comment sort other than hot, top or
+// new. CommentSortGenerator returns it before building any query, so no path
+// guesses an order for a sort it does not implement.
+var ErrUnknownCommentSort = errors.New("unknown comment sort")
 
 // CommentSortGenerator is a built-in comment generator (comments-hot,
 // comments-top or comments-new). It returns comment URIs only; the comment
@@ -92,7 +98,11 @@ func (g *CommentSortGenerator) scanParentPage(rows *sql.Rows, req feedgen.Commen
 	limit := req.LimitPerParent
 	if len(ranked) > limit && limit > 0 {
 		ranked = ranked[:limit]
-		replies.Cursor = g.sortSQL.buildCommentCursor(ranked[len(ranked)-1], g.sort, rankedAt)
+		cursor, err := g.sortSQL.buildCommentCursor(ranked[len(ranked)-1], g.sort, rankedAt)
+		if err != nil {
+			return feedgen.CommentSkeletonPage{}, err
+		}
+		replies.Cursor = cursor
 	}
 	for _, reply := range ranked {
 		replies.URIs = append(replies.URIs, reply.URI)
@@ -136,6 +146,11 @@ func (g *CommentSortGenerator) skeletonQuery(req feedgen.CommentSkeletonRequest)
 // buildSkeletonQuery is skeletonQuery plus the hot rank clock a single-parent
 // page ranks at (zero for other sorts and for batches).
 func (g *CommentSortGenerator) buildSkeletonQuery(req feedgen.CommentSkeletonRequest) (string, []any, time.Time, error) {
+	switch g.sort {
+	case "hot", "top", "new":
+	default:
+		return "", nil, time.Time{}, fmt.Errorf("%w: %q", ErrUnknownCommentSort, g.sort)
+	}
 	switch len(req.Parents) {
 	case 0:
 		return "", nil, time.Time{}, fmt.Errorf("comment skeleton request has no parents")
@@ -146,8 +161,8 @@ func (g *CommentSortGenerator) buildSkeletonQuery(req feedgen.CommentSkeletonReq
 			return "", nil, time.Time{}, fmt.Errorf("%w: a cursor pages a single parent, got %d parents",
 				comments.ErrInvalidCursor, len(req.Parents))
 		}
-		query, args := g.parentsBatchQuery(req)
-		return query, args, time.Time{}, nil
+		query, args, err := g.parentsBatchQuery(req)
+		return query, args, time.Time{}, err
 	}
 }
 
@@ -159,7 +174,10 @@ func (g *CommentSortGenerator) buildSkeletonQuery(req feedgen.CommentSkeletonReq
 // places between requests; a page ranked at its own request time would then
 // skip a reply or serve one twice. Scores are read live.
 func (g *CommentSortGenerator) parentPageQuery(req feedgen.CommentSkeletonRequest) (string, []any, time.Time, error) {
-	orderBy, timeFilter := g.sortSQL.buildCommentSortClause(g.sort, req.Timeframe)
+	orderBy, timeFilter, err := g.sortSQL.buildCommentSortClause(g.sort, req.Timeframe)
+	if err != nil {
+		return "", nil, time.Time{}, err
+	}
 
 	var cursor *string
 	if req.Cursor != "" {
@@ -220,7 +238,7 @@ func (g *CommentSortGenerator) parentPageQuery(req feedgen.CommentSkeletonReques
 // LIMIT), so top and new read just LimitPerParent rows per parent off
 // idx_comments_parent_score / idx_comments_parent. Hot ranks at NOW(); a batch
 // is not paged.
-func (g *CommentSortGenerator) parentsBatchQuery(req feedgen.CommentSkeletonRequest) (string, []any) {
+func (g *CommentSortGenerator) parentsBatchQuery(req feedgen.CommentSkeletonRequest) (string, []any, error) {
 	var rankColumn, innerOrderBy, outerOrderBy string
 	switch g.sort {
 	case "top":
@@ -231,10 +249,12 @@ func (g *CommentSortGenerator) parentsBatchQuery(req feedgen.CommentSkeletonRequ
 		rankColumn = `NULL::numeric`
 		innerOrderBy = `c.created_at DESC, c.uri DESC`
 		outerOrderBy = `c.created_at DESC, c.uri DESC`
-	default:
+	case "hot":
 		rankColumn = commentHotRankSQL("c", "NOW()")
 		innerOrderBy = `hot_rank DESC, c.score DESC, c.created_at DESC, c.uri DESC`
 		outerOrderBy = `c.hot_rank DESC, c.score DESC, c.created_at DESC, c.uri DESC`
+	default:
+		return "", nil, fmt.Errorf("%w: %q", ErrUnknownCommentSort, g.sort)
 	}
 	var timeFilter string
 	if g.sort == "top" {
@@ -263,5 +283,5 @@ func (g *CommentSortGenerator) parentsBatchQuery(req feedgen.CommentSkeletonRequ
 		) c
 		ORDER BY c.parent_uri, %s
 	`, rankColumn, timeFilter, viewerFilter, innerOrderBy, outerOrderBy)
-	return query, args
+	return query, args, nil
 }
