@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -109,7 +108,7 @@ func withConnParam(dsn, key, value string) (string, error) {
 
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("parsing database URL: %w", err)
+		return "", errMalformedURL()
 	}
 	query := parsed.Query()
 	if query.Has(key) {
@@ -141,7 +140,7 @@ func withoutConnParam(dsn, key string) (string, error) {
 
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("parsing database URL: %w", err)
+		return "", errMalformedURL()
 	}
 	query := parsed.Query()
 	if !query.Has(key) {
@@ -150,6 +149,12 @@ func withoutConnParam(dsn, key string) (string, error) {
 	query.Del(key)
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
+}
+
+// errMalformedURL reports a URL-form DSN that url.Parse rejected. The parse
+// error is dropped because it quotes the input, including the password.
+func errMalformedURL() error {
+	return errors.New("parsing database URL: malformed URL (check that the password is URL-encoded)")
 }
 
 // isURLForm reports whether dsn uses the URL syntax rather than libpq's
