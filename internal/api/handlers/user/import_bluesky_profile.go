@@ -59,6 +59,7 @@ type ImportBlueskyProfileHandler struct {
 	pdsClientFactory PDSClientFactory
 	dismisser        BlueskyImportDismisser
 	profileIndexer   ProfileIndexer
+	profileRevGate   ProfileRevGate
 }
 
 // NewImportBlueskyProfileHandlerWithFactory creates the handler with a custom PDS client factory.
@@ -88,6 +89,13 @@ func NewImportBlueskyProfileHandler(oauthClient *oauth.ClientApp, dismisser Blue
 // WithProfileIndexer sets the indexer the imported profile is written through to.
 func (h *ImportBlueskyProfileHandler) WithProfileIndexer(indexer ProfileIndexer) *ImportBlueskyProfileHandler {
 	h.profileIndexer = indexer
+	return h
+}
+
+// WithProfileRevGate sets the rev gate advanced to the imported profile's
+// commit rev after the write-through.
+func (h *ImportBlueskyProfileHandler) WithProfileRevGate(gate ProfileRevGate) *ImportBlueskyProfileHandler {
+	h.profileRevGate = gate
 	return h
 }
 
@@ -172,7 +180,7 @@ func (h *ImportBlueskyProfileHandler) ServeHTTP(w http.ResponseWriter, r *http.R
 	}
 
 	profile, swapRecord := mergeProfileRecord(existing, changes)
-	commit, ok := commitProfileRecord(ctx, w, pdsClient, h.profileIndexer, userDID, session.HostURL, profile, swapRecord)
+	commit, ok := commitProfileRecord(ctx, w, pdsClient, h.profileIndexer, h.profileRevGate, userDID, session.HostURL, profile, swapRecord)
 	if !ok {
 		return
 	}

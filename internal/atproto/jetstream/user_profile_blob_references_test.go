@@ -265,6 +265,7 @@ func TestUserProfileBlobReferences_StaleUpdatesKeepReferences(t *testing.T) {
 	}{
 		{name: "older rev with newer event time", gated: true, rev: revA, offset: time.Minute},
 		{name: "revless event older than user update", offset: -time.Hour},
+		{name: "revless event older than user update on a gated consumer", gated: true, offset: -time.Hour},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := indexedProfileWithAvatarAndBanner(t, test.gated)

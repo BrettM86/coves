@@ -95,12 +95,14 @@ func mergeProfileRecord(existing *pds.RecordResponse, changes profileChanges) (m
 
 // commitProfileRecord writes the profile record with putRecord guarded by
 // swapRecord, then writes it through to the users table when an indexer is
-// set. On failure it writes the error response and returns false.
+// set and advances revGate to the commit rev. On failure it writes the error
+// response and returns false.
 func commitProfileRecord(
 	ctx context.Context,
 	w http.ResponseWriter,
 	pdsClient pds.CommitClient,
 	indexer ProfileIndexer,
+	revGate ProfileRevGate,
 	userDID, hostURL string,
 	profile map[string]interface{},
 	swapRecord string,
@@ -119,12 +121,17 @@ func commitProfileRecord(
 	}
 
 	// Write the committed record through to the users table so the user's
-	// next read sees it. Jetstream may re-apply the record or skip it as already
-	// applied (its recency guard compares against users.updated_at), so the
-	// write-through mirrors the whole record the way the consumer does. A
-	// failure is logged and not returned: the record is already on the PDS, and
-	// Jetstream will index it. The record is committed, so a client disconnecting
-	// now must not cancel the write-through.
+	// next read sees it, then advance the Jetstream rev gate to the commit rev.
+	// Jetstream orders profile events by that gate, so its copy of this commit
+	// is then skipped as already applied, and an older rev still in a lagging
+	// feed or a redrive cannot revert the profile. Because Jetstream may skip
+	// the commit, the write-through mirrors the whole record the way the
+	// consumer does. A failure is logged and not returned: the record is
+	// already on the PDS, and Jetstream will index it; the gate is advanced
+	// only after a successful write-through, so a failed one leaves the commit
+	// for Jetstream to apply. A write with no commit rev (ErrNoCommit) leaves
+	// the gate alone. The record is committed, so a client disconnecting now
+	// must not cancel the write-through.
 	if indexer != nil {
 		indexCtx, cancel := detachedWriteContext(ctx)
 		defer cancel()
@@ -133,6 +140,14 @@ func commitProfileRecord(
 				slog.String("did", userDID),
 				slog.String("error", indexErr.Error()),
 			)
+		} else if revGate != nil && commit.CommitRev != "" {
+			profileURI := fmt.Sprintf("at://%s/%s/self", userDID, CovesProfileCollection)
+			if gateErr := revGate.Advance(indexCtx, profileURI, commit.CommitRev); gateErr != nil {
+				slog.Warn("failed to advance the profile rev gate after the write-through; an older Jetstream rev may still be applied",
+					slog.String("did", userDID),
+					slog.String("error", gateErr.Error()),
+				)
+			}
 		}
 	}
 	return commit, true

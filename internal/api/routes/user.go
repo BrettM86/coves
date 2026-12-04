@@ -52,6 +52,10 @@ type UserRouteOptions struct {
 	// When set, GetProfile includes viewer.blocking in the response for authenticated viewers.
 	UserBlockRepo userblocks.Repository
 
+	// ProfileRevGate is advanced to the commit rev of each profile the profile
+	// write handlers write through, so Jetstream skips older revs of it.
+	ProfileRevGate user.ProfileRevGate
+
 	// MediaPipeline is required for profile image uploads.
 	MediaPipeline *media.Pipeline
 
@@ -107,7 +111,7 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 	// social.coves.actor.updateProfile - procedure endpoint (authenticated)
 	// Updates the authenticated user's profile on their PDS (avatar, banner, displayName, description).
 	// This writes to the user's PDS and through to the users table, so the user's next read
-	// sees the change; the Jetstream consumer later re-applies the record or skips it as applied.
+	// sees the change, and advances the rev gate so the Jetstream consumer skips the record as applied.
 	var updateProfileHandler *user.UpdateProfileHandler
 	var mediaPipeline *media.Pipeline
 	if opts != nil {
@@ -121,6 +125,9 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 		updateProfileHandler = user.NewUpdateProfileHandler(oauthClient, mediaPipeline)
 	}
 	updateProfileHandler.WithProfileIndexer(service)
+	if opts != nil && opts.ProfileRevGate != nil {
+		updateProfileHandler.WithProfileRevGate(opts.ProfileRevGate)
+	}
 	r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.actor.updateProfile", updateProfileHandler.ServeHTTP)
 
 	// social.coves.actor.importBlueskyProfile - procedure endpoint (authenticated)
@@ -134,6 +141,9 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 		importBlueskyProfileHandler = user.NewImportBlueskyProfileHandler(oauthClient, service)
 	}
 	importBlueskyProfileHandler.WithProfileIndexer(service)
+	if opts != nil && opts.ProfileRevGate != nil {
+		importBlueskyProfileHandler.WithProfileRevGate(opts.ProfileRevGate)
+	}
 	r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.actor.importBlueskyProfile", importBlueskyProfileHandler.ServeHTTP)
 
 	// social.coves.actor.dismissBlueskyProfileImport - procedure endpoint (authenticated)

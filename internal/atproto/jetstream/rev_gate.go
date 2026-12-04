@@ -38,7 +38,7 @@ import (
 //     window for a concurrent feed to interleave in; an apply failure rolls
 //     the claim back un-advanced so retries/redrives replay the event.
 //     Exception: the user consumer's PROFILE path keeps the older
-//     check→write→advance protocol (RevGate.IsStale before the write,
+//     check→write→advance protocol (RevGate.Status before the write,
 //     RevGate.Advance after) because its write is an idempotent last-write-
 //     wins profile update where a brief unguarded window is acceptable.
 //
@@ -93,27 +93,48 @@ func claimRecordRev(ctx context.Context, q revGateQuerier, uri, rev string) (won
 	return true, hadPriorGateRow, nil
 }
 
-// recordRevIsStale reports whether the stored rev for the record URI is
-// greater than or equal to the incoming one (i.e. the event must be skipped).
-// No gate row, or an empty incoming rev, means not stale.
-func recordRevIsStale(ctx context.Context, q revGateQuerier, uri, rev string) (bool, error) {
+// RevGateStatus is what the gate knows about an incoming rev for a record.
+type RevGateStatus int
+
+const (
+	// RevGateUnordered: no gate is configured or the event carries no rev, so
+	// the gate cannot order it.
+	RevGateUnordered RevGateStatus = iota
+	// RevGateMissing: the gate has no row for the record. The incoming rev is
+	// not stale, but nothing shows it is newer than what is stored either: the
+	// stored state may have been written without advancing the gate.
+	RevGateMissing
+	// RevGateNewer: a gate row exists and the incoming rev is strictly greater.
+	RevGateNewer
+	// RevGateStale: the stored rev is greater than or equal to the incoming
+	// one; the event must be skipped.
+	RevGateStale
+)
+
+// recordRevStatus compares the incoming rev with the stored rev for the
+// record URI. An empty incoming rev is RevGateUnordered.
+func recordRevStatus(ctx context.Context, q revGateQuerier, uri, rev string) (RevGateStatus, error) {
 	if rev == "" {
-		return false, nil
+		return RevGateUnordered, nil
 	}
 	var stale bool
 	err := q.QueryRowContext(ctx,
 		`SELECT rev >= $2 FROM jetstream_record_revs WHERE record_uri = $1`, uri, rev,
 	).Scan(&stale)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return RevGateMissing, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("failed to check record rev for %s: %w", uri, err)
+		return RevGateUnordered, fmt.Errorf("failed to check record rev for %s: %w", uri, err)
 	}
-	return stale, nil
+	if stale {
+		return RevGateStale, nil
+	}
+	return RevGateNewer, nil
 }
 
-// lockedRecordRevIsStale is recordRevIsStale with the gate row locked until tx
+// lockedRecordRevIsStale reports whether the stored rev is greater than or
+// equal to the incoming one, with the gate row locked until tx
 // ends. A same-record event's tryAdvanceRecordRev waits on that lock, so no
 // newer event can commit between this answer and tx's commit. It advances
 // nothing. With no gate row there is nothing to lock and the event is not
@@ -151,7 +172,7 @@ func commitRecordURI(did string, commit *CommitEvent) string {
 // RevGate carries the gate's own DB handle for the consumers that write
 // through repository methods and therefore cannot join their writes into one
 // transaction with the gate. applyGated uses it to open the claim transaction
-// held across apply; IsStale/Advance expose the non-transactional
+// held across apply; Status/Advance expose the non-transactional
 // check→write→advance flavor still used by the user consumer's profile path.
 // A nil *RevGate disables gating entirely (tests, deployments consuming a
 // single feed).
@@ -164,13 +185,20 @@ func NewRevGate(db *sql.DB) *RevGate {
 	return &RevGate{db: db}
 }
 
+// Status reports how the event's rev compares with the stored rev for the
+// record URI. Nil-safe: a nil gate reports RevGateUnordered.
+func (g *RevGate) Status(ctx context.Context, uri, rev string) (RevGateStatus, error) {
+	if g == nil {
+		return RevGateUnordered, nil
+	}
+	return recordRevStatus(ctx, g.db, uri, rev)
+}
+
 // IsStale reports whether the event's rev is superseded by the stored rev
 // for the record URI. Nil-safe: a nil gate never reports stale.
 func (g *RevGate) IsStale(ctx context.Context, uri, rev string) (bool, error) {
-	if g == nil {
-		return false, nil
-	}
-	return recordRevIsStale(ctx, g.db, uri, rev)
+	status, err := g.Status(ctx, uri, rev)
+	return status == RevGateStale, err
 }
 
 // Advance records rev as the last applied rev for the record URI, keeping

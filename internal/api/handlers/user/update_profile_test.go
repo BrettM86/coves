@@ -39,6 +39,7 @@ type mockPDSClient struct {
 	putRecordWithCommitError  error
 	putRecordURI              string
 	putRecordCID              string
+	putRecordCommitRev        string
 	putRecordCalled           bool
 	putRecordWithCommitCalled bool
 
@@ -94,7 +95,7 @@ func (m *mockPDSClient) PutRecordWithCommit(_ context.Context, collection, rkey 
 		}
 		return nil, m.putRecordWithCommitError
 	}
-	return &pds.RecordCommit{URI: m.putRecordURI, CID: m.putRecordCID}, nil
+	return &pds.RecordCommit{URI: m.putRecordURI, CID: m.putRecordCID, CommitRev: m.putRecordCommitRev}, nil
 }
 
 func (m *mockPDSClient) PutRecordGuardedByCommit(_ context.Context, _, _ string, _ any, _, _ string) (*pds.RecordCommit, error) {

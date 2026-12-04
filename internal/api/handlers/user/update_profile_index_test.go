@@ -186,3 +186,75 @@ func TestUpdateProfileHandler_WriteThroughSurvivesRequestCancelAfterWrite(t *tes
 	assert.NoError(t, indexer.ctxErr, "the write-through runs on a context the disconnect does not cancel")
 	assertBoundedDeadline(t, indexer.deadline)
 }
+
+type recordingProfileRevGate struct {
+	uri   string
+	rev   string
+	calls int
+}
+
+func (r *recordingProfileRevGate) Advance(_ context.Context, uri, rev string) error {
+	r.calls++
+	r.uri, r.rev = uri, rev
+	return nil
+}
+
+// The write-through puts the committed rev in the same ordering domain as
+// Jetstream: once the users table holds the record, the rev gate must hold its
+// commit rev, or a lagging feed's older rev could still be applied over it.
+func TestUpdateProfileHandler_WriteThroughAdvancesRevGate(t *testing.T) {
+	const commitRev = "3lcommitrev2a"
+	for _, test := range []struct {
+		name      string
+		client    func() *mockPDSClient
+		indexErr  error
+		wantCalls int
+	}{
+		{
+			name: "committed rev advances the gate",
+			client: func() *mockPDSClient {
+				client := indexTestPDSClient()
+				client.putRecordCommitRev = commitRev
+				return client
+			},
+			wantCalls: 1,
+		},
+		{
+			name: "write with no commit rev leaves the gate",
+			client: func() *mockPDSClient {
+				client := indexTestPDSClient()
+				client.putRecordWithCommitError = pds.ErrNoCommit
+				return client
+			},
+		},
+		{
+			name: "failed write-through leaves the gate",
+			client: func() *mockPDSClient {
+				client := indexTestPDSClient()
+				client.putRecordCommitRev = commitRev
+				return client
+			},
+			indexErr: errors.New("database unavailable"),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gate := &recordingProfileRevGate{}
+			indexer := &recordingProfileIndexer{err: test.indexErr}
+			handler := NewUpdateProfileHandlerWithFactory(createMockFactory(test.client(), nil), testMediaPipeline(t)).
+				WithProfileIndexer(indexer).
+				WithProfileRevGate(gate)
+			displayName := "New name"
+
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, indexTestRequest(t, UpdateProfileRequest{DisplayName: &displayName}))
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, 1, indexer.calls)
+			require.Equal(t, test.wantCalls, gate.calls)
+			if test.wantCalls == 1 {
+				assert.Equal(t, "at://did:plc:testuser123/social.coves.actor.profile/self", gate.uri)
+				assert.Equal(t, commitRev, gate.rev)
+			}
+		})
+	}
+}

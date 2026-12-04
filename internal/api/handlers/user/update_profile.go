@@ -34,6 +34,13 @@ type ProfileIndexer interface {
 	UpdateProfile(ctx context.Context, did string, input users.UpdateProfileInput) (*users.User, error)
 }
 
+// ProfileRevGate records the repo rev of a profile record the AppView has
+// applied, in the same rev gate the Jetstream consumer orders profile events
+// by.
+type ProfileRevGate interface {
+	Advance(ctx context.Context, uri, rev string) error
+}
+
 const (
 	// MaxDisplayNameGraphemes is the maximum display name length in graphemes (per atProto lexicon)
 	MaxDisplayNameGraphemes = 64
@@ -73,6 +80,7 @@ type UpdateProfileHandler struct {
 	pdsClientFactory PDSClientFactory // Optional: custom factory for testing
 	pipeline         *media.Pipeline
 	profileIndexer   ProfileIndexer // Optional: writes the saved profile through to the users table
+	profileRevGate   ProfileRevGate // Optional: records the written-through profile's commit rev
 }
 
 // NewUpdateProfileHandler creates a new update profile handler.
@@ -112,6 +120,14 @@ func NewUpdateProfileHandlerWithFactory(factory PDSClientFactory, pipeline *medi
 // saving reads the old values.
 func (h *UpdateProfileHandler) WithProfileIndexer(indexer ProfileIndexer) *UpdateProfileHandler {
 	h.profileIndexer = indexer
+	return h
+}
+
+// WithProfileRevGate makes the handler advance the rev gate to the commit rev
+// of each profile it writes through, so Jetstream does not apply an older rev
+// over it.
+func (h *UpdateProfileHandler) WithProfileRevGate(gate ProfileRevGate) *UpdateProfileHandler {
+	h.profileRevGate = gate
 	return h
 }
 
@@ -308,7 +324,7 @@ func (h *UpdateProfileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 	// 9. Put profile record to PDS using com.atproto.repo.putRecord, and
 	// 10. write it through to the users table.
-	commit, ok := commitProfileRecord(ctx, w, pdsClient, h.profileIndexer, userDID, session.HostURL, profile, swapRecord)
+	commit, ok := commitProfileRecord(ctx, w, pdsClient, h.profileIndexer, h.profileRevGate, userDID, session.HostURL, profile, swapRecord)
 	if !ok {
 		return
 	}

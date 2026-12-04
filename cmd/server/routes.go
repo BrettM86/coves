@@ -183,6 +183,7 @@ func (a *application) userRouteOptions() *routes.UserRouteOptions {
 	return &routes.UserRouteOptions{
 		UserBlockRepo:                    a.userBlockRepo,
 		MediaPipeline:                    a.mediaPipeline,
+		ProfileRevGate:                   a.revGate,
 		BlueskyProfileImagePreviewSource: a.cfg.Media.BlueskyProfileImagePreviewSource,
 	}
 }

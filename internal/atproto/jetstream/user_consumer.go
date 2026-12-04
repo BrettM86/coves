@@ -408,29 +408,38 @@ func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *Jets
 	// before the write and advanced after it (check→write→advance; the write is
 	// idempotent, so a crash in between replays safely).
 	uri := commitRecordURI(event.Did, event.Commit)
-	stale, err := c.revGate.IsStale(ctx, uri, event.Commit.Rev)
+	revStatus, err := c.revGate.Status(ctx, uri, event.Commit.Rev)
 	if err != nil {
 		return err
 	}
-	if stale {
+	if revStatus == RevGateStale {
 		logSkippedStaleRev(ConsumerUsers, event.Commit.Operation, uri, event.Commit.Rev)
 		return nil
 	}
 
-	// RECENCY GUARD: a redriven (DeadLetterRedriver) or rewound profile event can
-	// arrive AFTER a newer profile write was already applied; applying it would
-	// silently revert the newer profile. users.updated_at is bumped by every
-	// UpdateProfile/UpdateHandle, so an event older than the row's last successful
-	// write is skipped. Skipping is SUCCESS — the newer state wins.
+	// RECENCY GUARD: orders the events the rev gate cannot. It applies unless
+	// a gate row exists and the incoming rev is strictly newer (RevGateNewer):
+	// to rev-less events, to a consumer with no gate, and to profiles with no
+	// gate row (stored before migration 033 or by the PDS backfill), where an
+	// incoming rev says nothing about the stored row and a rewound or redriven
+	// older event would otherwise revert a newer profile. users.updated_at is
+	// bumped by every UpdateProfile/UpdateHandle, so an event older than the
+	// row's last successful write is skipped. Skipping is SUCCESS — the newer
+	// state wins.
 	//
 	// CAVEAT (unlike posts/comments, which store the Jetstream event time as their
 	// watermark): updated_at is AppView wall clock, so this compares across clock
-	// domains. That is safe for redrives (replayed minutes after the newer write)
-	// and for human-paced profile edits; only two writes for the same user landing
-	// within the ingest lag could be spuriously skipped, and the next profile edit
-	// self-heals. The rev gate above is exact for events that carry a rev; this
-	// guard remains for rev-less events (old dead letters, synthetic tests).
-	if evTime, ok := eventTime(event.TimeUS); ok &&
+	// domains. Two writes for the same user landing within the ingest lag can be
+	// spuriously skipped. A Jetstream catch-up is the worst case: each applied
+	// edit stamps updated_at = NOW(), later than every backlog event behind it,
+	// so the guard would drop every edit after the first. Once a gate row
+	// exists the rev gate orders those edits instead. A user with no gate row
+	// whose updated_at was bumped during catch-up (for example by an identity
+	// event's UpdateHandle) still has the first replayed profile edit skipped,
+	// and since a skip writes no gate row, the later replayed edits too; that
+	// is the behaviour before rev ordering and is accepted. The next live edit
+	// self-heals it.
+	if evTime, ok := eventTime(event.TimeUS); ok && revStatus != RevGateNewer &&
 		existingUser != nil && !existingUser.UpdatedAt.IsZero() && !existingUser.UpdatedAt.Before(evTime) {
 		log.Printf("INFO: skipping stale profile event for %s (event time %s <= last user write %s; newer state already applied)",
 			event.Did, evTime.Format(time.RFC3339Nano), existingUser.UpdatedAt.Format(time.RFC3339Nano))
