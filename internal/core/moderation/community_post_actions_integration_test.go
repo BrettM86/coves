@@ -258,7 +258,7 @@ func TestCommunityPostActionsDB_FirehoseCopyOfALocalRemoval(t *testing.T) {
 	copyOfCommit := func() {
 		t.Helper()
 		require.NoError(t, f.deliverPost(postStandEvent("create", posts.RemovalCollection, post.SubjectRkey, rosterHeadOneRev,
-			postRemovalWrittenCID, removalRecordBody(post, "spam", postDBRemovalReason, "2026-11-13T12:00:00.000Z"))))
+			postRemovalWrittenCID, moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, "2026-11-13T12:00:00.000Z"))))
 		require.NoError(t, f.deliverPost(postStandEvent("delete", posts.AcceptanceCollection, post.SubjectRkey, rosterHeadOneRev, "", nil)))
 	}
 	want := []storedPostAction{localPostAction("remove", rosterModerator, false, post.URI, postDBReasonSpam)}

@@ -187,6 +187,17 @@ and `appealResolved` values in `#reason` `knownValues` and the optional
 4b's `--update` republish of `notification/defs.json` carries them; it has not
 run.
 
+Additive change awaiting publication: `community/removal.json`,
+`moderation/ban.json` and `community/moderator.json` gained the optional
+`moderator` (string, `format: did`), the account that made the decision.
+Removal and ban records written through the community moderation procedures
+carry it; instance-authority and automatic removal and ban writes leave it out.
+Role records carry it on creation, invitation accepts, both records of an
+ownership transfer and owner back-fill. Step 2's `--update` republish
+of `community/removal.json` carries it, and `moderation/ban.json` has the field
+at its first publish in step 3e. Neither has run. `community/moderator.json`
+is held back (below) and has the field at its first publish.
+
 Held back, because the governance and tribunal design has not landed. Paths
 are relative to `internal/atproto/lexicon/social/coves/`, and the test fails if
 a publish command names any of them:
@@ -196,8 +207,8 @@ a publish command names any of them:
 - `moderation/vote.json`
 - `community/rules.json`
 - `community/moderator.json` (redesigned for the community roster: a record in
-  the community's repo at the subject's derived key, carrying `subject`, `role`
-  and `createdAt`; awaiting publication)
+  the community's repo at the subject's derived key, carrying `subject`, `role`,
+  `createdAt` and the optional `moderator`; awaiting publication)
 
 Also held back: the content classifier review, operations and metrics
 endpoints, which only this instance's admins call

@@ -110,6 +110,28 @@ func TestTrustedBridgePDSHostsValidatedAtLoad(t *testing.T) {
 	}
 }
 
+func TestBridgeHostConfigErrorsNeverEchoCredentials(t *testing.T) {
+	values := map[string]string{
+		"credentials":                     "https://user:s3cret@tdpl.io",
+		"credentials and path":            "https://user:s3cret@tdpl.io/path",
+		"credentials that fail url.Parse": "https://user:s3cret@tdpl.io:%zz",
+	}
+	for _, variable := range []string{"TRUSTED_BRIDGE_PDS_HOSTS", "HOSTED_COMMUNITY_VOTE_BRIDGE_HOST"} {
+		for name, value := range values {
+			t.Run(variable+"/"+name, func(t *testing.T) {
+				clearEnv(t)
+				t.Setenv("IS_DEV_ENV", "true")
+				t.Setenv(variable, value)
+
+				_, err := Load()
+				require.Error(t, err)
+				require.Contains(t, err.Error(), variable)
+				require.NotContains(t, err.Error(), "s3cret", "a startup config error must not carry a credential")
+			})
+		}
+	}
+}
+
 func TestBridgedVotePollIntervalIsNotValidatedWithoutTrustedHosts(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("IS_DEV_ENV", "true")
@@ -117,4 +139,62 @@ func TestBridgedVotePollIntervalIsNotValidatedWithoutTrustedHosts(t *testing.T) 
 
 	_, err := Load()
 	require.NoError(t, err, "with no trust list there is no poller to misconfigure")
+}
+
+func TestHostedCommunityVoteBridgeHostLoaded(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("IS_DEV_ENV", "true")
+	t.Setenv("HOSTED_COMMUNITY_VOTE_BRIDGE_HOST", "https://bridge.example:8443")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "https://bridge.example:8443", cfg.Instance.HostedCommunityVoteBridgeHost)
+}
+
+func TestHostedCommunityVoteBridgeHostRejectsInvalidValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "path", value: "https://bridge.example/pds"},
+		{name: "query", value: "https://bridge.example?x=1"},
+		{name: "no scheme", value: "bridge.example"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("IS_DEV_ENV", "true")
+			t.Setenv("HOSTED_COMMUNITY_VOTE_BRIDGE_HOST", test.value)
+
+			_, err := Load()
+			require.Error(t, err, "the hosted bridge host is a dial target and must be scheme + host only")
+			require.Contains(t, err.Error(), "HOSTED_COMMUNITY_VOTE_BRIDGE_HOST")
+		})
+	}
+}
+
+func TestBridgedVotePollIntervalValidatedWithOnlyHostedHost(t *testing.T) {
+	for _, value := range []string{"0s", "-5m"} {
+		t.Run(value, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("IS_DEV_ENV", "true")
+			t.Setenv("HOSTED_COMMUNITY_VOTE_BRIDGE_HOST", "https://bridge.example")
+			t.Setenv("BRIDGED_VOTE_POLL_INTERVAL", value)
+
+			_, err := Load()
+			require.Error(t, err, "the hosted setting alone runs the poller, so its interval must be positive")
+			require.Contains(t, err.Error(), "BRIDGED_VOTE_POLL_INTERVAL")
+		})
+	}
+}
+
+func TestClearEnvClearsHostedCommunityVoteBridgeHost(t *testing.T) {
+	t.Setenv("HOSTED_COMMUNITY_VOTE_BRIDGE_HOST", "https://bridge.example")
+	clearEnv(t)
+	t.Setenv("IS_DEV_ENV", "true")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Instance.HostedCommunityVoteBridgeHost,
+		"a value in the process environment must not leak into tests that clear it")
 }

@@ -54,7 +54,7 @@ func TestCommunityBanFirehoseDB_LocalWriteCopies(t *testing.T) {
 
 			// The ban's commit landed at head one, the unban's at head two.
 			f.deliverBan(t, rosterCommunity, "create", rosterHeadOneRev, banWrittenCID,
-				banRecordBody(banReason, &expiry, banLocalCreatedAt))
+				moderatorBanRecordBody(rosterModerator, banReason, &expiry, banLocalCreatedAt))
 			if tt.unban {
 				f.deliverBan(t, rosterCommunity, "delete", rosterHeadTwoRev, "", nil)
 			}

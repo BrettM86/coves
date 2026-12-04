@@ -283,6 +283,46 @@ func TestInstanceRemovalWriter_ReadsTheStandingRecords(t *testing.T) {
 	assert.Nil(t, removal, "no removal stands for the post")
 }
 
+// A standing removal reports whether its record has a moderator key at all:
+// any value counts, even a malformed one or null; only an absent key does not.
+func TestInstanceRemovalWriter_StandingRemovalReportsAModeratorKey(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		moderator    any
+		present      bool
+		hasModerator bool
+	}{
+		{name: "a DID", moderator: "did:plc:mmmmmmmmmmmmmmmmmmmmmmmm", present: true, hasModerator: true},
+		{name: "a number", moderator: 42, present: true, hasModerator: true},
+		{name: "null", moderator: nil, present: true, hasModerator: true},
+		{name: "absent", present: false, hasModerator: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := instanceRemovalBody(writerPostURI, writerPostCID, "spam")
+			if tc.present {
+				body["moderator"] = tc.moderator
+			}
+			repo := newFakeCommunityRepo(writerCommunityDID)
+			seedRemoval(repo, writerPostURI, instanceRemovalOwnedCID, body)
+
+			removal, err := newInstanceRemovalWriter(repo).StandingRemoval(context.Background(), writerCommunityDID, writerPostURI)
+			require.NoError(t, err)
+			assert.Equal(t, &StandingRemoval{
+				CID:          instanceRemovalOwnedCID,
+				SubjectURI:   writerPostURI,
+				SubjectCID:   writerPostCID,
+				Code:         "spam",
+				CreatedAt:    instanceRemovalCreatedAt,
+				HasModerator: tc.hasModerator,
+			}, removal)
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // B2: UndoInstanceRemoval
 // ---------------------------------------------------------------------------

@@ -565,7 +565,7 @@ func TestCommunityInvitationDB_AdminOffersOwnershipOfAnOwnerlessCommunity(t *tes
 	assert.Equal(t, []writtenBatch{{
 		Writes: []writtenRecord{{
 			Op: "create", Collection: "social.coves.community.moderator", RKey: rosterOutsiderKey,
-			Record: roleBody(rosterOutsider, "owner", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterOutsider, "owner", "2026-11-13T12:00:00.000Z", "did:plc:rosteradmin"),
 		}},
 		SwapCommit: rosterHeadZeroCID,
 	}}, decodeBatches(t, f.repo.batchesSnapshot()), "one create of the invitee's owner record, nothing else")
@@ -598,11 +598,11 @@ func TestCommunityInvitationDB_AdminOffersOwnershipOfAnOwnedCommunity(t *testing
 	assert.ElementsMatch(t, []writtenRecord{
 		{
 			Op: "create", Collection: "social.coves.community.moderator", RKey: rosterOutsiderKey,
-			Record: roleBody(rosterOutsider, "owner", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterOutsider, "owner", "2026-11-13T12:00:00.000Z", "did:plc:rosteradmin"),
 		},
 		{
 			Op: "update", Collection: "social.coves.community.moderator", RKey: rosterOwnerKey,
-			Record: roleBody(rosterOwner, "moderator", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterOwner, "moderator", "2026-11-13T12:00:00.000Z", "did:plc:rosteradmin"),
 		},
 	}, batches[0].Writes, "the invitee's owner record and O's record rewritten as moderator in the one call")
 	assert.Equal(t, map[string]indexedRole{

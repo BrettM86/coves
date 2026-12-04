@@ -495,6 +495,7 @@ func (s *CommunityActionService) newPostIntent(action resolvedPostAction, auth c
 			"subject":   map[string]any{"uri": action.postURI, "cid": state.CID},
 			"code":      action.code,
 			"createdAt": removalCreatedAt,
+			"moderator": action.actorDID,
 		}
 		if action.reason != "" {
 			body["reason"] = action.reason
@@ -540,7 +541,7 @@ func (s *CommunityActionService) removalCreatedAt(ctx context.Context, tx Commun
 	standing := posts.StandingRemoval{
 		CID: removal.CID, SubjectURI: subjectURI, SubjectCID: recordSubjectCID(removal),
 		Code: recordString(removal, "code"), Reason: recordString(removal, "reason"),
-		CreatedAt: recordString(removal, "createdAt"),
+		CreatedAt: recordString(removal, "createdAt"), HasModerator: recordHasModerator(removal),
 	}
 	outboxWrote, err := tx.InstanceOutboxWroteRemoval(ctx, communityDID, standing)
 	if err != nil {
@@ -553,6 +554,13 @@ func (s *CommunityActionService) removalCreatedAt(ctx context.Context, tx Commun
 		createdAt = postIntentCreatedAt(now.Add(time.Second))
 	}
 	return createdAt, nil
+}
+
+// recordHasModerator reports whether a record has a moderator key, whatever
+// its value.
+func recordHasModerator(record *pds.RecordResponse) bool {
+	_, ok := record.Value["moderator"]
+	return ok
 }
 
 // standingCreatedAt is a standing record's createdAt, which an update keeps,
@@ -582,6 +590,7 @@ type postIntentStand struct {
 	postURI, postCID string
 	code, reason     string
 	createdAt        string
+	moderator        string
 }
 
 func readPostIntentStand(intent CommunityIntent) (postIntentStand, error) {
@@ -605,6 +614,7 @@ func readPostIntentStand(intent CommunityIntent) (postIntentStand, error) {
 		Code      string `json:"code"`
 		Reason    string `json:"reason"`
 		CreatedAt string `json:"createdAt"`
+		Moderator string `json:"moderator"`
 	}
 	if err := json.Unmarshal(stand.body, &record); err != nil {
 		return postIntentStand{}, fmt.Errorf("%w: decoding post intent %s's stand record: %w", ErrModerationUnavailable, intent.ID, err)
@@ -614,6 +624,7 @@ func readPostIntentStand(intent CommunityIntent) (postIntentStand, error) {
 	}
 	stand.postURI, stand.postCID = record.Subject.URI, record.Subject.CID
 	stand.code, stand.reason, stand.createdAt = record.Code, record.Reason, record.CreatedAt
+	stand.moderator = record.Moderator
 	return stand, nil
 }
 
@@ -659,7 +670,7 @@ func (s *CommunityActionService) writePostIntent(ctx context.Context, tx Communi
 	if stand.removing {
 		written, err = s.writer.WriteRemoval(ctx, posts.CommunityRemovalCommand{
 			CommunityDID: intent.CommunityDID, PostURI: stand.postURI, PostCID: stand.postCID,
-			Code: posts.DecisionCode(stand.code), Reason: stand.reason,
+			Code: posts.DecisionCode(stand.code), Reason: stand.reason, Moderator: stand.moderator,
 			CreatedAt: stand.createdAt, ReplaceCreatedAtOf: intent.ReplacedCID, BeforeCommit: beforeCommit,
 		})
 	} else {

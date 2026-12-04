@@ -43,6 +43,28 @@ func TestBuildBridgedVotePoller(t *testing.T) {
 	})
 }
 
+func TestBuildBridgedVotePollerWithOnlyHostedHost(t *testing.T) {
+	t.Run("valid hosted host builds the poller", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Instance.HostedCommunityVoteBridgeHost = "https://bridge.example"
+		cfg.Instance.BridgedVotePollInterval = 5 * time.Minute
+		a := &application{cfg: cfg}
+		require.NoError(t, a.buildBridgedVotePoller())
+		require.NotNil(t, a.bridgedVotePoller, "the hosted setting alone must run the poller")
+	})
+
+	t.Run("invalid hosted host is a wiring error naming the value", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Instance.HostedCommunityVoteBridgeHost = "https://bridge.example/pds"
+		cfg.Instance.BridgedVotePollInterval = 5 * time.Minute
+		a := &application{cfg: cfg}
+		err := a.buildBridgedVotePoller()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "https://bridge.example/pds")
+		require.Nil(t, a.bridgedVotePoller)
+	})
+}
+
 func countOccurrences(s, substr string) int {
 	count := 0
 	for i := 0; i+len(substr) <= len(s); i++ {

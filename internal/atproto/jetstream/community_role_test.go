@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -126,6 +127,43 @@ func TestCommunityRole_InvalidRecordsArePermanent(t *testing.T) {
 			assert.Empty(t, store.upserted)
 			// The invalid record removes whatever role its record key held.
 			assert.Equal(t, []string{roleTestCommunity + "/" + tt.rkey}, store.deleted)
+		})
+	}
+}
+
+// The moderator key names the account whose decision made the role. The
+// consumer ignores it: a record with any value, or none, parses to the same
+// role.
+func TestCommunityRole_ParseIgnoresTheModeratorKey(t *testing.T) {
+	tests := []struct {
+		name      string
+		moderator any
+		present   bool
+	}{
+		{name: "no moderator"},
+		{name: "a DID moderator, as a bridged community writes", moderator: "did:plc:bridgedmoderator", present: true},
+		{name: "a moderator that is not a DID", moderator: "not-a-did", present: true},
+		{name: "a moderator that is a number", moderator: 42, present: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			record := roleRecord(roleTestSubject, "moderator", "2026-11-01T10:00:00Z")
+			if tt.present {
+				record["moderator"] = tt.moderator
+			}
+			event := roleCommitEvent(roleTestCommunity, roleTestSubjectKey, record)
+
+			role, err := parseRoleRecord(roleTestCommunity, event.Commit)
+
+			require.NoError(t, err)
+			assert.Equal(t, &communities.CommunityRole{
+				CommunityDID:    "did:plc:rolecommunity1",
+				SubjectDID:      "did:plc:troublemaker456",
+				Role:            "moderator",
+				RecordKey:       "a5uzm6rn7ba5hnqtdjrd22rg53skdtu6ksiksa5eini4ychhrcpa",
+				RecordCID:       "bafyreirolerecord",
+				RecordCreatedAt: time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC),
+			}, role)
 		})
 	}
 }

@@ -462,6 +462,7 @@ func (s *communityService) writeCreatorOwnerRecord(ctx context.Context, account 
 		"$type":     RoleCollection,
 		"subject":   creatorDID,
 		"role":      RoleOwner,
+		"moderator": creatorDID,
 		"createdAt": createdAt.Format(time.RFC3339),
 	}
 	generic, err := pds.NewFromAccessToken(s.pdsURL, account.DID, account.AccessToken, s.pdsClientOptions...)

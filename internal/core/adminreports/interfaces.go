@@ -56,4 +56,23 @@ type Service interface {
 
 	// SubmitAppeal validates and stores an appeal of an instance label.
 	SubmitAppeal(ctx context.Context, req AppealRequest) (*Report, error)
+
+	// SubmitOrdinaryReport files an ordinary labeler report on a reportable
+	// subject.
+	SubmitOrdinaryReport(ctx context.Context, req OrdinaryReportRequest) (*Report, error)
+}
+
+// OrdinaryReportRequest is an ordinary report filed through the instance
+// labeler. Reason is the Coves reason: spam, harassment or other.
+type OrdinaryReportRequest struct {
+	ReporterDID string
+	SubjectURI  string
+	Reason      string
+	Explanation string
+}
+
+// ReportableSubjectReader answers whether a subject may receive an ordinary
+// labeler report.
+type ReportableSubjectReader interface {
+	ReportableSubject(ctx context.Context, uri string) (bool, error)
 }

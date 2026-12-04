@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,19 +31,43 @@ const (
 	createReportPath   = "/xrpc/com.atproto.moderation.createReport"
 	reasonAppealType   = "com.atproto.moderation.defs#reasonAppeal"
 	strongRefType      = "com.atproto.repo.strongRef"
+
+	ordinaryReporterDID = "did:plc:ordinaryreporter"
+	ordinaryPostURI     = "at://did:plc:reportedauthor/social.coves.community.post/3mabcdef2345a"
+	ordinaryPostV2URI   = "at://did:plc:reportedauthor/social.coves.community.postv2/3mabcdef2345a"
+	ordinaryCommentURI  = "at://did:plc:reportedauthor/social.coves.community.comment/3mabcdef2345a"
+	// ordinaryCallerCID is the CID callers send; nothing compares it with an
+	// indexed CID.
+	ordinaryCallerCID = "bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"
 )
 
 // appealStoredAt is the creation time the repository fake assigns.
 var appealStoredAt = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 
+// ordinaryStoredAt is the creation time the repository fake assigns to an
+// ordinary report.
+var ordinaryStoredAt = time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+
 // appealRepositoryFake stores appeals in memory, assigning ID 42 and
-// appealStoredAt, or refuses every appeal with createAppealErr.
+// appealStoredAt, or refuses every appeal with createAppealErr. It files
+// ordinary reports the same way, assigning ID 77 and ordinaryStoredAt, or
+// refuses every one with createErr; createAttempts counts filings tried.
 type appealRepositoryFake struct {
 	createAppealErr error
 	appeals         []adminreports.Report
+	createErr       error
+	createAttempts  int
+	reports         []adminreports.Report
 }
 
-func (f *appealRepositoryFake) Create(context.Context, *adminreports.Report) error {
+func (f *appealRepositoryFake) Create(_ context.Context, report *adminreports.Report) error {
+	f.createAttempts++
+	if f.createErr != nil {
+		return f.createErr
+	}
+	report.ID = 77
+	report.CreatedAt = ordinaryStoredAt
+	f.reports = append(f.reports, *report)
 	return nil
 }
 
@@ -76,6 +102,25 @@ func (f appealSubjectReaderFake) AppealSubject(_ context.Context, uri string) (*
 	return &copied, nil
 }
 
+// reportableAnswer is what the reportable-subject fake says about one URI.
+type reportableAnswer struct {
+	reportable bool
+	err        error
+}
+
+// reportableSubjectReaderFake answers from a fixed table; a URI it does not
+// hold is not reportable. asked records every URI it was asked about.
+type reportableSubjectReaderFake struct {
+	answers map[string]reportableAnswer
+	asked   []string
+}
+
+func (f *reportableSubjectReaderFake) ReportableSubject(_ context.Context, uri string) (bool, error) {
+	f.asked = append(f.asked, uri)
+	answer := f.answers[uri]
+	return answer.reportable, answer.err
+}
+
 // recordingMessageSender records every operator alert that would reach Telegram.
 type recordingMessageSender struct {
 	messages []string
@@ -89,11 +134,13 @@ func (s *recordingMessageSender) SendMessage(_ context.Context, text string) err
 type appealHarness struct {
 	repository *appealRepositoryFake
 	reader     appealSubjectReaderFake
+	reportable *reportableSubjectReaderFake
 	sender     *recordingMessageSender
 }
 
 // newAppealHarness indexes the author's post (and an app.bsky post by the same
-// author) at appealCurrentCID with an active instance nsfw label.
+// author) at appealCurrentCID with an active instance nsfw label, and treats
+// the ordinary post, postv2 and comment subjects as reportable.
 func newAppealHarness() *appealHarness {
 	return &appealHarness{
 		repository: &appealRepositoryFake{},
@@ -107,6 +154,11 @@ func newAppealHarness() *appealHarness {
 				TargetType: adminreports.TargetTypePost, ActiveLabelActionID: appealLabelAction,
 			},
 		},
+		reportable: &reportableSubjectReaderFake{answers: map[string]reportableAnswer{
+			ordinaryPostURI:    {reportable: true},
+			ordinaryPostV2URI:  {reportable: true},
+			ordinaryCommentURI: {reportable: true},
+		}},
 		sender: &recordingMessageSender{},
 	}
 }
@@ -117,6 +169,7 @@ func (h *appealHarness) serve(t *testing.T, callerDID string, body any) *httptes
 	service := adminreports.NewService(h.repository,
 		adminreports.WithNotifier(adminreports.NewMessageNotifier(h.sender, nil)),
 		adminreports.WithAppealSubjectReader(h.reader),
+		adminreports.WithReportableSubjectReader(h.reportable),
 	)
 	handler := NewCreateReportHandler(service)
 
@@ -270,7 +323,7 @@ func TestCreateReportAppealInputValidation(t *testing.T) {
 		{
 			name: "reasonType is not reasonAppeal",
 			body: map[string]any{
-				"reasonType": "com.atproto.moderation.defs#reasonSpam",
+				"reasonType": "com.atproto.moderation.defs#reasonBogus",
 				"reason":     "please review",
 				"subject":    map[string]any{"$type": strongRefType, "uri": appealPostURI, "cid": appealCurrentCID},
 			},
@@ -346,6 +399,286 @@ func TestCreateReportAppealInputValidation(t *testing.T) {
 			requireXRPCError(t, response, test.wantStatus, "InvalidRequest")
 			assert.Empty(t, harness.repository.appeals, "nothing stored")
 			assert.Empty(t, harness.sender.messages, "no operator alert")
+		})
+	}
+}
+
+// ordinaryBody is a createReport input reporting the strongRef uri at cid
+// with reasonType and reason; an empty reason is left out.
+func ordinaryBody(reasonType, reason, uri, cid string) map[string]any {
+	body := map[string]any{
+		"reasonType": reasonType,
+		"subject":    map[string]any{"$type": strongRefType, "uri": uri, "cid": cid},
+	}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	return body
+}
+
+// requireNothingFiled asserts no report or appeal was stored and no operator
+// was alerted.
+func requireNothingFiled(t *testing.T, harness *appealHarness) {
+	t.Helper()
+	assert.Empty(t, harness.repository.reports, "no report filed")
+	assert.Empty(t, harness.repository.appeals, "no appeal stored")
+	assert.Empty(t, harness.sender.messages, "no operator alert")
+}
+
+func TestCreateReportOrdinaryReasons(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		reasonType     string
+		reason         string
+		uri            string
+		wantReason     adminreports.Reason
+		wantTargetType adminreports.TargetType
+		refused        bool
+	}{
+		{
+			name: "spam on a post", reasonType: "com.atproto.moderation.defs#reasonSpam",
+			reason: "selling followers", uri: ordinaryPostURI,
+			wantReason: adminreports.ReasonSpam, wantTargetType: adminreports.TargetTypePost,
+		},
+		{
+			name: "rude on a postv2", reasonType: "com.atproto.moderation.defs#reasonRude",
+			reason: "insults the author", uri: ordinaryPostV2URI,
+			wantReason: adminreports.ReasonHarassment, wantTargetType: adminreports.TargetTypePost,
+		},
+		{
+			name: "violation on a comment", reasonType: "com.atproto.moderation.defs#reasonViolation",
+			reason: "breaks the rules", uri: ordinaryCommentURI,
+			wantReason: adminreports.ReasonOther, wantTargetType: adminreports.TargetTypeComment,
+		},
+		{
+			name: "misleading on a postv2 without a reason", reasonType: "com.atproto.moderation.defs#reasonMisleading",
+			uri:        ordinaryPostV2URI,
+			wantReason: adminreports.ReasonOther, wantTargetType: adminreports.TargetTypePost,
+		},
+		{
+			name: "sexual on a comment", reasonType: "com.atproto.moderation.defs#reasonSexual",
+			reason: "unlabelled nudity", uri: ordinaryCommentURI,
+			wantReason: adminreports.ReasonOther, wantTargetType: adminreports.TargetTypeComment,
+		},
+		{
+			name: "other on a post", reasonType: "com.atproto.moderation.defs#reasonOther",
+			reason: "something else", uri: ordinaryPostURI,
+			wantReason: adminreports.ReasonOther, wantTargetType: adminreports.TargetTypePost,
+		},
+		{
+			name: "ozone child-safety reason is refused", reasonType: "tools.ozone.report.defs#reasonChildSafetyCSAM",
+			reason: "please review", uri: ordinaryPostURI, refused: true,
+		},
+		{
+			name: "unknown atproto reason is refused", reasonType: "com.atproto.moderation.defs#reasonBogus",
+			reason: "please review", uri: ordinaryPostURI, refused: true,
+		},
+		{
+			name: "empty reasonType is refused", reasonType: "",
+			reason: "please review", uri: ordinaryPostURI, refused: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harness := newAppealHarness()
+
+			response := harness.serve(t, ordinaryReporterDID,
+				ordinaryBody(test.reasonType, test.reason, test.uri, ordinaryCallerCID))
+
+			if test.refused {
+				requireXRPCError(t, response, http.StatusBadRequest, "InvalidRequest")
+				requireNothingFiled(t, harness)
+				return
+			}
+
+			require.Equal(t, http.StatusOK, response.Code, "body: %s", response.Body.String())
+			var output map[string]any
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &output), "output must be JSON: %q", response.Body.String())
+			assert.Equal(t, float64(77), output["id"])
+			assert.Equal(t, test.reasonType, output["reasonType"])
+			if test.reason == "" {
+				assert.NotContains(t, output, "reason", "an empty reason is omitted")
+			} else {
+				assert.Equal(t, test.reason, output["reason"])
+			}
+			assert.Equal(t, map[string]any{"$type": strongRefType, "uri": test.uri, "cid": ordinaryCallerCID}, output["subject"])
+			assert.Equal(t, ordinaryReporterDID, output["reportedBy"])
+			if createdAt, ok := output["createdAt"].(string); assert.True(t, ok, "createdAt is a string") {
+				parsed, err := time.Parse(time.RFC3339Nano, createdAt)
+				if assert.NoError(t, err, "createdAt must be an RFC 3339 datetime") {
+					assert.True(t, ordinaryStoredAt.Equal(parsed), "createdAt = %s, want 2026-12-01T09:30:00Z", createdAt)
+				}
+			}
+
+			require.Len(t, harness.repository.reports, 1, "exactly one report filed")
+			filed := harness.repository.reports[0]
+			assert.Equal(t, test.wantReason, filed.Reason)
+			assert.Equal(t, test.wantTargetType, filed.TargetType)
+			assert.Equal(t, ordinaryReporterDID, filed.ReporterDID)
+			assert.Equal(t, test.uri, filed.TargetURI)
+			assert.Equal(t, test.reason, filed.Explanation)
+			assert.Equal(t, adminreports.StatusOpen, filed.Status)
+			assert.Nil(t, filed.SubjectCID, "an ordinary report stores no CID")
+			assert.Empty(t, harness.repository.appeals, "no appeal stored")
+			assert.Len(t, harness.sender.messages, 1, "one operator alert for the filed report")
+		})
+	}
+}
+
+func TestCreateReportOrdinaryInputValidation(t *testing.T) {
+	const spamType = "com.atproto.moderation.defs#reasonSpam"
+
+	for _, test := range []struct {
+		name     string
+		body     map[string]any
+		accepted bool
+		// reportableURI is answered reportable by the reader fake, so only the
+		// handler's own collection rule can refuse the row.
+		reportableURI string
+	}{
+		{
+			name: "subject is a repoRef",
+			body: map[string]any{
+				"reasonType": spamType,
+				"subject":    map[string]any{"$type": "com.atproto.admin.defs#repoRef", "did": "did:plc:reportedauthor"},
+			},
+		},
+		{
+			name: "repoRef carrying a Coves uri and cid",
+			body: map[string]any{
+				"reasonType": spamType,
+				"subject": map[string]any{
+					"$type": "com.atproto.admin.defs#repoRef", "did": "did:plc:reportedauthor",
+					"uri": ordinaryPostURI, "cid": ordinaryCallerCID,
+				},
+			},
+		},
+		{
+			name:          "strongRef to a Bluesky post",
+			body:          ordinaryBody(spamType, "", "at://did:plc:reportedauthor/app.bsky.feed.post/3mabcdef2345a", ordinaryCallerCID),
+			reportableURI: "at://did:plc:reportedauthor/app.bsky.feed.post/3mabcdef2345a",
+		},
+		{
+			name:          "strongRef to a community profile",
+			body:          ordinaryBody(spamType, "", "at://did:plc:reportedauthor/social.coves.community.profile/self", ordinaryCallerCID),
+			reportableURI: "at://did:plc:reportedauthor/social.coves.community.profile/self",
+		},
+		{
+			name: "cid is not a CID",
+			body: ordinaryBody(spamType, "", ordinaryPostURI, "shortnoncid"),
+		},
+		{
+			name: "cid is empty",
+			body: ordinaryBody(spamType, "", ordinaryPostURI, ""),
+		},
+		{
+			name: "cid has the right length but forbidden characters",
+			body: ordinaryBody(spamType, "", ordinaryPostURI, "b"+strings.Repeat("0", 58)),
+		},
+		{
+			name: "cid one character short",
+			body: ordinaryBody(spamType, "", ordinaryPostURI, "b"+strings.Repeat("a", 57)),
+		},
+		{
+			name: "cid one character long",
+			body: ordinaryBody(spamType, "", ordinaryPostURI, "b"+strings.Repeat("a", 59)),
+		},
+		{
+			name: "explanation of 1001 runes",
+			body: ordinaryBody(spamType, strings.Repeat("é", 1001), ordinaryPostURI, ordinaryCallerCID),
+		},
+		{
+			name:     "explanation of 1000 multibyte runes is accepted",
+			body:     ordinaryBody(spamType, strings.Repeat("é", 1000), ordinaryPostURI, ordinaryCallerCID),
+			accepted: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harness := newAppealHarness()
+			if test.reportableURI != "" {
+				harness.reportable.answers[test.reportableURI] = reportableAnswer{reportable: true}
+			}
+
+			response := harness.serve(t, ordinaryReporterDID, test.body)
+
+			if test.accepted {
+				require.Equal(t, http.StatusOK, response.Code, "body: %s", response.Body.String())
+				require.Len(t, harness.repository.reports, 1, "the report is filed")
+				assert.Equal(t, strings.Repeat("é", 1000), harness.repository.reports[0].Explanation)
+				return
+			}
+			requireXRPCError(t, response, http.StatusBadRequest, "InvalidRequest")
+			requireNothingFiled(t, harness)
+		})
+	}
+}
+
+// A NUL character cannot be stored, so it is refused before the service runs
+// rather than failing the insert.
+func TestCreateReportOrdinaryReasonWithNULRefused(t *testing.T) {
+	harness := newAppealHarness()
+
+	response := harness.serve(t, ordinaryReporterDID,
+		ordinaryBody("com.atproto.moderation.defs#reasonSpam", "bad\u0000text", ordinaryPostURI, ordinaryCallerCID))
+
+	requireXRPCError(t, response, http.StatusBadRequest, "InvalidRequest")
+	assert.Empty(t, harness.reportable.asked, "the service is not called")
+	requireNothingFiled(t, harness)
+}
+
+func TestCreateReportOrdinaryServiceErrors(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		arrange    func(h *appealHarness)
+		wantStatus int
+		wantError  string
+		// wantCreateAttempted pins that the refusal came from the store, not an
+		// earlier check; otherwise the refusal must come from the reader.
+		wantCreateAttempted bool
+	}{
+		{
+			name: "subject is not reportable",
+			arrange: func(h *appealHarness) {
+				h.reportable.answers[ordinaryPostURI] = reportableAnswer{reportable: false}
+			},
+			wantStatus: http.StatusBadRequest, wantError: "InvalidRequest",
+		},
+		{
+			name: "reportable-subject read fails",
+			arrange: func(h *appealHarness) {
+				h.reportable.answers[ordinaryPostURI] = reportableAnswer{err: errors.New("connection reset")}
+			},
+			wantStatus: http.StatusBadRequest, wantError: "InvalidRequest",
+		},
+		{
+			name: "store fails",
+			arrange: func(h *appealHarness) {
+				h.repository.createErr = errors.New("connection reset")
+			},
+			wantStatus: http.StatusBadRequest, wantError: "InvalidRequest", wantCreateAttempted: true,
+		},
+		{
+			name: "reporter account is erased",
+			arrange: func(h *appealHarness) {
+				h.repository.createErr = fmt.Errorf("insert report: %w", adminreports.ErrReporterErased)
+			},
+			wantStatus: http.StatusUnauthorized, wantError: "AuthRequired", wantCreateAttempted: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harness := newAppealHarness()
+			test.arrange(harness)
+
+			response := harness.serve(t, ordinaryReporterDID,
+				ordinaryBody("com.atproto.moderation.defs#reasonSpam", "selling followers", ordinaryPostURI, ordinaryCallerCID))
+
+			requireXRPCError(t, response, test.wantStatus, test.wantError)
+			if test.wantCreateAttempted {
+				assert.Equal(t, 1, harness.repository.createAttempts, "the store was asked to file the report")
+			} else {
+				assert.Contains(t, harness.reportable.asked, ordinaryPostURI, "the reader was asked about the subject")
+				assert.Zero(t, harness.repository.createAttempts, "the store was not asked to file the report")
+			}
+			requireNothingFiled(t, harness)
 		})
 	}
 }

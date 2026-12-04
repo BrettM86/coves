@@ -1,0 +1,7 @@
+{
+  "$type": "social.coves.moderation.ban",
+  "subject": "did:plc:troublemaker456",
+  "reason": "Repeated violations of community guidelines: spam and harassment",
+  "moderator": "did:plc:moderator789",
+  "createdAt": "2025-01-09T12:00:00Z"
+}

@@ -491,6 +491,56 @@ func TestCommunityRecordWriteQueue_AdoptsARemovalWithItsOwnContent(t *testing.T)
 	assert.Equal(t, "bafyreilostresponse", write.OwnedRemovalCID)
 }
 
+func TestCommunityRecordWriteQueue_ARemovalWithAModeratorKeyIsNeverTheQueues(t *testing.T) {
+	// The queue never writes a moderator key, so a standing removal that has
+	// one is a moderator's, even when its content is what the queue's last
+	// write sent or its CID is the one the row recorded. It is neither adopted
+	// nor undone on restore.
+	for _, row := range []struct {
+		name    string
+		prepare func(write *moderation.CommunityRecordWrite)
+	}{
+		{
+			name: "content matches the queue's last write",
+			prepare: func(write *moderation.CommunityRecordWrite) {
+				startedAt := queueStart
+				write.LastWriteStartedAt = &startedAt
+			},
+		},
+		{
+			name: "CID is the one the row recorded",
+			prepare: func(write *moderation.CommunityRecordWrite) {
+				write.OwnedRemovalCID = "bafyreimoderated"
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			harness := newQueueHarness()
+			moderated := ownFingerprint("bafyreimoderated", queuePost)
+			moderated.HasModerator = true
+			harness.repo.setRemoval(queueHostedDID, moderated)
+			harness.store.seedCommunityRecordRemoval(removalRow(queueHostedDID, queuePost, "action-a", "spam", queueStart))
+			harness.store.updateCommunityRecordWrite(queueHostedDID, queuePostURI, row.prepare)
+
+			harness.attempt(t, queueHostedDID, queuePostURI)
+
+			write := harness.row(t, queueHostedDID, queuePostURI)
+			assert.True(t, write.Completed, "the moderator's removal already removes the post")
+			assert.Equal(t, "", write.OwnedRemovalCID, "a removal with a moderator key is not the queue's")
+
+			harness.clock.Set(queueStart.Add(3 * time.Minute))
+			require.True(t, harness.store.seedCommunityRecordRestore(queueHostedDID, queuePostURI, "action-a", queueRestoredCID))
+			harness.attempt(t, queueHostedDID, queuePostURI)
+
+			standing, ok := harness.repo.removal(queueHostedDID, queuePostURI)
+			require.True(t, ok, "restoring must not undo the moderator's removal")
+			assert.Equal(t, moderated, standing)
+			assert.Equal(t, 0, harness.repo.commitCount())
+			assert.True(t, harness.row(t, queueHostedDID, queuePostURI).Completed)
+		})
+	}
+}
+
 func TestCommunityRecordWriteQueue_LeavesAForeignRemovalAlone(t *testing.T) {
 	for name, foreign := range map[string]posts.StandingRemoval{
 		"another code":       {CID: "bafyreiforeign", SubjectURI: queuePostURI, SubjectCID: queuePostCID, Code: "off-topic", CreatedAt: queueCreatedAt},

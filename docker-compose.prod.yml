@@ -197,10 +197,15 @@ services:
       # be accepted. Example: https://tdpl.io
       TRUSTED_BRIDGE_PDS_HOSTS: ${TRUSTED_BRIDGE_PDS_HOSTS:-}
 
-      # Bridged-vote poller tuning (active only when TRUSTED_BRIDGE_PDS_HOSTS is
-      # set). Passed through explicitly: a variable only present in .env is
-      # invisible to the container, so setting it there without these lines
-      # silently has no effect.
+      # Bridge host the vote poller asks for totals on posts and comments in
+      # communities this instance hosts. Scheme + host only. Gives that host no
+      # bridge trust. Example: https://tdpl.io
+      HOSTED_COMMUNITY_VOTE_BRIDGE_HOST: ${HOSTED_COMMUNITY_VOTE_BRIDGE_HOST:-}
+
+      # Bridged-vote poller tuning (active when TRUSTED_BRIDGE_PDS_HOSTS or
+      # HOSTED_COMMUNITY_VOTE_BRIDGE_HOST is set). Passed through explicitly: a
+      # variable only present in .env is invisible to the container, so setting
+      # it there without these lines silently has no effect.
       BRIDGED_VOTE_POLL_INTERVAL: ${BRIDGED_VOTE_POLL_INTERVAL:-}
       BRIDGED_VOTE_POLL_LOOKBACK: ${BRIDGED_VOTE_POLL_LOOKBACK:-}
       BRIDGED_VOTE_POLL_SWEEP_CAP: ${BRIDGED_VOTE_POLL_SWEEP_CAP:-}

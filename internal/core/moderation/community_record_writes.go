@@ -550,6 +550,13 @@ func (q *CommunityRecordWriteQueue) reconcileRemoval(ctx context.Context, write 
 		return communityRecordOutcome{failureCode: code}, err
 	}
 	if standing != nil && !write.owns(standing) {
+		// A standing removal that is not the queue's (another writer's, or one
+		// carrying a moderator key, even at the CID the row recorded) replaced
+		// whatever the row owned: only one removal stands at the subject's
+		// rkey. The row no longer owns a removal or the acceptance it
+		// withdrew, so a later restore writes nothing and leaves that removal
+		// standing.
+		write.clearOwnership()
 		return communityRecordOutcome{complete: true}, nil
 	}
 	if standing != nil {
@@ -732,8 +739,14 @@ func (write CommunityRecordWrite) recordCreatedAt() string {
 // owns reports whether a standing removal is the instance's: the one the row
 // recorded writing, or, once a write of the queue's has begun, one whose
 // content is exactly what the queue's last write sent. A row with no recorded
-// write content compares the owning action's.
+// write content compares the owning action's. A removal carrying a moderator
+// key is never the instance's, even at the recorded CID.
 func (write CommunityRecordWrite) owns(standing *posts.StandingRemoval) bool {
+	// The queue never writes a moderator key: a removal with one is a
+	// moderator's, whatever else it shares with the queue's write.
+	if standing.HasModerator {
+		return false
+	}
 	if write.OwnedRemovalCID != "" && standing.CID == write.OwnedRemovalCID {
 		return true
 	}

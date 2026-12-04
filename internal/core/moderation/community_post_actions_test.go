@@ -200,6 +200,14 @@ func (r *fakeRosterRepo) setPostRecord(collection, rkey, cid string, value map[s
 	}
 }
 
+// setRecordField sets one field of a record standing in the community repo,
+// as an earlier writer left it (a moderator's DID in `moderator`).
+func (r *fakeRosterRepo) setRecordField(collection, rkey, field string, value any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.records[collection+"/"+rkey].Value[field] = value
+}
+
 func (r *fakeRosterRepo) violationsSnapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -359,33 +367,64 @@ func TestCommunityPostActions_CommitShape(t *testing.T) {
 		}})
 	}
 
-	t.Run("remove", func(t *testing.T) {
-		f := newCommunityPostFixture(t)
-		f.seedAcceptedPost("accepted", postAlphaCID, postAlphaCID)
-		advanceAtWrite(f)
-
-		result, err := f.removePost(rosterModerator, postAlphaURI, "spam", postRemovalReason, postStartVersion, "remove-1")
-
-		batches := f.repo.batchesSnapshot()
-		require.Len(t, batches, 1, "a remove is exactly one ApplyWrites batch")
-		assert.Equal(t, rosterHeadZeroCID, batches[0].swapCommit)
-		assert.ElementsMatch(t, []postBatchWrite{
-			{Op: "delete", Collection: "social.coves.community.acceptance", RKey: postAlphaRkey},
-			{Op: "create", Collection: "social.coves.community.removal", RKey: postAlphaRkey, Record: literalRecordJSON(t, `{
+	// The removal record names the account that removed the post in
+	// `moderator`: a roster moderator, or an instance admin acting without a
+	// role. The stored intent carries the same body.
+	removeCases := []struct {
+		name, actor, wantRecord string
+	}{
+		{
+			name:  "remove",
+			actor: rosterModerator,
+			wantRecord: `{
 				"$type": "social.coves.community.removal",
 				"subject": {"uri": "at://did:plc:rosterauthor/social.coves.community.postv2/3kpostalpha1", "cid": "bafyreiapostalphaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 				"code": "spam",
 				"reason": "Selling knock-off watches",
+				"moderator": "did:plc:troublemaker456",
 				"createdAt": "2026-11-13T12:00:00Z"
-			}`)},
-		}, postBatchWrites(t, batches[0]))
-		assert.Empty(t, f.repo.violationsSnapshot(), "the open intent must exist when the batch arrives")
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		assert.Equal(t, postAlphaRemovalURI, result.RecordURI)
-		assert.False(t, result.AlreadyApplied)
-		assert.EqualValues(t, postStartVersion+1, result.Version)
-	})
+			}`,
+		},
+		{
+			name:  "remove by an instance admin not on the roster",
+			actor: rosterAdmin,
+			wantRecord: `{
+				"$type": "social.coves.community.removal",
+				"subject": {"uri": "at://did:plc:rosterauthor/social.coves.community.postv2/3kpostalpha1", "cid": "bafyreiapostalphaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				"code": "spam",
+				"reason": "Selling knock-off watches",
+				"moderator": "did:plc:rosteradmin",
+				"createdAt": "2026-11-13T12:00:00Z"
+			}`,
+		},
+	}
+	for _, tc := range removeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommunityPostFixture(t)
+			f.seedAcceptedPost("accepted", postAlphaCID, postAlphaCID)
+			advanceAtWrite(f)
+
+			result, err := f.removePost(tc.actor, postAlphaURI, "spam", postRemovalReason, postStartVersion, "remove-1")
+
+			batches := f.repo.batchesSnapshot()
+			require.Len(t, batches, 1, "a remove is exactly one ApplyWrites batch")
+			assert.Equal(t, rosterHeadZeroCID, batches[0].swapCommit)
+			assert.ElementsMatch(t, []postBatchWrite{
+				{Op: "delete", Collection: "social.coves.community.acceptance", RKey: postAlphaRkey},
+				{Op: "create", Collection: "social.coves.community.removal", RKey: postAlphaRkey, Record: literalRecordJSON(t, tc.wantRecord)},
+			}, postBatchWrites(t, batches[0]))
+			intents := f.store.intentsSnapshot()
+			require.Len(t, intents, 1, "one intent is stored")
+			assert.Equal(t, literalRecordJSON(t, tc.wantRecord), literalRecordJSON(t, string(intents[0].Record)),
+				"the stored intent's removal record names the actor as moderator")
+			assert.Empty(t, f.repo.violationsSnapshot(), "the open intent must exist when the batch arrives")
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, postAlphaRemovalURI, result.RecordURI)
+			assert.False(t, result.AlreadyApplied)
+			assert.EqualValues(t, postStartVersion+1, result.Version)
+		})
+	}
 
 	t.Run("restore", func(t *testing.T) {
 		f := newCommunityPostFixture(t)
@@ -412,6 +451,38 @@ func TestCommunityPostActions_CommitShape(t *testing.T) {
 		assert.False(t, result.AlreadyApplied)
 		assert.EqualValues(t, postStartVersion+1, result.Version)
 	})
+}
+
+// A moderator repeating the removal that stands (same code, same reason) is
+// already applied and nothing is written, whether the standing record names
+// another moderator or, written before records named one, no moderator.
+func TestCommunityPostActions_IdenticalRemovalStanding(t *testing.T) {
+	cases := []struct {
+		name              string
+		standingModerator string
+	}{
+		{name: "standing removal by another moderator", standingModerator: rosterSecondModerator},
+		{name: "standing removal naming no moderator"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommunityPostFixture(t)
+			f.seedRemovedPost()
+			if tc.standingModerator != "" {
+				f.repo.setRecordField(posts.RemovalCollection, postAlphaRkey, "moderator", tc.standingModerator)
+			}
+
+			result, err := f.removePost(rosterModerator, postAlphaURI, "spam", "", postStartVersion, "remove-1")
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.True(t, result.AlreadyApplied, "the identical removal is already applied")
+			assert.Equal(t, postAlphaRemovalURI, result.RecordURI)
+			assert.EqualValues(t, postStartVersion, result.Version)
+			assert.Empty(t, f.repo.batchesSnapshot(), "no record write is sent")
+			assert.Empty(t, f.store.actionLogSnapshot(), "no action is logged")
+		})
+	}
 }
 
 // U2: a caller the authorizer refuses is Forbidden before anything but the

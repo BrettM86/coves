@@ -20,6 +20,11 @@ type BridgedVotesRepository struct {
 	db               *sql.DB
 	notificationRepo notifications.Repository
 	bridgeHosts      notifications.BridgeHostChecker
+	// instanceDID is the instance authority for hosted candidate selection:
+	// its community removals and its account restrictions (account bans) hide
+	// hosted-community content. SelectHostedCandidates refuses to run without
+	// it.
+	instanceDID string
 }
 
 // BridgedVotesRepositoryOption configures a BridgedVotesRepository.
@@ -31,6 +36,16 @@ func WithBridgedVoteNotifications(repo notifications.Repository, bridgeHosts not
 	return func(r *BridgedVotesRepository) {
 		r.notificationRepo = repo
 		r.bridgeHosts = bridgeHosts
+	}
+}
+
+// WithBridgedVoteInstanceAuthority supplies the instance DID whose community
+// removals and account restrictions (account bans) hide hosted-community
+// content from vote polling. SelectHostedCandidates returns an error when it
+// is not supplied.
+func WithBridgedVoteInstanceAuthority(instanceDID string) BridgedVotesRepositoryOption {
+	return func(r *BridgedVotesRepository) {
+		r.instanceDID = instanceDID
 	}
 }
 
@@ -47,6 +62,104 @@ func NewBridgedVotesRepository(db *sql.DB, options ...BridgedVotesRepositoryOpti
 // supplied to this store, or nil values if they were not configured.
 func (r *BridgedVotesRepository) NotificationWiring() (notifications.Repository, notifications.BridgeHostChecker) {
 	return r.notificationRepo, r.bridgeHosts
+}
+
+// SelectHostedCandidates implements bridgedvotes.Store for communities this
+// instance hosts (it stores their PDS refresh token, the one fact that makes a
+// community hosted; see community_hosted.go). It selects:
+//
+//   - posts in a public hosted community that are not deleted and that an
+//     anonymous reader can see (visiblePostsPredicate, with the instance DID as
+//     removal and account-ban authority);
+//   - comments that are not deleted and carry no active removal, whose thread
+//     root, reached through the parent chain, is such a post. root_uri is
+//     commenter-chosen and never checked against the chain, so it is not used.
+//
+// Subjects are created within lookback and ordered like SelectCandidates, so
+// MarkPolled rotates them the same way. No stored URL is returned: a hosted
+// subject is dialled at the configured host only.
+//
+// It fails closed without an instance authority: an empty DID matches no
+// instance removal or account restriction, so hidden content would be polled.
+//
+// Comments are found top-down: the recursion starts at every eligible post
+// (not limited by lookback, since an old post can carry new comments) and
+// follows parent_uri through comments, so only hosted threads are walked. A
+// comment reaches an eligible post this way exactly when its parent chain,
+// walked upward, does. Deleted or removed intermediate comments are still
+// traversed; only the selected comment itself is filtered.
+func (r *BridgedVotesRepository) SelectHostedCandidates(ctx context.Context, lookback time.Duration, limit int) ([]string, error) {
+	if r.instanceDID == "" {
+		return nil, errors.New("failed to select hosted community vote candidates: no instance authority DID configured")
+	}
+
+	// $1 is the lookback in seconds, $2 the instance authority DID, $3 the limit.
+	visibleJoin, visibleWhere := visiblePostsPredicate(anonymousViewerSQL, "$2")
+	eligibleRootPost := `
+			JOIN communities co ON co.did = p.community_did` + visibleJoin + `
+			WHERE co.pds_refresh_token_encrypted IS NOT NULL
+				AND co.visibility = 'public'
+				AND p.deleted_at IS NULL
+				AND ` + visibleWhere
+
+	query := `
+		WITH RECURSIVE eligible_post AS MATERIALIZED (
+			SELECT p.uri, p.bridged_polled_at, p.created_at
+			FROM posts p` + eligibleRootPost + `
+		), thread_comment (uri, bridged_polled_at, created_at, deleted_at) AS (
+			SELECT reply.uri, reply.bridged_polled_at, reply.created_at, reply.deleted_at
+			FROM eligible_post
+			JOIN comments reply ON reply.parent_uri = eligible_post.uri
+			UNION
+			SELECT reply.uri, reply.bridged_polled_at, reply.created_at, reply.deleted_at
+			FROM thread_comment
+			JOIN comments reply ON reply.parent_uri = thread_comment.uri
+		)
+		SELECT uri
+		FROM (
+			SELECT eligible_post.uri, eligible_post.bridged_polled_at, eligible_post.created_at
+			FROM eligible_post
+			WHERE eligible_post.created_at > NOW() - make_interval(secs => $1)
+
+			UNION ALL
+
+			SELECT c.uri, c.bridged_polled_at, c.created_at
+			FROM thread_comment c
+			WHERE c.deleted_at IS NULL
+				AND c.created_at > NOW() - make_interval(secs => $1)
+				AND NOT EXISTS (
+					SELECT 1 FROM moderation_decisions comment_removal
+					WHERE comment_removal.subject_uri = c.uri
+						AND comment_removal.kind = 'removal' AND comment_removal.active
+				)
+		) AS candidates
+		ORDER BY bridged_polled_at ASC NULLS FIRST, created_at ASC, uri ASC
+		LIMIT $3
+	`
+
+	rows, err := r.db.QueryContext(ctx, query, lookback.Seconds(), r.instanceDID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to select hosted community vote candidates: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			slog.Warn("failed to close hosted community vote candidate rows", "error", closeErr)
+		}
+	}()
+
+	uris := make([]string, 0)
+	for rows.Next() {
+		var uri string
+		if err := rows.Scan(&uri); err != nil {
+			return nil, fmt.Errorf("failed to scan hosted community vote candidate: %w", err)
+		}
+		uris = append(uris, uri)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating hosted community vote candidates: %w", err)
+	}
+
+	return uris, nil
 }
 
 // SelectCandidates implements bridgedvotes.Store: it selects the oldest eligible subjects in poll-rotation order.

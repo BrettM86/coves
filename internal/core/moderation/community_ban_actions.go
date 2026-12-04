@@ -444,6 +444,7 @@ func (s *CommunityActionService) newBanIntent(action banAction, auth communities
 		"$type":     communities.BanCollection,
 		"subject":   action.subjectDID,
 		"createdAt": postIntentCreatedAt(now),
+		"moderator": action.actorDID,
 	}
 	if action.reason != "" {
 		body["reason"] = action.reason

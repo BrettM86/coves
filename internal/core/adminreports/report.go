@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
 // Report represents an admin report in the AppView database
@@ -137,6 +139,11 @@ var atURIPattern = regexp.MustCompile(`^at://did:(plc:[a-zA-Z0-9]+|web:[a-zA-Z0-
 
 // Validate validates the SubmitReportRequest and returns an error if invalid
 func (r *SubmitReportRequest) Validate() error {
+	return r.validate(isValidATURI)
+}
+
+// validate is Validate with the target URI accepted by validTarget.
+func (r *SubmitReportRequest) validate(validTarget func(string) bool) error {
 	// Validate reporter DID
 	if r.ReporterDID == "" {
 		return ErrReporterRequired
@@ -148,7 +155,7 @@ func (r *SubmitReportRequest) Validate() error {
 	}
 
 	// Validate target URI is a proper AT Protocol URI
-	if !isValidATURI(r.TargetURI) {
+	if !validTarget(r.TargetURI) {
 		return ErrInvalidTarget
 	}
 
@@ -173,19 +180,21 @@ func isValidATURI(uri string) bool {
 	return atURIPattern.MatchString(uri)
 }
 
-// determineTargetType determines whether the target is a post or comment based on the URI
-// AT Protocol URIs have the format: at://did:plc:xxx/collection/rkey
-// For Coves, the collection will contain "post" or "comment"
+// determineTargetType determines whether the target is a post or comment from
+// the collection segment of the URI (at://did/collection/rkey), so a DID that
+// happens to contain "post" or "comment" cannot decide it.
 func determineTargetType(uri string) TargetType {
-	// Check if the URI contains common post or comment collection patterns
-	lowerURI := strings.ToLower(uri)
+	collection := ""
+	if segments := strings.Split(strings.TrimPrefix(uri, "at://"), "/"); len(segments) > 1 {
+		collection = strings.ToLower(segments[1])
+	}
 
-	if strings.Contains(lowerURI, "comment") {
+	if strings.Contains(collection, "comment") {
 		return TargetTypeComment
 	}
 
 	// Log when defaulting to post for unknown target types
-	if !strings.Contains(lowerURI, "post") {
+	if !strings.Contains(collection, "post") {
 		log.Printf("[ADMIN_REPORT] Unknown target type in URI, defaulting to post: %s", uri)
 	}
 
@@ -196,8 +205,21 @@ func determineTargetType(uri string) TargetType {
 // This constructor ensures that reports are created with proper defaults and validation
 // The request must be validated before calling this function
 func NewReport(req SubmitReportRequest) (*Report, error) {
+	return newReport(req, isValidATURI)
+}
+
+// isRecordURI reports whether uri is an AT URI naming a record. It accepts
+// every authority syntax.ParseATURI does, any DID or a handle, where
+// atURIPattern accepts fewer DIDs.
+func isRecordURI(uri string) bool {
+	parsed, err := syntax.ParseATURI(uri)
+	return err == nil && parsed.Collection() != "" && parsed.RecordKey() != ""
+}
+
+// newReport is NewReport with the target URI accepted by validTarget.
+func newReport(req SubmitReportRequest, validTarget func(string) bool) (*Report, error) {
 	// Validate the request first
-	if err := req.Validate(); err != nil {
+	if err := req.validate(validTarget); err != nil {
 		return nil, err
 	}
 

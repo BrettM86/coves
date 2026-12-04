@@ -147,6 +147,11 @@ type CommunityRemovalCommand struct {
 	// Reason is the optional human-readable explanation.
 	Reason string
 
+	// Moderator is the DID of the account that made the decision, written as
+	// the record's moderator. Empty leaves the key out: instance-authority and
+	// automatic removals name nobody.
+	Moderator string
+
 	// CreatedAt, when non-empty, is the createdAt a newly created record
 	// carries instead of the writer clock's.
 	CreatedAt string
@@ -412,6 +417,9 @@ type standingRecord struct {
 	// Code and Reason are the removal's decision, and empty on an acceptance.
 	Code   string
 	Reason string
+
+	// HasModerator: the record has a moderator key, whatever its value.
+	HasModerator bool
 }
 
 // acceptanceMode says what an ABSENT acceptance record means to the caller.
@@ -929,6 +937,7 @@ func readStandingRecord(ctx context.Context, repo CommunityRepo, collection, rke
 	standing.CreatedAt, _ = response.Value["createdAt"].(string)
 	standing.Code, _ = response.Value["code"].(string)
 	standing.Reason, _ = response.Value["reason"].(string)
+	_, standing.HasModerator = response.Value["moderator"]
 	return standing, nil
 }
 
@@ -976,6 +985,9 @@ func removalRecord(cmd CommunityRemovalCommand, createdAt string) map[string]any
 	// explanation that says nothing.
 	if cmd.Reason != "" {
 		record["reason"] = cmd.Reason
+	}
+	if cmd.Moderator != "" {
+		record["moderator"] = cmd.Moderator
 	}
 	return record
 }

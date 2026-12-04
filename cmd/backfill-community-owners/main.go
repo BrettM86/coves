@@ -166,6 +166,7 @@ func backfillCommunityOwner(ctx context.Context, deps ownerBackfillDeps, communi
 		"$type":     communities.RoleCollection,
 		"subject":   community.CreatedByDID,
 		"role":      communities.RoleOwner,
+		"moderator": community.CreatedByDID,
 		"createdAt": deps.Now().UTC().Format(time.RFC3339),
 	}
 	if _, _, err := repo.PutRecord(ctx, communities.RoleCollection,

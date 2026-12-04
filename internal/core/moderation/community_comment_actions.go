@@ -314,6 +314,7 @@ func (s *CommunityActionService) newCommentIntent(action commentAction, auth com
 		"subject":   map[string]any{"uri": action.commentURI, "cid": state.CID},
 		"code":      action.code,
 		"createdAt": removalCreatedAt,
+		"moderator": action.actorDID,
 	}
 	if action.reason != "" {
 		body["reason"] = action.reason
@@ -333,6 +334,7 @@ type commentIntentRemoval struct {
 	commentCID       string
 	code, reason     string
 	createdAt        string
+	moderator        string
 }
 
 func readCommentIntentRemoval(intent CommunityIntent) (commentIntentRemoval, error) {
@@ -353,6 +355,7 @@ func readCommentIntentRemoval(intent CommunityIntent) (commentIntentRemoval, err
 		Code      string `json:"code"`
 		Reason    string `json:"reason"`
 		CreatedAt string `json:"createdAt"`
+		Moderator string `json:"moderator"`
 	}
 	if err := json.Unmarshal(intent.Record, &record); err != nil {
 		return commentIntentRemoval{}, fmt.Errorf("%w: decoding comment intent %s's removal record: %w", ErrModerationUnavailable, intent.ID, err)
@@ -361,7 +364,7 @@ func readCommentIntentRemoval(intent CommunityIntent) (commentIntentRemoval, err
 		return commentIntentRemoval{}, fmt.Errorf("%w: comment intent %s's removal record names another subject", ErrModerationUnavailable, intent.ID)
 	}
 	removal.commentCID, removal.code, removal.reason = record.Subject.CID, record.Code, record.Reason
-	removal.createdAt = record.CreatedAt
+	removal.createdAt, removal.moderator = record.CreatedAt, record.Moderator
 	return removal, nil
 }
 
@@ -393,7 +396,7 @@ func (s *CommunityActionService) writeCommentIntent(ctx context.Context, tx Comm
 	if removal.removing {
 		written, err = s.removals.WriteRemovalRecord(ctx, posts.CommunityRemovalCommand{
 			CommunityDID: intent.CommunityDID, PostURI: removal.commentURI, PostCID: removal.commentCID,
-			Code: posts.DecisionCode(removal.code), Reason: removal.reason,
+			Code: posts.DecisionCode(removal.code), Reason: removal.reason, Moderator: removal.moderator,
 			CreatedAt: removal.createdAt, ReplaceCreatedAtOf: intent.ReplacedCID, BeforeCommit: beforeCommit,
 		})
 	} else {

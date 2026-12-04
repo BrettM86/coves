@@ -70,6 +70,8 @@ type rosterStep struct {
 	createdAt string
 	rev       string
 	cid       string
+	// moderator is the record's moderator value; "" leaves the key out.
+	moderator string
 }
 
 func rosterCommitEvent(s rosterStep, timeUS int64) *JetstreamEvent {
@@ -81,6 +83,9 @@ func rosterCommitEvent(s rosterStep, timeUS int64) *JetstreamEvent {
 		"subject":   s.subject,
 		"role":      s.role,
 		"createdAt": s.createdAt,
+	}
+	if s.moderator != "" {
+		record["moderator"] = s.moderator
 	}
 	return revCommitEvent(s.repo, communities.RoleCollection, s.op, s.rkey, s.rev, s.cid, timeUS, record)
 }
@@ -269,6 +274,22 @@ func TestCommunityRoleIngestion(t *testing.T) {
 				rosterCommunityA: {{
 					CommunityDID: "did:plc:rostercommunitya", SubjectDID: "did:plc:rosteradmin1", Role: "admin",
 					RecordKey: rosterAdminKey, RecordCID: "bafyreirosterf", RecordCreatedAt: rosterT1,
+				}},
+			},
+		},
+		{
+			name: "g a record whose moderator is not a DID is indexed as without it",
+			steps: []rosterStep{
+				{
+					repo: rosterCommunityA, op: "create", subject: rosterSubject1, rkey: rosterSubject1Key,
+					role: "moderator", createdAt: rosterTime1, rev: revA, cid: "bafyreirosterg",
+					moderator: "not-a-did",
+				},
+			},
+			want: map[string][]communities.CommunityRole{
+				rosterCommunityA: {{
+					CommunityDID: "did:plc:rostercommunitya", SubjectDID: "did:plc:rostersubject1", Role: "moderator",
+					RecordKey: rosterSubject1Key, RecordCID: "bafyreirosterg", RecordCreatedAt: rosterT1,
 				}},
 			},
 		},

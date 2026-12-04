@@ -482,10 +482,11 @@ const (
 	// banSubject at rosterClockStart with banReason and banDBFarExpiry:
 	// {"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z",
 	// "expiresAt":"2099-01-01T00:00:00Z","reason":"Spamming invite links",
-	// "subject":"did:plc:rosteroutsider"} (DAG-CBOR, CIDv1, sha256), computed
+	// "subject":"did:plc:rosteroutsider","moderator":"did:plc:troublemaker456"}
+	// (moderatorBanRecordBody; DAG-CBOR, CIDv1, sha256), computed
 	// once with indigo's atdata.MarshalCBOR and go-cid outside the code under
 	// test, as postDBAlphaRemovalBodyCID was.
-	banLocalBodyCID = "bafyreih563xxr5sch2bvqhap6wg25brp2x7tgoynqvcwfxbdeextynuxzi"
+	banLocalBodyCID = "bafyreifh4n2yhkilivgrvcme6ibxzhye5zcd5lxrnpdamimbwhhledemla"
 
 	// banLocalCreatedAt is the createdAt of a ban whose intent was created at
 	// rosterClockStart.
@@ -573,6 +574,15 @@ func banRecordBody(reason string, expiresAt *time.Time, createdAt string) map[st
 	if expiresAt != nil {
 		body["expiresAt"] = expiresAt.UTC().Format(time.RFC3339)
 	}
+	return body
+}
+
+// moderatorBanRecordBody is the ban record on banSubject a moderator (or
+// owner or acting admin) writes through BanAccount: banRecordBody with the
+// acting account's DID as moderator.
+func moderatorBanRecordBody(moderatorDID, reason string, expiresAt *time.Time, createdAt string) map[string]any {
+	body := banRecordBody(reason, expiresAt, createdAt)
+	body["moderator"] = moderatorDID
 	return body
 }
 

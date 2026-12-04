@@ -31,6 +31,10 @@ func (m *mockService) SubmitAppeal(ctx context.Context, req adminreports.AppealR
 	return nil, nil
 }
 
+func (m *mockService) SubmitOrdinaryReport(ctx context.Context, req adminreports.OrdinaryReportRequest) (*adminreports.Report, error) {
+	return nil, nil
+}
+
 func TestHandleSubmit_Success(t *testing.T) {
 	svc := &mockService{
 		submitReportFunc: func(ctx context.Context, req adminreports.SubmitReportRequest) (*adminreports.SubmitReportResult, error) {

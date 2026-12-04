@@ -2,6 +2,7 @@ package adminreports
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -34,6 +35,7 @@ type service struct {
 	repo          Repository
 	notifier      Notifier
 	appealSubject AppealSubjectReader
+	reportable    ReportableSubjectReader
 
 	// alertSlots is a counting semaphore enforcing maxConcurrentAlerts.
 	alertSlots chan struct{}
@@ -58,6 +60,17 @@ func WithAppealSubjectReader(reader AppealSubjectReader) ServiceOption {
 	}
 }
 
+// WithReportableSubjectReader supplies the reader SubmitOrdinaryReport uses.
+func WithReportableSubjectReader(reader ReportableSubjectReader) ServiceOption {
+	return func(s *service) {
+		s.reportable = reader
+	}
+}
+
+// errOrdinaryReportsUnavailable indicates the service was built without a
+// reportable-subject reader, a wiring fault rather than a caller error.
+var errOrdinaryReportsUnavailable = errors.New("ordinary report intake is not configured")
+
 // NewService creates a new admin reports service
 func NewService(repo Repository, opts ...ServiceOption) Service {
 	s := &service{
@@ -78,17 +91,22 @@ func (s *service) SubmitReport(ctx context.Context, req SubmitReportRequest) (*S
 	if err != nil {
 		return nil, err
 	}
-
-	// Create the report in the database
-	if err := s.repo.Create(ctx, report); err != nil {
+	if err := s.fileReport(ctx, report); err != nil {
 		return nil, err
 	}
-
-	s.raiseAlert(ctx, report)
-
 	return &SubmitReportResult{
 		ReportID: report.ID,
 	}, nil
+}
+
+// fileReport stores a new report and alerts an operator. It is the filing
+// path shared by SubmitReport and SubmitOrdinaryReport.
+func (s *service) fileReport(ctx context.Context, report *Report) error {
+	if err := s.repo.Create(ctx, report); err != nil {
+		return err
+	}
+	s.raiseAlert(ctx, report)
+	return nil
 }
 
 // SubmitAppeal validates and stores an appeal of an instance label.
@@ -142,6 +160,39 @@ func (s *service) SubmitAppeal(ctx context.Context, req AppealRequest) (*Report,
 	}
 
 	s.raiseAlert(ctx, report)
+	return report, nil
+}
+
+// SubmitOrdinaryReport files an ordinary labeler report. The subject must be
+// reportable; the report then takes the same path as SubmitReport. No CID is
+// stored and nothing is deduplicated.
+func (s *service) SubmitOrdinaryReport(ctx context.Context, req OrdinaryReportRequest) (*Report, error) {
+	if s.reportable == nil {
+		return nil, errOrdinaryReportsUnavailable
+	}
+
+	reportable, err := s.reportable.ReportableSubject(ctx, req.SubjectURI)
+	if err != nil {
+		return nil, fmt.Errorf("read reportable subject: %w", err)
+	}
+	if !reportable {
+		return nil, ErrSubjectNotReportable
+	}
+
+	// The subject URI is checked with the atproto parser rather than
+	// SubmitReport's narrower pattern, which refuses some valid DIDs.
+	report, err := newReport(SubmitReportRequest{
+		ReporterDID: req.ReporterDID,
+		TargetURI:   req.SubjectURI,
+		Reason:      req.Reason,
+		Explanation: req.Explanation,
+	}, isRecordURI)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.fileReport(ctx, report); err != nil {
+		return nil, err
+	}
 	return report, nil
 }
 

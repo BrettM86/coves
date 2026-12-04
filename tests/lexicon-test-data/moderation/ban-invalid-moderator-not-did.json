@@ -1,0 +1,6 @@
+{
+  "$type": "social.coves.moderation.ban",
+  "subject": "did:plc:troublemaker456",
+  "moderator": "moderator789",
+  "createdAt": "2025-01-09T12:00:00Z"
+}

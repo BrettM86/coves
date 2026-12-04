@@ -54,7 +54,7 @@ func TestCommunityReportResolution_CompletionAfterTheActorsErasureNamesNoResolve
 				})
 				return post.URI, func(t *testing.T) {
 					f.deliverRemovalCommit(t, post, rosterHeadOneRev, postDBAlphaRemovalBodyCID,
-						removalRecordBody(post, "spam", postDBRemovalReason, postDBIntentCreatedAt))
+						moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt))
 				}
 			},
 		},
@@ -83,7 +83,7 @@ func TestCommunityReportResolution_CompletionAfterTheActorsErasureNamesNoResolve
 				})
 				return comment.URI, func(t *testing.T) {
 					require.NoError(t, f.deliverPost(postStandEvent("create", posts.RemovalCollection, comment.SubjectRkey, rosterHeadOneRev,
-						commentDBRemovalBodyCID, commentRemovalBody(comment, "spam", commentRemovalReason, postDBIntentCreatedAt))))
+						commentDBRemovalBodyCID, moderatorCommentRemovalBody(comment, rosterModerator, "spam", commentRemovalReason, postDBIntentCreatedAt))))
 				}
 			},
 		},

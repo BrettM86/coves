@@ -1,18 +1,25 @@
 package adminreport
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"Coves/internal/api/middleware"
 	"Coves/internal/api/reqbody"
 	"Coves/internal/api/xrpc"
 	"Coves/internal/core/adminreports"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
 const (
-	// appealReasonType is the only reasonType this instance labeler accepts;
-	// other report reasons go through social.coves.admin.submitReport.
+	// appealReasonType routes a report to the appeal intake; every other
+	// accepted reasonType files an ordinary report.
 	appealReasonType = "com.atproto.moderation.defs#reasonAppeal"
 
 	// strongRefSubjectType is the subject type an appeal must use: it names the
@@ -20,8 +27,32 @@ const (
 	strongRefSubjectType = "com.atproto.repo.strongRef"
 )
 
-// CreateReportHandler serves com.atproto.moderation.createReport, the appeal
-// intake for instance labels.
+// ordinaryReasons maps each accepted ordinary reasonType to the Coves reason
+// the report is filed under.
+var ordinaryReasons = map[string]adminreports.Reason{
+	"com.atproto.moderation.defs#reasonSpam":       adminreports.ReasonSpam,
+	"com.atproto.moderation.defs#reasonRude":       adminreports.ReasonHarassment,
+	"com.atproto.moderation.defs#reasonViolation":  adminreports.ReasonOther,
+	"com.atproto.moderation.defs#reasonMisleading": adminreports.ReasonOther,
+	"com.atproto.moderation.defs#reasonSexual":     adminreports.ReasonOther,
+	"com.atproto.moderation.defs#reasonOther":      adminreports.ReasonOther,
+}
+
+// ordinaryReportCollections are the record collections an ordinary report may
+// name.
+var ordinaryReportCollections = map[string]bool{
+	"social.coves.community.post":    true,
+	"social.coves.community.postv2":  true,
+	"social.coves.community.comment": true,
+}
+
+// strictCIDPattern is a CIDv1 in lowercase base32, the only CID shape Coves
+// records carry. syntax.ParseCID is more lenient than this.
+var strictCIDPattern = regexp.MustCompile(`^b[a-z2-7]{58}$`)
+
+// CreateReportHandler serves com.atproto.moderation.createReport: the appeal
+// intake for instance labels and the ordinary report intake for Coves posts
+// and comments.
 type CreateReportHandler struct {
 	service adminreports.Service
 }
@@ -81,8 +112,13 @@ func (h *CreateReportHandler) HandleCreateReport(w http.ResponseWriter, r *http.
 	}
 
 	if input.ReasonType != appealReasonType {
-		writeError(w, http.StatusBadRequest, "InvalidRequest",
-			"This labeler accepts only "+appealReasonType+" reports")
+		reason, ok := ordinaryReasons[input.ReasonType]
+		if !ok {
+			writeError(w, http.StatusBadRequest, "InvalidRequest",
+				"This labeler does not accept "+input.ReasonType+" reports")
+			return
+		}
+		h.handleOrdinaryReport(w, r, userDID, reason, input)
 		return
 	}
 	if input.Subject.Type != strongRefSubjectType || input.Subject.URI == "" || input.Subject.CID == "" {
@@ -114,4 +150,71 @@ func (h *CreateReportHandler) HandleCreateReport(w http.ResponseWriter, r *http.
 		ReportedBy: report.ReporterDID,
 		CreatedAt:  report.CreatedAt.UTC().Format(time.RFC3339Nano),
 	})
+}
+
+// handleOrdinaryReport files a non-appeal report on a Coves post or comment.
+// Every refusal answers 400 InvalidRequest except an erased reporter, which
+// gets the existing 401 AuthRequired refusal.
+func (h *CreateReportHandler) handleOrdinaryReport(
+	w http.ResponseWriter, r *http.Request, userDID string, reason adminreports.Reason, input createReportInput,
+) {
+	if message := validateOrdinarySubject(input); message != "" {
+		writeError(w, http.StatusBadRequest, "InvalidRequest", message)
+		return
+	}
+
+	report, err := h.service.SubmitOrdinaryReport(r.Context(), adminreports.OrdinaryReportRequest{
+		ReporterDID: userDID,
+		SubjectURI:  input.Subject.URI,
+		Reason:      string(reason),
+		Explanation: input.Reason,
+	})
+	if err != nil {
+		if errors.Is(err, adminreports.ErrReporterErased) {
+			handleServiceError(w, err)
+			return
+		}
+		if !errors.Is(err, adminreports.ErrSubjectNotReportable) && !adminreports.IsValidationError(err) {
+			slog.Error("ordinary report refused after a service failure",
+				"subject_uri", input.Subject.URI, "error", err)
+		}
+		writeError(w, http.StatusBadRequest, "InvalidRequest", "This subject cannot be reported")
+		return
+	}
+
+	xrpc.WriteJSON(w, http.StatusOK, createReportOutput{
+		ID:         report.ID,
+		ReasonType: input.ReasonType,
+		Reason:     report.Explanation,
+		Subject: strongRefOutput{
+			Type: strongRefSubjectType,
+			URI:  input.Subject.URI,
+			CID:  input.Subject.CID,
+		},
+		ReportedBy: report.ReporterDID,
+		CreatedAt:  report.CreatedAt.UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// validateOrdinarySubject returns why an ordinary report's input is refused,
+// or "" when it is acceptable.
+func validateOrdinarySubject(input createReportInput) string {
+	if input.Subject.Type != strongRefSubjectType {
+		return "A report subject must be a " + strongRefSubjectType
+	}
+	uri, err := syntax.ParseATURI(input.Subject.URI)
+	if err != nil || uri.RecordKey() == "" || !ordinaryReportCollections[uri.Collection().String()] {
+		return "A report subject must be a Coves post or comment"
+	}
+	if !strictCIDPattern.MatchString(input.Subject.CID) {
+		return "The subject cid is not a CID"
+	}
+	if utf8.RuneCountInString(input.Reason) > adminreports.MaxExplanationLength {
+		return "The reason exceeds 1000 characters"
+	}
+	// Postgres text cannot hold a NUL, so the insert would fail.
+	if strings.ContainsRune(input.Reason, 0) {
+		return "The reason contains a NUL character"
+	}
+	return ""
 }

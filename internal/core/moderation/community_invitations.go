@@ -690,16 +690,18 @@ func planInviteeRecord(ctx context.Context, tx CommunityActionTx, repo posts.Com
 	return fmt.Errorf("%w: the role record %s is in the community repo but not indexed", ErrStateConflict, change.targetURI)
 }
 
-// roleRecordBody is a role record an accept writes.
+// roleRecordBody is a role record an accept writes. Moderator is the account
+// whose decision made the role: the inviter or the ownership offerer.
 type roleRecordBody struct {
 	Type      string `json:"$type"`
 	Subject   string `json:"subject"`
 	Role      string `json:"role"`
+	Moderator string `json:"moderator,omitempty"`
 	CreatedAt string `json:"createdAt"`
 }
 
-func encodeRoleRecord(subjectDID, role, createdAt string) (json.RawMessage, error) {
-	body, err := json.Marshal(roleRecordBody{Type: communities.RoleCollection, Subject: subjectDID, Role: role, CreatedAt: createdAt})
+func encodeRoleRecord(subjectDID, role, moderatorDID, createdAt string) (json.RawMessage, error) {
+	body, err := json.Marshal(roleRecordBody{Type: communities.RoleCollection, Subject: subjectDID, Role: role, Moderator: moderatorDID, CreatedAt: createdAt})
 	if err != nil {
 		return nil, fmt.Errorf("%w: encoding the role record: %w", ErrModerationUnavailable, err)
 	}
@@ -710,7 +712,7 @@ func encodeRoleRecord(subjectDID, role, createdAt string) (json.RawMessage, erro
 // requester is the invitee; its audit actor is the inviter.
 func (s *CommunityActionService) acceptIntent(accept acceptance, inv communities.Invitation, change acceptedChange, head *pds.LatestCommit, now time.Time) (CommunityIntent, error) {
 	createdAt := now.UTC().Format(roleRecordCreatedAtLayout)
-	record, err := encodeRoleRecord(inv.InviteeDID, inv.Role, createdAt)
+	record, err := encodeRoleRecord(inv.InviteeDID, inv.Role, inv.InviterDID, createdAt)
 	if err != nil {
 		return CommunityIntent{}, err
 	}
@@ -749,7 +751,7 @@ func (s *CommunityActionService) acceptIntent(accept acceptance, inv communities
 		intent.ReplacedCID = change.erasedCID
 	}
 	if change.owner != nil {
-		paired, err := encodeRoleRecord(change.owner.SubjectDID, communities.RoleModerator, createdAt)
+		paired, err := encodeRoleRecord(change.owner.SubjectDID, communities.RoleModerator, inv.InviterDID, createdAt)
 		if err != nil {
 			return CommunityIntent{}, err
 		}

@@ -213,7 +213,7 @@ func TestBackfillOwners_WritesMissingOwnersOnceAcrossRuns(t *testing.T) {
 	assert.Equal(t, moderatorCollection, unowned.writes[0].collection)
 	assert.Equal(t, "cfnimk5xgwekzkagkk6a6vmcu7kmmpnoda7kmktdmy27mbium4aq", unowned.writes[0].rkey) // RoleRecordKey(creatorOne)
 	assert.JSONEq(t, `{"$type":"social.coves.community.moderator","subject":"did:plc:backfillcreatorone",`+
-		`"role":"owner","createdAt":"2026-11-12T12:00:00Z"}`, unowned.writes[0].record)
+		`"role":"owner","createdAt":"2026-11-12T12:00:00Z","moderator":"did:plc:backfillcreatorone"}`, unowned.writes[0].record)
 	assert.Empty(t, owned.writes, "a community whose repo holds an owner record gets no write")
 
 	second, err := backfillOwners(context.Background(), f.deps())
@@ -268,7 +268,7 @@ func TestBackfillOwners_OwnerEligibility(t *testing.T) {
 			assert.Equal(t, moderatorCollection, repo.writes[0].collection)
 			assert.Equal(t, test.wantRkey, repo.writes[0].rkey)
 			assert.JSONEq(t, `{"$type":"social.coves.community.moderator","subject":"`+test.createdBy+`",`+
-				`"role":"owner","createdAt":"2026-11-12T12:00:00Z"}`, repo.writes[0].record)
+				`"role":"owner","createdAt":"2026-11-12T12:00:00Z","moderator":"`+test.createdBy+`"}`, repo.writes[0].record)
 		})
 	}
 }

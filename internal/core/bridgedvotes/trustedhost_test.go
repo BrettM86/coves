@@ -1,6 +1,8 @@
 package bridgedvotes_test
 
 import (
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,11 +55,41 @@ func TestParseTrustedHostRejectsAnythingBeyondSchemeAndHost(t *testing.T) {
 			host, err := bridgedvotes.ParseTrustedHost(raw)
 			require.Error(t, err)
 			require.True(t, host.IsZero())
-			if raw != "" {
+			switch {
+			case strings.Contains(raw, "@"):
+				// Userinfo is redacted, so only the host is named.
+				require.Contains(t, err.Error(), "tdpl.io", "the error must name the offending entry")
+			case raw != "":
 				require.Contains(t, err.Error(), raw, "the error must name the offending entry")
 			}
 		})
 	}
+}
+
+func TestParseTrustedHostErrorNeverEchoesCredentials(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]string{
+		"credentials":                      "https://user:s3cret@tdpl.io",
+		"credentials and path":             "https://user:s3cret@tdpl.io/path",
+		"credentials and query":            "https://user:s3cret@tdpl.io?x=1",
+		"username-only token":              "https://s3cret@tdpl.io",
+		"credentials that fail url.Parse":  "https://user:s3cret@tdpl.io:%zz",
+		"credentials with non-http scheme": "ftp://user:s3cret@tdpl.io",
+	}
+	for name, raw := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			host, err := bridgedvotes.ParseTrustedHost(raw)
+			require.Error(t, err)
+			require.True(t, host.IsZero())
+			require.NotContains(t, err.Error(), "s3cret", "a bridge host error reaches startup logs and must not carry a credential")
+			require.Contains(t, err.Error(), "tdpl.io", "the error must still name the offending host")
+		})
+	}
+
+	_, parseErr := url.Parse(tests["credentials that fail url.Parse"])
+	require.Error(t, parseErr, "the parse-failure case must really fail url.Parse")
 }
 
 func TestParseAsOfSharedHygiene(t *testing.T) {

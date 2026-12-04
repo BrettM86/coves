@@ -226,6 +226,31 @@ func TestWriter_RemovalCommitReadsTheHeadBeforeTheRecordsAndGuardsWithIt(t *test
 		"the head CID that was read is the swapCommit the batch must be guarded by")
 }
 
+// A removal written without a moderator — the acceptance engine's automatic
+// removal sends none — carries no `moderator` key.
+func TestWriter_RemovalWithoutAModeratorLeavesTheKeyOut(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeCommunityRepo(writerCommunityDID)
+	writer := NewCommunityRecordWriter(fixedFactory(repo), writerClock)
+	_, err := writer.WriteRemoval(context.Background(), CommunityRemovalCommand{
+		CommunityDID: writerCommunityDID,
+		PostURI:      writerPostURI,
+		PostCID:      writerPostCID,
+		Code:         DecisionSpam,
+		Reason:       "Selling knock-off watches",
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]any{
+		"$type":     "social.coves.community.removal",
+		"subject":   map[string]any{"uri": "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/social.coves.community.postv2/3kjzl5kcb2s2v", "cid": "bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		"code":      "spam",
+		"reason":    "Selling knock-off watches",
+		"createdAt": "2026-07-01T12:00:00Z",
+	}, recordBody(t, repo, RemovalCollection, writerPostURI), "a removal with no moderator names none")
+}
+
 // ---------------------------------------------------------------------------
 // RepinAcceptance
 // ---------------------------------------------------------------------------

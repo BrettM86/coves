@@ -69,7 +69,7 @@ func TestCommunityCommentRecoveryDB_LostResponse(t *testing.T) {
 				}
 				// The removal's commit lands at head one.
 				copyEvent = postStandEvent("create", posts.RemovalCollection, comment.SubjectRkey, rosterHeadOneRev,
-					commentDBRemovalBodyCID, commentRemovalBody(comment, "spam", commentRemovalReason, postDBIntentCreatedAt))
+					commentDBRemovalBodyCID, moderatorCommentRemovalBody(comment, rosterModerator, "spam", commentRemovalReason, postDBIntentCreatedAt))
 			}
 			actionsBefore := f.commentActions(t, comment.URI)
 			idsBefore := f.actionIDs(t)

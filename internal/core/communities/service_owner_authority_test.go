@@ -70,7 +70,8 @@ func TestUpdateCommunity_AuthorizesByIndexedOwner(t *testing.T) {
 }
 
 // requireOwnerRecord asserts write is the creator's owner record in the
-// created community's repo, written with the community account's token.
+// created community's repo, written with the community account's token and
+// naming the creator as the account whose decision made the role.
 func requireOwnerRecord(t *testing.T, h *communityMediaHarness, write pdsRecordWrite, method string) {
 	t.Helper()
 	assert.Equal(t, method, write.method)
@@ -78,10 +79,11 @@ func requireOwnerRecord(t *testing.T, h *communityMediaHarness, write pdsRecordW
 	assert.Equal(t, "social.coves.community.moderator", write.collection)
 	assert.Equal(t, creatorOwnerRecordKey, write.rkey)
 	assert.Equal(t, "Bearer "+h.accessToken, write.authorization, "the owner record is written as the community")
-	require.ElementsMatch(t, []string{"$type", "subject", "role", "createdAt"}, keysOf(write.record))
+	require.ElementsMatch(t, []string{"$type", "subject", "role", "createdAt", "moderator"}, keysOf(write.record))
 	assert.Equal(t, "social.coves.community.moderator", write.record["$type"])
 	assert.Equal(t, "did:plc:creator00000000000000", write.record["subject"])
 	assert.Equal(t, "owner", write.record["role"])
+	assert.Equal(t, "did:plc:creator00000000000000", write.record["moderator"])
 	createdAt, ok := write.record["createdAt"].(string)
 	require.True(t, ok, "createdAt must be a string, got %#v", write.record["createdAt"])
 	_, err := time.Parse(time.RFC3339, createdAt)

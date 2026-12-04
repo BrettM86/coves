@@ -336,6 +336,32 @@ func TestRemovalConsumer_RemovesWithTheCodeItCarries(t *testing.T) {
 	assert.NotNil(t, admission.DecisionAt, "a removal must record when it happened")
 }
 
+// A removal record whose moderator key holds a malformed value (42) still
+// removes the post: the key names who acted and never decides the record.
+func TestRemovalConsumer_RemovesARecordWithAMalformedModeratorKey(t *testing.T) {
+	t.Parallel()
+
+	db := testkit.DB(t)
+	f := newAccFixture(t, db)
+	ctx := context.Background()
+	base := time.Now().UnixMicro()
+
+	const cid = "bafyreiaccmalformedmoderator"
+	uri := f.indexPV2(t, "accmalmod", cid, base)
+
+	revs := increasingTIDs(t, 2)
+	require.NoError(t, f.consumer.HandleEvent(ctx, acceptanceEvent(accCommunity, uri, cid, revs[0], base+1_000_000)))
+	removal := removalEvent(accCommunity, uri, cid, string(posts.DecisionSpam), revs[1], base+2_000_000)
+	removal.Commit.Record["moderator"] = 42
+	require.NoError(t, f.consumer.HandleEvent(ctx, removal))
+
+	admission, err := f.admissions.Get(ctx, accCommunity, uri)
+	require.NoError(t, err)
+	require.NotNil(t, admission)
+	assert.Equal(t, posts.AdmissionStatusRemoved, admission.Status)
+	assertNullableStringPV2(t, string(posts.DecisionSpam), admission.DecisionCode, "the removal's code is stored")
+}
+
 func TestRemovalConsumer_PreemptiveRemovalCreatesTheRow(t *testing.T) {
 	t.Parallel()
 

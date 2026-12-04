@@ -11,16 +11,21 @@ import (
 
 func TestApplication_BridgedUpvoteTotalsFollowTrustedBridgeConfiguration(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		hosts []string
-		want  bool
+		name   string
+		hosts  []string
+		hosted string
+		want   bool
 	}{
-		{"no trusted hosts", nil, false},
-		{"trusted host", []string{"https://bridge.test"}, true},
+		{"no trusted hosts", nil, "", false},
+		{"trusted host", []string{"https://bridge.test"}, "", true},
+		{"hosted community vote bridge host only", nil, "https://bridge.test", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := &application{
-				cfg:              &config.Config{Instance: config.InstanceConfig{TrustedBridgePDSHosts: tc.hosts}},
+				cfg: &config.Config{Instance: config.InstanceConfig{
+					TrustedBridgePDSHosts:         tc.hosts,
+					HostedCommunityVoteBridgeHost: tc.hosted,
+				}},
 				credentialCipher: credentialciphertest.Fixed(),
 			}
 			app.buildRepositories()

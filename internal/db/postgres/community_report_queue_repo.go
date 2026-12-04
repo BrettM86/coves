@@ -27,49 +27,67 @@ func NewCommunityReportQueueRepository(db *sql.DB) adminreports.CommunityQueueRe
 // communityReportSQL is the predicate that the admin_reports row aliased
 // reportAlias is one of the community-visible open reports of the community
 // bound to communityParam: it is open, its reason is not admin-only (csam,
-// illegal, and appeal, an author contesting an instance label), the community is hosted here, and the reported content is indexed
-// in that community. A post's community is posts.community_did; a comment's is
-// the community of the indexed post its parent chain reaches. The community is
-// never read from the reported URI's authority or from the report request.
-// A community removal resolves these reports (resolveCommunityReportsTx).
-// reportAlias and communityParam are fixed SQL fragments, never caller input.
+// illegal, and appeal, an author contesting an instance label), and its
+// subject satisfies communitySubjectSQL. A community removal resolves these
+// reports (resolveCommunityReportsTx). reportAlias and communityParam are
+// fixed SQL fragments, never caller input.
 func communityReportSQL(reportAlias, communityParam string) string {
 	return `(` + reportAlias + `.status = 'open'
 		AND ` + reportAlias + `.reason NOT IN ('csam', 'illegal', 'appeal')
-		AND EXISTS (SELECT 1 FROM communities report_community
+		AND ` + communitySubjectSQL(reportAlias+`.target_type`, reportAlias+`.target_uri`, communityParam) + `)`
+}
+
+// communitySubjectSQL is the predicate that the subject of type typeExpr
+// ('post' or 'comment') at uriExpr is content of the community bound to
+// communityParam: the community is hosted here and the subject is indexed in
+// it. A post's community is posts.community_did; a comment's is the community
+// of the indexed post its parent chain reaches. The community is never read
+// from the subject URI's authority or from a report request. typeExpr, uriExpr
+// and communityParam are column references, bind parameters or fixed SQL
+// fragments, never caller input.
+func communitySubjectSQL(typeExpr, uriExpr, communityParam string) string {
+	return `(EXISTS (SELECT 1 FROM communities report_community
 			WHERE report_community.did = ` + communityParam + `
 			  AND report_community.pds_refresh_token_encrypted IS NOT NULL)
 		AND (
-			(` + reportAlias + `.target_type = 'post' AND EXISTS (
+			(` + typeExpr + ` = 'post' AND EXISTS (
 				SELECT 1 FROM posts report_post
-				WHERE report_post.uri = ` + reportAlias + `.target_uri
+				WHERE report_post.uri = ` + uriExpr + `
 				  AND report_post.community_did = ` + communityParam + `))
-			OR (` + reportAlias + `.target_type = 'comment' AND EXISTS (
+			OR (` + typeExpr + ` = 'comment' AND EXISTS (
 				SELECT 1 FROM comments report_comment
-				WHERE report_comment.uri = ` + reportAlias + `.target_uri
+				WHERE report_comment.uri = ` + uriExpr + `
 				  AND ` + commentChainCommunitySQL("report_comment") + ` = ` + communityParam + `))
 		))`
 }
 
 // communityVisibleReportSQL is communityReportSQL narrowed to the reports the
-// queue lists and a dismissal reaches: the subject is not deleted by its
-// author and the community has no active removal of it (a post's admission
-// in the community is not removed; a comment has no active community removal
-// decision). A report on a subject that leaves the queue this way stays open.
+// queue lists and a dismissal reaches: the subject satisfies
+// communityVisibleSubjectSQL. A report on a subject that leaves the queue this
+// way stays open.
 func communityVisibleReportSQL(reportAlias, communityParam string) string {
 	return `(` + communityReportSQL(reportAlias, communityParam) + `
-		AND (
-			(` + reportAlias + `.target_type = 'post' AND EXISTS (
+		AND ` + communityVisibleSubjectSQL(reportAlias+`.target_type`, reportAlias+`.target_uri`, communityParam) + `)`
+}
+
+// communityVisibleSubjectSQL is the predicate that the subject of type
+// typeExpr at uriExpr is not deleted by its author and the community bound to
+// communityParam has no active removal of it: a post's admission in the
+// community is not removed; a comment has no active community removal
+// decision. Its arguments follow communitySubjectSQL's rules.
+func communityVisibleSubjectSQL(typeExpr, uriExpr, communityParam string) string {
+	return `(
+			(` + typeExpr + ` = 'post' AND EXISTS (
 				SELECT 1 FROM posts live_post
-				WHERE live_post.uri = ` + reportAlias + `.target_uri
+				WHERE live_post.uri = ` + uriExpr + `
 				  AND live_post.deleted_at IS NULL
 				  AND NOT EXISTS (SELECT 1 FROM community_post_admissions removed_admission
 					WHERE removed_admission.community_did = ` + communityParam + `
 					  AND removed_admission.post_uri = live_post.uri
 					  AND removed_admission.status = 'removed')))
-			OR (` + reportAlias + `.target_type = 'comment' AND EXISTS (
+			OR (` + typeExpr + ` = 'comment' AND EXISTS (
 				SELECT 1 FROM comments live_comment
-				WHERE live_comment.uri = ` + reportAlias + `.target_uri
+				WHERE live_comment.uri = ` + uriExpr + `
 				  AND live_comment.deleted_at IS NULL
 				  AND NOT EXISTS (SELECT 1 FROM moderation_decisions removal_decision
 					WHERE removal_decision.subject_uri = live_comment.uri
@@ -78,7 +96,7 @@ func communityVisibleReportSQL(reportAlias, communityParam string) string {
 					  AND removal_decision.scope_community_did = ` + communityParam + `
 					  AND removal_decision.kind = 'removal'
 					  AND removal_decision.active)))
-		))`
+		)`
 }
 
 // communityQueueCursor is the position after the last entry of a page.

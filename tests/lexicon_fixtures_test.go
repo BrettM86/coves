@@ -41,8 +41,10 @@ var invalidFixtureExpectedErrors = map[string]string{
 	"ban-view-invalid-missing-cid.json":                      "cid",
 	"ban-invalid-missing-subject.json":                       "required field missing: subject",
 	"ban-invalid-non-did-subject.json":                       "DID syntax didn't validate via regex",
+	"ban-invalid-moderator-not-did.json":                     "DID syntax didn't validate via regex",
 	"comment-invalid-content.json":                           "content",
 	"moderated-post-invalid-missing-moderation.json":         "moderation",
+	"moderator-invalid-moderator-not-did.json":               "DID syntax didn't validate via regex",
 	"moderator-invalid-role-empty.json":                      "string length outside specified range",
 	"moderator-invalid-role-too-long.json":                   "string length outside specified range",
 	"label-content-input-invalid-empty-label-value.json":     "string length outside specified range",
@@ -73,6 +75,7 @@ var invalidFixtureExpectedErrors = map[string]string{
 	"post-view-invalid-author-origin-software-too-many-bytes.json": "string length outside specified range",
 	"removal-invalid-missing-code.json":                            "code",
 	"removal-invalid-reason-too-long.json":                         "graphemes",
+	"removal-invalid-moderator-not-did.json":                       "DID syntax didn't validate via regex",
 	"remove-content-input-invalid-missing-reason.json":             "reason",
 	"remove-content-input-invalid-subject-not-strongref.json":      "cid",
 	"rule-proposal-invalid-status.json":                            "enum",
@@ -481,6 +484,10 @@ func TestLexiconRecordShapes(t *testing.T) {
 		reason := requireStringProperty(t, record, "reason")
 		require.NotNil(t, reason.MaxGraphemes, "removal reason must bound its grapheme length")
 		assert.Equal(t, 1000, *reason.MaxGraphemes, "removal reason maxGraphemes")
+
+		removalModerator := requireStringProperty(t, record, "moderator")
+		require.NotNil(t, removalModerator.Format, "removal moderator must declare a format")
+		assert.Equal(t, "did", *removalModerator.Format, "removal moderator format")
 	})
 
 	t.Run("social.coves.moderation.ban", func(t *testing.T) {
@@ -494,8 +501,12 @@ func TestLexiconRecordShapes(t *testing.T) {
 		for name := range record.Record.Properties {
 			propertyNames = append(propertyNames, name)
 		}
-		assert.ElementsMatch(t, []string{"subject", "createdAt", "reason", "expiresAt"}, propertyNames,
+		assert.ElementsMatch(t, []string{"subject", "createdAt", "reason", "expiresAt", "moderator"}, propertyNames,
 			"ban properties")
+
+		banModerator := requireStringProperty(t, record, "moderator")
+		require.NotNil(t, banModerator.Format, "ban moderator must declare a format")
+		assert.Equal(t, "did", *banModerator.Format, "ban moderator format")
 
 		subject := requireStringProperty(t, record, "subject")
 		require.NotNil(t, subject.Format, "ban subject must declare a format")

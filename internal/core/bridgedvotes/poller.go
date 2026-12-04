@@ -35,7 +35,10 @@ type Poller struct {
 	store        Store
 	client       *Client
 	trustedHosts []TrustedHost
-	opts         Options
+	// hostedHost is the configured bridge dialled for subjects in communities
+	// this instance hosts. The zero value turns the hosted share off.
+	hostedHost TrustedHost
+	opts       Options
 
 	// transientStreaks counts consecutive transient failures per leading
 	// batch across sweeps. Sweeps run on one goroutine under runTicker; the
@@ -65,6 +68,14 @@ func NewPoller(store Store, client *Client, trustedHosts []string, opts Options)
 		}
 		parsed = append(parsed, host)
 	}
+	var hostedHost TrustedHost
+	if opts.HostedCommunityVoteBridgeHost != "" {
+		host, err := ParseTrustedHost(opts.HostedCommunityVoteBridgeHost)
+		if err != nil {
+			return nil, fmt.Errorf("creating bridged vote poller: hosted community vote bridge host: %w", err)
+		}
+		hostedHost = host
+	}
 	if opts.Lookback <= 0 {
 		opts.Lookback = defaultLookback
 	}
@@ -76,6 +87,7 @@ func NewPoller(store Store, client *Client, trustedHosts []string, opts Options)
 		store:            store,
 		client:           client,
 		trustedHosts:     parsed,
+		hostedHost:       hostedHost,
 		opts:             opts,
 		transientStreaks: make(map[string]int),
 	}, nil
@@ -124,44 +136,57 @@ func (p *Poller) routeStoredHosts(storedHosts []string) hostRouting {
 
 // Sweep runs one poll cycle. The Report is populated even when err is non-nil,
 // so a partially failed sweep still tells the job what it managed to do.
+//
+// A sweep has one share per matched trusted bridge host plus, when
+// HostedCommunityVoteBridgeHost is set, one share for subjects in communities
+// this instance hosts. Each share has its own budget and rotation, and a
+// selection or fetch failure in one share does not stop the others, even when
+// two shares name the same host. A store fault while applying or marking a
+// trusted share's batch (or marking a failed fetch) is the exception: the store
+// is shared, so it stops every remaining share, the hosted share included.
 func (p *Poller) Sweep(ctx context.Context) (Report, error) {
 	report := Report{TrustedHosts: len(p.trustedHosts)}
+	hostedEnabled := !p.hostedHost.IsZero()
 
-	// No configured bridge means no trust root. Return before even reading stored
-	// URLs so an unconfigured deployment cannot accidentally turn database values
-	// into network destinations.
-	if len(p.trustedHosts) == 0 {
-		return report, nil
+	var sweepErrors []error
+	var routing hostRouting
+	// No trusted bridge means no trust root for stored community URLs. Skip
+	// reading them so database values can never turn into network
+	// destinations; the hosted share dials its configured host only.
+	if len(p.trustedHosts) > 0 {
+		storedHosts, err := p.store.DistinctCommunityPDSURLs(ctx)
+		if err != nil {
+			sweepErrors = append(sweepErrors, fmt.Errorf("list community PDS URLs for bridged vote sweep: %w", err))
+		} else {
+			report.StoredHosts = len(storedHosts)
+			routing = p.routeStoredHosts(storedHosts)
+			report.MatchedHosts = len(routing.order)
+		}
 	}
 
-	storedHosts, err := p.store.DistinctCommunityPDSURLs(ctx)
-	if err != nil {
-		return report, joinSweepErrors(fmt.Errorf("list community PDS URLs for bridged vote sweep: %w", err))
+	shares := len(routing.order)
+	if hostedEnabled {
+		shares++
 	}
-	report.StoredHosts = len(storedHosts)
-
-	routing := p.routeStoredHosts(storedHosts)
-	report.MatchedHosts = len(routing.order)
-	if len(routing.order) == 0 {
-		return report, nil
+	if shares == 0 {
+		return report, joinSweepErrors(sweepErrors...)
 	}
 
 	// A global select followed by grouping let one transiently failing bridge's
 	// deep never-polled backlog consume the entire cap forever: because those rows
 	// correctly remained unmarked for retry, healthy bridges never entered a sweep.
-	// Give every matched host its own budget while preserving the cap exactly for
-	// the single-host case. The 100-row floor is one full client batch and keeps
-	// small multi-host caps from recreating starvation with tiny allocations.
-	perHost := p.opts.SweepCap
-	if len(routing.order) > 1 {
-		perHost = max(p.opts.SweepCap/len(routing.order), maxAggregateBatch)
+	// Give every share its own budget while preserving the cap exactly for the
+	// single-share case. The 100-row floor is one full client batch and keeps
+	// small multi-share caps from recreating starvation with tiny allocations.
+	perShare := p.opts.SweepCap
+	if shares > 1 {
+		perShare = max(p.opts.SweepCap/shares, maxAggregateBatch)
 	}
 
-	var sweepErrors []error
 	failedHosts := make(map[TrustedHost]struct{})
 	batchURIsByHost := make(map[TrustedHost][]string, len(routing.order))
 	for _, host := range routing.order {
-		candidates, err := p.store.SelectCandidates(ctx, routing.storedByHost[host], p.opts.Lookback, perHost)
+		candidates, err := p.store.SelectCandidates(ctx, routing.storedByHost[host], p.opts.Lookback, perShare)
 		if err != nil {
 			// The store is shared, so a selection fault is rarely host-specific,
 			// but the fetch loop below isolates per host and selection should
@@ -190,11 +215,26 @@ func (p *Poller) Sweep(ctx context.Context) (Report, error) {
 		}
 	}
 
+	hostedFailed := false
+	var hostedURIs []string
+	if hostedEnabled {
+		uris, err := p.store.SelectHostedCandidates(ctx, p.opts.Lookback, perShare)
+		if err != nil {
+			sweepErrors = append(sweepErrors, fmt.Errorf("select hosted community vote sweep candidates: %w", err))
+			hostedFailed = true
+		} else {
+			hostedURIs = uris
+			report.Candidates += len(uris)
+		}
+	}
+
+	fatal := false
 	for _, host := range routing.order {
 		if _, failed := failedHosts[host]; failed {
 			continue
 		}
-		hostErrs, fatal := p.sweepHost(ctx, host, batchURIsByHost[host], &report)
+		var hostErrs []error
+		hostErrs, fatal = p.sweepHost(ctx, host, batchURIsByHost[host], &report)
 		if len(hostErrs) > 0 {
 			// Kept as separate leaves, not pre-joined: joinSweepErrors classifies
 			// per leaf, so a canceled mark must not drag the fetch failure it
@@ -206,7 +246,22 @@ func (p *Poller) Sweep(ctx context.Context) (Report, error) {
 			break
 		}
 	}
+
+	// A store fault is not share-isolated, so it ends the sweep here too.
+	if hostedEnabled && !hostedFailed && !fatal {
+		// The hosted share is dialled at its configured host only: its
+		// subjects carry no stored URL, so no database value can redirect it.
+		hostedErrs, _ := p.sweepHost(ctx, p.hostedHost, hostedURIs, &report)
+		for _, err := range hostedErrs {
+			sweepErrors = append(sweepErrors, fmt.Errorf("hosted community vote share: %w", err))
+		}
+		hostedFailed = len(hostedErrs) > 0
+	}
+
 	report.FailedHosts = len(failedHosts)
+	if hostedFailed {
+		report.FailedHosts++
+	}
 
 	return report, joinSweepErrors(sweepErrors...)
 }

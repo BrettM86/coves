@@ -113,12 +113,21 @@ func TestCommunityRecordWriteQueue_OutboxRemovalEchoesLogNoCommunityAction(t *te
 		// echo; failRestoreStamp makes the restore stamp fail once, so the
 		// echo arrives while the stamp is still owed.
 		restore, failRestoreStamp bool
-		wantStatus                posts.AdmissionStatus
+		// moderatorKey gives the echoed record a moderator key: a record the
+		// outbox never writes, so the community action it records is logged.
+		moderatorKey bool
+		wantStatus   posts.AdmissionStatus
+		// wantScopes is the subject's actions; nil is the instance's removal only.
+		wantScopes []string
 	}{
 		{name: "removal stamped, then its echo", wantStatus: posts.AdmissionStatusRemoved},
 		{name: "removal echo before its stamp", echoDuringWrite: true, wantStatus: posts.AdmissionStatusRemoved},
 		{name: "restore stamped, then its delete echo", restore: true, wantStatus: posts.AdmissionStatusPending},
 		{name: "restore delete echo before its stamp", restore: true, failRestoreStamp: true, wantStatus: posts.AdmissionStatusPending},
+		{
+			name: "a record with the outbox's content and a moderator key, before the stamp", echoDuringWrite: true, moderatorKey: true,
+			wantStatus: posts.AdmissionStatusRemoved, wantScopes: []string{"instance:remove", "community:remove"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,6 +164,9 @@ func TestCommunityRecordWriteQueue_OutboxRemovalEchoesLogNoCommunityAction(t *te
 
 			revs := increasingTIDs(t, 2)
 			put := removalEvent(accCommunity, uri, cid, string(posts.DecisionSpam), revs[0], base+1_000_000)
+			if tt.moderatorKey {
+				put.Commit.Record["moderator"] = "did:plc:accmoderator"
+			}
 			deletion := removalDeleteEvent(accCommunity, uri, revs[1], base+2_000_000)
 			repo := &echoingConvergenceRepo{convergenceRepo: &convergenceRepo{
 				revs: append([]string(nil), revs...), removals: map[string]posts.StandingRemoval{},
@@ -219,8 +231,12 @@ func TestCommunityRecordWriteQueue_OutboxRemovalEchoesLogNoCommunityAction(t *te
 				}
 			}
 
-			assert.Equal(t, []string{"instance:remove"}, subjectActionScopes(t, f, uri),
-				"the instance's own removal is the only action; the echoes log no community action")
+			wantScopes := tt.wantScopes
+			if wantScopes == nil {
+				wantScopes = []string{"instance:remove"}
+			}
+			assert.Equal(t, wantScopes, subjectActionScopes(t, f, uri),
+				"the instance's own removal is the only action unless the echoed record is not the outbox's")
 			row, err = f.admissions.Get(ctx, accCommunity, uri)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStatus, row.Status)

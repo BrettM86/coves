@@ -170,6 +170,7 @@ func TestCommunityModeratorInvitationLifecycle(t *testing.T) {
 	require.Len(t, records, 1, "the community's repo holds the invitee's role record")
 	require.Equal(t, moderatorCollection, records[0]["$type"])
 	require.Equal(t, "moderator", records[0]["role"])
+	require.Equal(t, owner.DID, records[0]["moderator"], "the role record names the owner, whose invitation made the role")
 	require.True(t, moderatorListed(invitee.DID), "getModerators lists the invitee once the accept returns")
 
 	awaitSentinel("sentinel after the accept " + testkit.UniqueID(t))

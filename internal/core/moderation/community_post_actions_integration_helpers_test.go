@@ -355,6 +355,15 @@ func removalRecordBody(post seededCommunityPost, code, reason, createdAt string)
 	return record
 }
 
+// moderatorRemovalRecordBody is the removal record of post a moderator (or
+// owner or acting admin) writes through RemovePost: removalRecordBody with
+// the acting account's DID as moderator.
+func moderatorRemovalRecordBody(post seededCommunityPost, moderatorDID, code, reason, createdAt string) map[string]any {
+	record := removalRecordBody(post, code, reason, createdAt)
+	record["moderator"] = moderatorDID
+	return record
+}
+
 // banAccount bans accountDID at rosteralpha's instance through the real
 // instance moderation service.
 func (f *communityPostDBFixture) banAccount(t *testing.T, accountDID string) {
@@ -380,11 +389,12 @@ func (f *communityPostDBFixture) banAccount(t *testing.T, accountDID string) {
 
 const (
 	// postDBAlphaRemovalBodyCID is the CID the PDS assigns the removal a
-	// moderator writes for postDBAlpha at rosterClockStart: removalRecordBody(
-	// post, "spam", postDBRemovalReason, "2026-11-13T12:00:00Z") (DAG-CBOR,
+	// moderator writes for postDBAlpha at rosterClockStart:
+	// moderatorRemovalRecordBody(post, "did:plc:troublemaker456", "spam",
+	// postDBRemovalReason, "2026-11-13T12:00:00Z") (DAG-CBOR,
 	// CIDv1, sha256), computed once with indigo's atdata.MarshalCBOR and go-cid
 	// outside the code under test.
-	postDBAlphaRemovalBodyCID = "bafyreiersg6fzu5qyiuj56mkrkvrkm6gtu7fbfsfrjnk53kimhjmsh7hke"
+	postDBAlphaRemovalBodyCID = "bafyreida26vrt7qgapzu6nkvgnisvjf76hemncbpm7avou7oyuaikd546u"
 
 	// postDBIntentCreatedAt is the createdAt of a removal whose intent was
 	// created at rosterClockStart.

@@ -180,6 +180,15 @@ func commentRemovalBody(comment seededCommunityComment, code, reason, createdAt 
 	return record
 }
 
+// moderatorCommentRemovalBody is the removal record of comment a moderator
+// (or owner or acting admin) writes through RemoveComment: commentRemovalBody
+// with the acting account's DID as moderator.
+func moderatorCommentRemovalBody(comment seededCommunityComment, moderatorDID, code, reason, createdAt string) map[string]any {
+	record := commentRemovalBody(comment, code, reason, createdAt)
+	record["moderator"] = moderatorDID
+	return record
+}
+
 // standExternalCommentRemoval puts a removal of comment written outside Coves
 // into rosteralpha's repo (the head at head) and hands its create to the post
 // consumer at head's rev, so the index and the PDS agree; the next batch
@@ -364,10 +373,10 @@ func communityRemovedModeration() *comments.ModerationView {
 const (
 	// commentDBRemovalBodyCID is the CID the PDS assigns the removal a
 	// moderator writes for commentAlphaURI at rosterClockStart:
-	// commentRemovalBody(comment, "spam", commentRemovalReason,
-	// postDBIntentCreatedAt) (DAG-CBOR, CIDv1, sha256), computed once with
+	// moderatorCommentRemovalBody(comment, "did:plc:troublemaker456", "spam",
+	// commentRemovalReason, postDBIntentCreatedAt) (DAG-CBOR, CIDv1, sha256), computed once with
 	// indigo's atdata.MarshalCBOR and go-cid outside the code under test.
-	commentDBRemovalBodyCID = "bafyreigvhq56sba2yag25ykqnkodkngyz3fw65qfctmkuxaqhftnmysyyu"
+	commentDBRemovalBodyCID = "bafyreihjsyz6i2nalp3l6k6henmypzbx7kwijkm2a6e5vneppib5n5ckzy"
 )
 
 // setCommentRemovalWriteCID is the CID the fake repo gives the next create or

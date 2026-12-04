@@ -27,6 +27,9 @@ import (
 
 const voteAggregatesPath = "/xrpc/social.coves.bridge.getVoteAggregates"
 
+// pollerInstanceDID is the instance authority whose removals hide hosted content.
+const pollerInstanceDID = "did:plc:pollerinstance"
+
 type servedAggregate struct {
 	URI       string `json:"uri"`
 	Upvotes   int    `json:"upvotes"`
@@ -182,17 +185,59 @@ func seedPollerFixtures(
 		controlCommunityDID = "did:plc:controlcommunity"
 	)
 	createdAt := time.Now().UTC()
+	seedPollerCommunity(t, ctx, db, pollerCommunity{
+		did: bridgeCommunityDID, name: "bridged", pdsURL: bridgePDSURL, federatedFrom: "lemmy",
+	}, createdAt)
+	seedPollerCommunity(t, ctx, db, pollerCommunity{
+		did: controlCommunityDID, name: "control", pdsURL: untrustedPDSURL,
+	}, createdAt)
+	seedPollerContent(t, ctx, db, bridgeCommunityDID, controlCommunityDID, postURI, commentURI, controlURI, createdAt)
+}
 
+// pollerCommunity is one seeded community. A hosted community is one whose PDS
+// refresh token this instance stores; federatedFrom marks a bridged one.
+type pollerCommunity struct {
+	did           string
+	name          string
+	pdsURL        string
+	federatedFrom string
+	hosted        bool
+}
+
+func seedPollerCommunity(t *testing.T, ctx context.Context, db *sql.DB, community pollerCommunity, createdAt time.Time) {
+	t.Helper()
+	var refreshToken []byte
+	if community.hosted {
+		refreshToken = []byte{1, 'r', 'e', 'f', 'r', 'e', 's', 'h'}
+	}
+	federatedFrom := sql.NullString{String: community.federatedFrom, Valid: community.federatedFrom != ""}
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO communities
-			(did, handle, name, owner_did, created_by_did, hosted_by_did, pds_url, federated_from, created_at)
-		VALUES
-			($1, '!bridged@local.test', 'bridged', $1, $1, $1, $2, 'lemmy', $3),
-			($4, '!control@local.test', 'control', $4, $4, $4, $5, NULL, $3)
-	`, bridgeCommunityDID, bridgePDSURL, createdAt, controlCommunityDID, untrustedPDSURL)
-	require.NoError(t, err, "seed communities")
+			(did, handle, name, owner_did, created_by_did, hosted_by_did, pds_url, federated_from,
+			 pds_refresh_token_encrypted, created_at)
+		VALUES ($1, $2, $3, $1, $1, $1, $4, $5, $6, $7)
+	`, community.did, "!"+community.name+"@local.test", community.name, community.pdsURL, federatedFrom,
+		refreshToken, createdAt)
+	require.NoError(t, err, "seed community %s", community.name)
+}
 
-	_, err = db.ExecContext(ctx, `
+// seedPollerContent seeds a post (native 3 up, 1 down) and its comment (4 up,
+// 1 down) in communityDID, and a control post (7 up, 2 down) in
+// controlCommunityDID.
+func seedPollerContent(
+	t *testing.T,
+	ctx context.Context,
+	db *sql.DB,
+	communityDID string,
+	controlCommunityDID string,
+	postURI string,
+	commentURI string,
+	controlURI string,
+	createdAt time.Time,
+) {
+	t.Helper()
+
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO posts
 			(uri, cid, rkey, author_did, community_did, title, created_at,
 			 upvote_count, downvote_count, score, bridged_upvote_count, bridged_downvote_count, bridged_stats_as_of)
@@ -201,7 +246,7 @@ func seedPollerFixtures(
 			 3, 1, 2, 0, 0, NULL),
 			($4, 'bafycontrolpost', 'control-post', 'did:plc:controlauthor', $5, 'control post', $3,
 			 7, 2, 5, 0, 0, NULL)
-	`, postURI, bridgeCommunityDID, createdAt, controlURI, controlCommunityDID)
+	`, postURI, communityDID, createdAt, controlURI, controlCommunityDID)
 	require.NoError(t, err, "seed posts")
 
 	_, err = db.ExecContext(ctx, `
@@ -213,6 +258,16 @@ func seedPollerFixtures(
 			 $2, 'bafynativepost', 'native comment', $3, 4, 1, 3, 0, 0, NULL)
 	`, commentURI, postURI, createdAt)
 	require.NoError(t, err, "seed comment")
+}
+
+// acceptPollerPost records communityDID's acceptance of postURI pinned to cid.
+func acceptPollerPost(t *testing.T, ctx context.Context, db *sql.DB, communityDID, postURI, rkey, cid string, at time.Time) {
+	t.Helper()
+	_, err := db.ExecContext(ctx, `INSERT INTO community_post_admissions
+		(community_did, post_uri, status, acceptance_uri, acceptance_rkey, accepted_cid, evaluated_cid, created_at, updated_at)
+		VALUES ($1, $2, 'accepted', $3, $4, $5, $5, $6, $6)`,
+		communityDID, postURI, "at://"+communityDID+"/social.coves.community.acceptance/"+rkey, rkey, cid, at)
+	require.NoError(t, err, "accept %s in %s", postURI, communityDID)
 }
 
 func requireVoteStats(
@@ -287,34 +342,46 @@ func newNotificationPollerFixture(t *testing.T) notificationPollerFixture {
 
 func (f notificationPollerFixture) post(t *testing.T, pdsURL string) string {
 	t.Helper()
+	return f.postIn(t, pollerCommunity{pdsURL: pdsURL, federatedFrom: "lemmy"})
+}
+
+// hostedPost seeds the recipient's accepted post in a community this instance
+// hosts.
+func (f notificationPollerFixture) hostedPost(t *testing.T) string {
+	t.Helper()
+	return f.postIn(t, pollerCommunity{pdsURL: testkit.Endpoints().PDS.BaseURL, hosted: true})
+}
+
+func (f notificationPollerFixture) postIn(t *testing.T, community pollerCommunity) string {
+	t.Helper()
 	id := testkit.UniqueID(t)
-	community := "did:plc:" + id + "pollcommunity"
+	community.did = "did:plc:" + id + "pollcommunity"
+	community.name = id
 	postURI := "at://" + f.recipient + "/social.coves.community.postv2/" + id
-	_, err := f.db.ExecContext(f.ctx, `INSERT INTO communities
-		(did, handle, name, owner_did, created_by_did, hosted_by_did, pds_url, federated_from, created_at)
-		VALUES ($1, $2, 'poll community', $1, $1, $1, $3, 'lemmy', $4)`,
-		community, "!"+id+"@local.test", pdsURL, f.now)
-	require.NoError(t, err)
-	_, err = f.db.ExecContext(f.ctx, `INSERT INTO posts
+	seedPollerCommunity(t, f.ctx, f.db, community, f.now)
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO posts
 		(uri, cid, rkey, author_did, community_did, title, created_at, upvote_count, downvote_count, score)
 		VALUES ($1, $2, $3, $4, $5, 'poll post', $6, 0, 0, 0)`,
-		postURI, "bafy"+id, id, f.recipient, community, f.now.Add(-time.Hour))
+		postURI, "bafy"+id, id, f.recipient, community.did, f.now.Add(-time.Hour))
 	require.NoError(t, err)
-	_, err = f.db.ExecContext(f.ctx, `INSERT INTO community_post_admissions
-		(community_did, post_uri, status, acceptance_uri, acceptance_rkey, accepted_cid, evaluated_cid, created_at, updated_at)
-		VALUES ($1, $2, 'accepted', $3, $4, $5, $5, $6, $6)`,
-		community, postURI, "at://"+community+"/social.coves.community.acceptance/"+id,
-		id, "bafy"+id, f.now)
-	require.NoError(t, err)
+	acceptPollerPost(t, f.ctx, f.db, community.did, postURI, id, "bafy"+id, f.now)
 	return postURI
 }
 
 func (f notificationPollerFixture) poller(t *testing.T, hosts []string, client *http.Client, repo notifications.Repository) *bridgedvotes.Poller {
 	t.Helper()
+	return f.pollerWithHosted(t, hosts, "", client, repo)
+}
+
+// pollerWithHosted builds the poller over the real repository, with
+// hostedHost as Options.HostedCommunityVoteBridgeHost.
+func (f notificationPollerFixture) pollerWithHosted(t *testing.T, hosts []string, hostedHost string, client *http.Client, repo notifications.Repository) *bridgedvotes.Poller {
+	t.Helper()
 	store := postgres.NewBridgedVotesRepository(f.db,
+		postgres.WithBridgedVoteInstanceAuthority(pollerInstanceDID),
 		postgres.WithBridgedVoteNotifications(repo, jetstream.NewBridgeTrust(hosts)))
 	poller, err := bridgedvotes.NewPoller(store, bridgedvotes.NewClient(client), hosts,
-		bridgedvotes.Options{Lookback: 2 * time.Hour, SweepCap: 100})
+		bridgedvotes.Options{Lookback: 2 * time.Hour, SweepCap: 100, HostedCommunityVoteBridgeHost: hostedHost})
 	require.NoError(t, err)
 	return poller
 }

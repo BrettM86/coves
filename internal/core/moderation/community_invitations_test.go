@@ -97,13 +97,19 @@ func decodeBatches(t *testing.T, batches []rosterBatch) []writtenBatch {
 	return out
 }
 
-func roleBody(subjectDID, role, createdAt string) map[string]any {
-	return map[string]any{
+// roleBody is a role record body. moderatorDID is the account whose decision
+// made the role; "" leaves the key out, as a record another path wrote.
+func roleBody(subjectDID, role, createdAt, moderatorDID string) map[string]any {
+	body := map[string]any{
 		"$type":     "social.coves.community.moderator",
 		"subject":   subjectDID,
 		"role":      role,
 		"createdAt": createdAt,
 	}
+	if moderatorDID != "" {
+		body["moderator"] = moderatorDID
+	}
+	return body
 }
 
 func TestCommunityInvitationInviteRefusedForNonOwners(t *testing.T) {
@@ -326,38 +332,52 @@ func TestCommunityInvitationAcceptRechecksUnderTheLocks(t *testing.T) {
 	}
 }
 
+// The invitee's record names the inviter, owner or instance admin, as the
+// account whose decision made the role.
 func TestCommunityInvitationAcceptModeratorWritesOneCreate(t *testing.T) {
-	f := newCommunityActionFixture(t)
-	f.store.seedInvitation(rosterInvitation(rosterModeratorInvitationID, rosterOutsider, communities.RoleModerator, rosterOwner, false))
-	// 12:00:00.123456789 UTC, read in another zone: createdAt is UTC at
-	// millisecond precision.
-	f.clock.set(time.Date(2026, 11, 13, 4, 0, 0, 123456789, time.FixedZone("UTC-8", -8*60*60)))
+	tests := []struct {
+		name         string
+		inviter      string
+		inviterAdmin bool
+	}{
+		{"invited by the owner", "did:plc:rosterowner", false},
+		{"invited by an instance admin", "did:plc:rosteradmin", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCommunityActionFixture(t)
+			f.store.seedInvitation(rosterInvitation(rosterModeratorInvitationID, rosterOutsider, communities.RoleModerator, tt.inviter, tt.inviterAdmin))
+			// 12:00:00.123456789 UTC, read in another zone: createdAt is UTC at
+			// millisecond precision.
+			f.clock.set(time.Date(2026, 11, 13, 4, 0, 0, 123456789, time.FixedZone("UTC-8", -8*60*60)))
 
-	result, err := f.accept(rosterOutsider, rosterModeratorInvitationID, rosterStartVersion, "accept-1")
+			result, err := f.accept(rosterOutsider, rosterModeratorInvitationID, rosterStartVersion, "accept-1")
 
-	require.NoError(t, err)
-	assert.Equal(t, &moderation.CommunityActionResult{
-		CommunityDID: rosterCommunity, SubjectDID: rosterOutsider, RecordURI: rosterOutsiderURI,
-		ActionID: "community-action-1", Version: 8, InvitationID: rosterModeratorInvitationID,
-	}, result)
-	assert.Equal(t, []writtenBatch{{
-		Writes: []writtenRecord{{
-			Op: "create", Collection: "social.coves.community.moderator", RKey: rosterOutsiderKey,
-			Record: roleBody(rosterOutsider, "moderator", "2026-11-13T12:00:00.123Z"),
-		}},
-		SwapCommit: rosterHeadZeroCID,
-	}}, decodeBatches(t, f.repo.batchesSnapshot()), "one create of the invitee's record guarded by the head")
-	assert.Empty(t, f.repo.violations, "the intent was stored, guarded by the swapCommit, when the write arrived")
-	intents := f.store.intentsSnapshot()
-	require.Len(t, intents, 1)
-	assert.Equal(t, rosterOutsider, intents[0].ActorDID, "the intent's requester is the invitee")
-	assert.Equal(t, rosterOwner, intents[0].AuditActorDID, "the intent's audit actor is the inviter")
-	assert.Equal(t, rosterModeratorInvitationID, intents[0].InvitationID)
-	assert.True(t, f.hasIdempotencyRecord(rosterOutsider, rosterCommunity, "accept-1"), "the idempotency record is the invitee's")
-	assert.Equal(t, []communityActionLogged{{
-		Action: moderation.ActionGrantRole, ActorDID: rosterOwner, CommunityDID: rosterCommunity, SubjectDID: rosterOutsider,
-	}}, f.store.actionLogSnapshot(), "one grant-role action naming the inviter")
-	assert.Equal(t, communities.InvitationAccepted, f.store.invitationState(rosterModeratorInvitationID))
+			require.NoError(t, err)
+			assert.Equal(t, &moderation.CommunityActionResult{
+				CommunityDID: rosterCommunity, SubjectDID: rosterOutsider, RecordURI: rosterOutsiderURI,
+				ActionID: "community-action-1", Version: 8, InvitationID: rosterModeratorInvitationID,
+			}, result)
+			assert.Equal(t, []writtenBatch{{
+				Writes: []writtenRecord{{
+					Op: "create", Collection: "social.coves.community.moderator", RKey: rosterOutsiderKey,
+					Record: roleBody(rosterOutsider, "moderator", "2026-11-13T12:00:00.123Z", tt.inviter),
+				}},
+				SwapCommit: rosterHeadZeroCID,
+			}}, decodeBatches(t, f.repo.batchesSnapshot()), "one create of the invitee's record, naming the inviter, guarded by the head")
+			assert.Empty(t, f.repo.violations, "the intent was stored, guarded by the swapCommit, when the write arrived")
+			intents := f.store.intentsSnapshot()
+			require.Len(t, intents, 1)
+			assert.Equal(t, rosterOutsider, intents[0].ActorDID, "the intent's requester is the invitee")
+			assert.Equal(t, tt.inviter, intents[0].AuditActorDID, "the intent's audit actor is the inviter")
+			assert.Equal(t, rosterModeratorInvitationID, intents[0].InvitationID)
+			assert.True(t, f.hasIdempotencyRecord(rosterOutsider, rosterCommunity, "accept-1"), "the idempotency record is the invitee's")
+			assert.Equal(t, []communityActionLogged{{
+				Action: moderation.ActionGrantRole, ActorDID: tt.inviter, AdminActing: tt.inviterAdmin, CommunityDID: rosterCommunity, SubjectDID: rosterOutsider,
+			}}, f.store.actionLogSnapshot(), "one grant-role action naming the inviter")
+			assert.Equal(t, communities.InvitationAccepted, f.store.invitationState(rosterModeratorInvitationID))
+		})
+	}
 }
 
 func TestCommunityInvitationAcceptLapse(t *testing.T) {
@@ -530,13 +550,13 @@ func TestCommunityInvitationTransferIsOneCommit(t *testing.T) {
 	assert.ElementsMatch(t, []writtenRecord{
 		{
 			Op: "update", Collection: "social.coves.community.moderator", RKey: rosterModeratorKey,
-			Record: roleBody(rosterModerator, "owner", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterModerator, "owner", "2026-11-13T12:00:00.000Z", "did:plc:rosterowner"),
 		},
 		{
 			Op: "update", Collection: "social.coves.community.moderator", RKey: rosterOwnerKey,
-			Record: roleBody(rosterOwner, "moderator", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterOwner, "moderator", "2026-11-13T12:00:00.000Z", "did:plc:rosterowner"),
 		},
-	}, batches[0].Writes, "M's owner record and O's record rewritten as moderator in the one call")
+	}, batches[0].Writes, "M's owner record and O's record rewritten as moderator in the one call, both naming O, the offerer")
 	assert.Empty(t, f.repo.violations, "the intent covered both writes when they arrived")
 	assert.Equal(t, []communityActionLogged{{
 		Action: moderation.ActionTransferOwnership, ActorDID: rosterOwner, CommunityDID: rosterCommunity, SubjectDID: rosterModerator,
@@ -751,13 +771,13 @@ func TestCommunityInvitationAdminOfferOnAnOwnedCommunityRestartsUnderTheOwnersLo
 	assert.ElementsMatch(t, []writtenRecord{
 		{
 			Op: "create", Collection: "social.coves.community.moderator", RKey: rosterOutsiderKey,
-			Record: roleBody(rosterOutsider, "owner", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterOutsider, "owner", "2026-11-13T12:00:00.000Z", "did:plc:rosteradmin"),
 		},
 		{
 			Op: "update", Collection: "social.coves.community.moderator", RKey: rosterOwnerKey,
-			Record: roleBody(rosterOwner, "moderator", "2026-11-13T12:00:00.000Z"),
+			Record: roleBody(rosterOwner, "moderator", "2026-11-13T12:00:00.000Z", "did:plc:rosteradmin"),
 		},
-	}, batches[0].Writes, "the invitee's owner record and O's record rewritten as moderator in the one call")
+	}, batches[0].Writes, "the invitee's owner record and O's record rewritten as moderator in the one call, both naming the admin, the offerer")
 	assert.Equal(t, []communityActionLogged{{
 		Action: moderation.ActionTransferOwnership, ActorDID: rosterAdmin, AdminActing: true, CommunityDID: rosterCommunity, SubjectDID: rosterOutsider,
 	}}, f.store.actionLogSnapshot(), "one transfer-ownership action naming the admin, admin-acting")

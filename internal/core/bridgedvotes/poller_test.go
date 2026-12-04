@@ -27,8 +27,19 @@ type sweepSelectCall struct {
 	limit       int
 }
 
+type sweepHostedSelectCall struct {
+	lookback time.Duration
+	limit    int
+}
+
 type sweepStore struct {
 	mu sync.Mutex
+
+	// hostedCandidates is what SelectHostedCandidates returns, capped at the
+	// requested limit; hostedSelectErr fails it instead.
+	hostedCandidates  []string
+	hostedSelectErr   error
+	hostedSelectCalls []sweepHostedSelectCall
 
 	distinctURLs []string
 	candidates   []bridgedvotes.Candidate
@@ -98,6 +109,26 @@ func (s *sweepStore) SelectCandidates(_ context.Context, storedHosts []string, l
 		selected = selected[:limit]
 	}
 	return selected, nil
+}
+
+func (s *sweepStore) SelectHostedCandidates(_ context.Context, lookback time.Duration, limit int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostedSelectCalls = append(s.hostedSelectCalls, sweepHostedSelectCall{lookback: lookback, limit: limit})
+	if s.hostedSelectErr != nil {
+		return nil, s.hostedSelectErr
+	}
+	selected := append([]string(nil), s.hostedCandidates...)
+	if limit >= 0 && len(selected) > limit {
+		selected = selected[:limit]
+	}
+	return selected, nil
+}
+
+func (s *sweepStore) hostedSelectCallsSnapshot() []sweepHostedSelectCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]sweepHostedSelectCall(nil), s.hostedSelectCalls...)
 }
 
 func (s *sweepStore) DistinctCommunityPDSURLs(context.Context) ([]string, error) {
@@ -189,6 +220,9 @@ type sweepBridge struct {
 	status     int
 	aggregates map[string]sweepServedAggregate
 	batches    [][]string
+	// statusByURI fails any batch that contains one of these URIs with the
+	// mapped status, so one share's batch can fail on a host that serves another.
+	statusByURI map[string]int
 }
 
 func (b *sweepBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +230,11 @@ func (b *sweepBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	b.batches = append(b.batches, append([]string(nil), uris...))
 	status := b.status
+	for _, uri := range uris {
+		if uriStatus, ok := b.statusByURI[uri]; ok {
+			status = uriStatus
+		}
+	}
 	aggregates := make([]sweepServedAggregate, 0, len(uris))
 	for _, uri := range uris {
 		if aggregate, ok := b.aggregates[uri]; ok {

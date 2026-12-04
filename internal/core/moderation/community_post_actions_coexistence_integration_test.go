@@ -3,11 +3,13 @@
 package moderation_test
 
 import (
+	"context"
 	"testing"
 
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
+	"Coves/internal/db/postgres"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,6 +140,8 @@ func TestCommunityPostActionsDB_CommunityAndInstanceRemovalsAreIndependent(t *te
 				assert.Equal(t, versionBefore+1, f.postVersion(t, post.URI),
 					"the moderator's removal record advances the post's version once")
 				if tt.sameCode {
+					assert.Equal(t, "did:plc:troublemaker456", removal.Value["moderator"],
+						"the takeover rewrites the outbox's record with the acting moderator")
 					// The takeover's firehose copy is the change already counted.
 					f.deliverRemovalCommit(t, post, head.Rev, removal.CID, removal.Value)
 					assert.Equal(t, versionBefore+1, f.postVersion(t, post.URI),
@@ -258,4 +262,99 @@ func TestCommunityPostActionsDB_ModeratorRestoresAnOutboxWrittenRemoval(t *testi
 	assert.Nil(t, f.standRecord(posts.RemovalCollection, post.SubjectRkey), "no removal is recreated")
 	f.assertAcceptancePinsCurrentCID(t, post)
 	f.assertServedAfterBothRestores(t, post)
+}
+
+// The outbox never writes a moderator key, so the action transaction's mirror
+// of the outbox's ownership rule claims no standing removal that has one: not
+// one whose content is what the outbox's last write sent, and not one at the
+// CID the outbox's row owns. Without the key the same removals are the
+// outbox's (contrast rows).
+func TestCommunityPostActionsDB_OutboxNeverWroteARemovalWithAModeratorKey(t *testing.T) {
+	t.Parallel()
+	f := newCommunityPostDBFixture(t)
+	post := f.seedAcceptedPost(t, postDBAlpha)
+	instance := f.instanceModeration(t)
+	f.setCommitHead(coexistHeadOne)
+	f.setRemovalWriteCID(post, coexistInstanceRemovalCID)
+	instance.removeContent(t, post, "moderator-key-instance-remove")
+	outboxRemoval := f.standRecord(posts.RemovalCollection, post.SubjectRkey)
+	require.NotNil(t, outboxRemoval, "fixture: the outbox wrote the community's removal record")
+	require.Equal(t, coexistInstanceRemovalCID, outboxRemoval.CID, "fixture: the outbox's removal record")
+	outboxCreatedAt, ok := outboxRemoval.Value["createdAt"].(string)
+	require.True(t, ok, "fixture: the outbox's record carries its createdAt")
+
+	contentMatch := posts.StandingRemoval{
+		CID: "bafyreicoexistsamecontentremovalaaaaaaaaaaaaaaaaaaaaaaa", SubjectURI: post.URI, SubjectCID: postAlphaCID,
+		Code: "spam", CreatedAt: outboxCreatedAt,
+	}
+	ownedCIDMatch := posts.StandingRemoval{
+		CID: coexistInstanceRemovalCID, SubjectURI: post.URI, SubjectCID: postAlphaCID,
+		Code: "off-topic", Reason: coexistOffTopicReason, CreatedAt: "2026-11-13T12:05:00Z",
+	}
+	for _, row := range []struct {
+		name         string
+		standing     posts.StandingRemoval
+		hasModerator bool
+		wantWrote    bool
+	}{
+		{name: "content match with a moderator key", standing: contentMatch, hasModerator: true, wantWrote: false},
+		{name: "owned CID with a moderator key", standing: ownedCIDMatch, hasModerator: true, wantWrote: false},
+		{name: "content match without a moderator key", standing: contentMatch, hasModerator: false, wantWrote: true},
+		{name: "owned CID without a moderator key", standing: ownedCIDMatch, hasModerator: false, wantWrote: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			tx, err := postgres.NewCommunityActionRepository(f.db, f.db).BeginAction(ctx, moderation.CommunityActionLock{
+				CommunityDID: rosterCommunity,
+				TargetURI:    "at://" + rosterCommunity + "/" + posts.RemovalCollection + "/" + post.SubjectRkey,
+			})
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+
+			standing := row.standing
+			standing.HasModerator = row.hasModerator
+			wrote, err := tx.InstanceOutboxWroteRemoval(ctx, rosterCommunity, standing)
+			require.NoError(t, err)
+			assert.Equal(t, row.wantWrote, wrote)
+		})
+	}
+}
+
+// A moderator's record stands over the outbox's: its content is exactly the
+// outbox's fingerprint (same version, code, no reason, the outbox's
+// createdAt) and it names moderator M2. A second moderator repeating that
+// removal is answered as already applied and M2's record is not rewritten:
+// the record is not the outbox's, so it is not taken over.
+func TestCommunityPostActionsDB_RepeatingAModeratorsRemovalOverTheOutboxFingerprintIsAlreadyApplied(t *testing.T) {
+	t.Parallel()
+	f := newCommunityPostDBFixture(t)
+	post := f.seedAcceptedPost(t, postDBAlpha)
+	instance := f.instanceModeration(t)
+	f.setCommitHead(coexistHeadOne)
+	f.setRemovalWriteCID(post, coexistInstanceRemovalCID)
+	instance.removeContent(t, post, "fingerprint-instance-remove")
+	outboxRemoval := f.standRecord(posts.RemovalCollection, post.SubjectRkey)
+	require.NotNil(t, outboxRemoval, "fixture: the outbox wrote the community's removal record")
+	require.Equal(t, coexistInstanceRemovalCID, outboxRemoval.CID, "fixture: the outbox's removal record")
+
+	const moderatorRecordCID = "bafyreicoexistmoderatortworemovalaaaaaaaaaaaaaaaaaaaaaa"
+	moderatorBody := map[string]any{}
+	for key, value := range outboxRemoval.Value {
+		moderatorBody[key] = value
+	}
+	moderatorBody["moderator"] = "did:plc:rostermodtwo"
+	f.standExternalRemoval(t, post, coexistHeadTwo, moderatorRecordCID, moderatorBody)
+	batchesBefore := len(f.repo.batchesSnapshot())
+
+	result, err := f.removePost(rosterModerator, post.URI, "spam", "", f.postVersion(t, post.URI), "fingerprint-community-remove")
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.AlreadyApplied, "the identical removal already stands as another moderator's")
+	assert.Len(t, f.repo.batchesSnapshot(), batchesBefore, "no record write is sent")
+	standing := f.standRecord(posts.RemovalCollection, post.SubjectRkey)
+	if assert.NotNil(t, standing, "M2's removal record still stands") {
+		assert.Equal(t, moderatorRecordCID, standing.CID, "M2's record is not rewritten")
+		assert.Equal(t, "did:plc:rostermodtwo", standing.Value["moderator"])
+	}
 }

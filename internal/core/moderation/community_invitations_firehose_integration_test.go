@@ -28,14 +28,20 @@ const (
 
 	// The CID the PDS assigns each record body (DAG-CBOR, CIDv1, sha256),
 	// computed once with indigo's atdata.MarshalCBOR and go-cid outside the
-	// code under test. The bodies are roleBody(subject, role, createdAt).
+	// code under test. The bodies are roleBody(subject, role, createdAt,
+	// moderator): the accepts' records name O, the inviter and offerer.
 	//
 	// The outsider as moderator, rosterAcceptCreatedAt.
-	rosterOutsiderModeratorBodyCID = "bafyreiezufu2upasgp66botg4xi7t3w2utq3eugwslukle3icndro55slm"
+	rosterOutsiderModeratorBodyCID = "bafyreiclfduc5pvhxl5lm37cchxlyq7kwsli5si7icsvbc2vm76cjwmsci"
 	// M as owner, rosterAcceptCreatedAt.
-	rosterModeratorOwnerBodyCID = "bafyreihle6mm4vin5r3liwhwrmnhdgprciyv5xdqzqa4clbxzgaedgcuk4"
+	rosterModeratorOwnerBodyCID = "bafyreid6olefvkvyyjkgipwfys2xbmancyppozi6mdzytwh36amk3prsla"
 	// O as moderator, rosterAcceptCreatedAt.
-	rosterOwnerModeratorBodyCID = "bafyreifpnkazr7bykctuzftrk3q5j4tdtlyfnqz6vaxis6ij7g2w64p2ge"
+	rosterOwnerModeratorBodyCID = "bafyreifdtx2axjrdvmuqledukrfsiui6sdn7n3bz6fhwccu5dxn6c7bs3y"
+	// The same transfer offered by the admin: the records name the admin.
+	// M as owner, rosterAcceptCreatedAt.
+	rosterAdminOfferModeratorOwnerBodyCID = "bafyreicro7pcl7edscwuuahrevjviz3ycwtpu534c3jje2nshuzsqza6qy"
+	// O as moderator, rosterAcceptCreatedAt.
+	rosterAdminOfferOwnerModeratorBodyCID = "bafyreiav42fi33l4isp6g5n56qenfvo6niq7twi62rczl3kgxetnf7m23u"
 	// M as moderator, createdAt "2026-11-13T12:30:00.000Z": a write from
 	// outside Coves.
 	rosterModeratorExternalBodyCID = "bafyreido2gn7rtto54g6jdk2ep3tqk5vsa66gm2npl7rj3zstwj7yxmvfy"
@@ -51,6 +57,15 @@ func (f *communityActionDBFixture) writeBodyCIDs() {
 	f.repo.writeCIDs[communities.RoleCollection+"/"+rosterOwnerKey] = rosterOwnerModeratorBodyCID
 }
 
+// writeAdminOfferBodyCIDs is writeBodyCIDs for a transfer the admin offered.
+func (f *communityActionDBFixture) writeAdminOfferBodyCIDs() {
+	f.writeBodyCIDs()
+	f.repo.mu.Lock()
+	defer f.repo.mu.Unlock()
+	f.repo.writeCIDs[communities.RoleCollection+"/"+rosterModeratorKey] = rosterAdminOfferModeratorOwnerBodyCID
+	f.repo.writeCIDs[communities.RoleCollection+"/"+rosterOwnerKey] = rosterAdminOfferOwnerModeratorBodyCID
+}
+
 // loseAcceptResponse seeds inv, then its invitee accepts with key while the
 // PDS commits the write at head one and the response is lost.
 func (f *communityActionDBFixture) loseAcceptResponse(t *testing.T, inv communities.Invitation, key string) {
@@ -64,17 +79,26 @@ func (f *communityActionDBFixture) loseAcceptResponse(t *testing.T, inv communit
 // The firehose copies of the accept and transfer writes at rev.
 func outsiderGrantCopy(rev string) *jetstream.JetstreamEvent {
 	return roleWriteEvent(rosterCommunity, "create", rosterOutsiderKey, rev, rosterOutsiderModeratorBodyCID,
-		roleBody(rosterOutsider, communities.RoleModerator, rosterAcceptCreatedAt))
+		roleBody(rosterOutsider, communities.RoleModerator, rosterAcceptCreatedAt, "did:plc:rosterowner"))
 }
 
 func moderatorPromotionCopy(rev string) *jetstream.JetstreamEvent {
-	return roleWriteEvent(rosterCommunity, "update", rosterModeratorKey, rev, rosterModeratorOwnerBodyCID,
-		roleBody(rosterModerator, communities.RoleOwner, rosterAcceptCreatedAt))
+	return offeredPromotionCopy(rev, rosterModeratorOwnerBodyCID, "did:plc:rosterowner")
+}
+
+// adminOfferPromotionCopy is the promotion copy of a transfer the admin offered.
+func adminOfferPromotionCopy(rev string) *jetstream.JetstreamEvent {
+	return offeredPromotionCopy(rev, rosterAdminOfferModeratorOwnerBodyCID, "did:plc:rosteradmin")
+}
+
+func offeredPromotionCopy(rev, bodyCID, offerer string) *jetstream.JetstreamEvent {
+	return roleWriteEvent(rosterCommunity, "update", rosterModeratorKey, rev, bodyCID,
+		roleBody(rosterModerator, communities.RoleOwner, rosterAcceptCreatedAt, offerer))
 }
 
 func ownerDemotionCopy(rev string) *jetstream.JetstreamEvent {
 	return roleWriteEvent(rosterCommunity, "update", rosterOwnerKey, rev, rosterOwnerModeratorBodyCID,
-		roleBody(rosterOwner, communities.RoleModerator, rosterAcceptCreatedAt))
+		roleBody(rosterOwner, communities.RoleModerator, rosterAcceptCreatedAt, "did:plc:rosterowner"))
 }
 
 // transferredRoles is the index after O's ownership moved to M.
@@ -125,6 +149,19 @@ func TestCommunityInvitationFirehose_RecoverableAccept(t *testing.T) {
 			assert.Equal(t, []storedAction{transferByOwner}, f.actions(t),
 				"still one transfer-ownership action, and no actorless role action")
 			assert.EqualValues(t, 8, f.rosterVersion(t), "the second copy advances no version")
+
+			batches := decodeBatches(t, f.repo.batchesSnapshot())
+			require.Len(t, batches, 1, "the transfer's one committed write")
+			assert.ElementsMatch(t, []writtenRecord{
+				{
+					Op: "update", Collection: "social.coves.community.moderator", RKey: rosterModeratorKey,
+					Record: roleBody("did:plc:troublemaker456", "owner", "2026-11-13T12:00:00.000Z", "did:plc:rosterowner"),
+				},
+				{
+					Op: "update", Collection: "social.coves.community.moderator", RKey: rosterOwnerKey,
+					Record: roleBody("did:plc:rosterowner", "moderator", "2026-11-13T12:00:00.000Z", "did:plc:rosterowner"),
+				},
+			}, batches[0].Writes, "the records the copies matched name O, the offerer, as moderator: M's owner record and O's paired moderator record")
 		}
 	}
 
@@ -260,7 +297,7 @@ func TestCommunityInvitationFirehose_RecoverableAccept(t *testing.T) {
 			invitation: ownershipOffer, lose: true,
 			then: func(t *testing.T, f *communityActionDBFixture) {
 				require.NoError(t, f.deliver(roleWriteEvent(rosterCommunity, "update", rosterModeratorKey, rosterHeadTwoRev,
-					rosterModeratorExternalBodyCID, roleBody(rosterModerator, communities.RoleModerator, "2026-11-13T12:30:00.000Z"))))
+					rosterModeratorExternalBodyCID, roleBody(rosterModerator, communities.RoleModerator, "2026-11-13T12:30:00.000Z", ""))))
 
 				assert.Equal(t, map[string]indexedRole{
 					rosterOwner:     {Role: communities.RoleOwner, CID: rosterOwnerCID},

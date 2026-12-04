@@ -777,14 +777,19 @@ func (t *communityActionTransaction) InstanceOutboxWroteRemoval(ctx context.Cont
 			CommunityDID: communityDID, PostURI: removal.SubjectURI, DecisionCode: removal.Code, Reason: removal.Reason,
 		},
 		RecordCID: removal.CID, SubjectCID: removal.SubjectCID, CreatedAt: removal.CreatedAt,
+		HasModerator: removal.HasModerator,
 	})
 }
 
 // instanceOutboxWroteRemoval reports whether the instance removal outbox
 // (migration 080) wrote this removal record: the record its row owns by CID,
 // or, while a write of the row's may still be landing, a record whose content
-// is exactly what that write sent (the outbox's own ownership rule).
+// is exactly what that write sent (the outbox's own ownership rule). The
+// outbox never writes a moderator key, so a record with one is not its.
 func instanceOutboxWroteRemoval(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemovalRecordCommand) (bool, error) {
+	if cmd.HasModerator {
+		return false, nil
+	}
 	var wrote bool
 	err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS (

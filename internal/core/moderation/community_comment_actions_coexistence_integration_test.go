@@ -134,6 +134,10 @@ func TestCommunityCommentActionsDB_CommunityAndInstanceRemovalsAreIndependent(t 
 				require.NotNil(t, removal, "the moderator's removal record stands in the community repo")
 				require.Equal(t, cid, removal.CID, "the standing removal is the moderator's")
 				assert.Equal(t, code, removal.Value["code"], "the removal record carries the moderator's code")
+				if tt.instanceFirst && tt.sameCode {
+					assert.Equal(t, "did:plc:troublemaker456", removal.Value["moderator"],
+						"the takeover rewrites the outbox's record with the acting moderator")
+				}
 			}
 
 			var adminRemoval *moderation.Action

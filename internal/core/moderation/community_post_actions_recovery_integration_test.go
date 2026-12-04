@@ -47,7 +47,7 @@ func assertRemovedByModerator(t *testing.T, f *communityPostDBFixture, post seed
 func TestCommunityPostRecoveryDB_LostRemovalResponse(t *testing.T) {
 	t.Parallel()
 	removalBody := func(post seededCommunityPost) map[string]any {
-		return removalRecordBody(post, "spam", postDBRemovalReason, postDBIntentCreatedAt)
+		return moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt)
 	}
 	tests := []struct {
 		name string
@@ -112,6 +112,7 @@ func TestCommunityPostRecoveryDB_LostRemovalResponse(t *testing.T) {
 			}
 			assert.Equal(t, 0, f.openIntents(t), "no intent is left open")
 			assert.Len(t, f.repo.batchesSnapshot(), 1, "the retry sends no second batch")
+			assertStandingRemovalNamesModerator(t, f, post, "after the retry")
 			settled := f.admission(t, post.URI)
 
 			if tt.copiesAfterRetry {
@@ -140,6 +141,51 @@ func TestCommunityPostRecoveryDB_LostRemovalResponse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertStandingRemovalNamesModerator: the removal record standing in the
+// community repo is the one M's lost commit wrote (postDBAlphaRemovalBodyCID)
+// and its moderator is M's DID.
+func assertStandingRemovalNamesModerator(t *testing.T, f *communityPostDBFixture, post seededCommunityPost, msg string) {
+	t.Helper()
+	removal := f.standRecord(posts.RemovalCollection, post.SubjectRkey)
+	if assert.NotNil(t, removal, "%s: M's removal record stands in the community repo", msg) {
+		assert.Equal(t, postDBAlphaRemovalBodyCID, removal.CID, "%s: the standing removal is the one M's commit wrote", msg)
+		assert.Equal(t, "did:plc:troublemaker456", removal.Value["moderator"],
+			"%s: the removal record's moderator is the acting moderator M", msg)
+	}
+}
+
+// B13: M's removal commits at head one and the response is lost; no retry
+// and no firehose copy arrive. Once the intent expires the sweep finds the
+// record the commit wrote and completes the intent with M: the record it
+// completes against names M as its moderator, and its firehose copies,
+// arriving later, change nothing.
+func TestCommunityPostRecoveryDB_SweepCompletesALostRemovalNamingItsModerator(t *testing.T) {
+	t.Parallel()
+	f := newCommunityPostDBFixture(t)
+	post := f.seedAcceptedPost(t, postDBAlpha)
+	f.setRemovalWriteCID(post, postDBAlphaRemovalBodyCID)
+	f.repo.applyThenErr = errors.New("pds: connection reset by peer")
+	_, err := f.removePost(rosterModerator, post.URI, "spam", postDBRemovalReason, postDBSeededVersion, "remove-post-1")
+	require.ErrorIs(t, err, moderation.ErrModerationUnavailable, "the lost response reads as unavailable")
+	require.Equal(t, 1, f.openIntents(t), "fixture: the intent stays open")
+	f.pastIntentExpiry()
+
+	swept, err := f.service.SweepExpiredIntents(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, swept, "the sweep settles the one expired intent")
+	assert.Equal(t, 0, f.openIntents(t), "the sweep completes the intent")
+	assertRemovedByModerator(t, f, post, "after the sweep")
+	assertStandingRemovalNamesModerator(t, f, post, "after the sweep")
+	ids := f.actionIDs(t)
+
+	f.deliverRemovalCommit(t, post, rosterHeadOneRev, postDBAlphaRemovalBodyCID,
+		moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt))
+
+	assertRemovedByModerator(t, f, post, "after the delayed firehose copies")
+	assert.Equal(t, ids, f.actionIDs(t), "the copies add no action")
 }
 
 // I7d with Round 1 #2: the first attempt fails before anything commits; the
@@ -328,7 +374,7 @@ func TestCommunityPostRecoveryDB_LostRemovalAcceptanceDeleteFirst(t *testing.T) 
 				require.NotNil(t, result)
 			}
 			require.NoError(t, f.deliverPost(postStandEvent("create", posts.RemovalCollection, post.SubjectRkey, rosterHeadOneRev,
-				postDBAlphaRemovalBodyCID, removalRecordBody(post, "spam", postDBRemovalReason, postDBIntentCreatedAt))))
+				postDBAlphaRemovalBodyCID, moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt))))
 
 			assertRemovedByModerator(t, f, post, "after the removal create")
 			assert.Equal(t, 0, f.openIntents(t), "no intent is left open")
@@ -356,7 +402,7 @@ func TestCommunityPostRecoveryDB_LateCopyAfterExternalRewrite(t *testing.T) {
 	f.repo.landCommit(pds.LatestCommit{CID: rosterHeadTwoCID, Rev: rosterHeadTwoRev})
 	require.NoError(t, f.deliverPost(postStandEvent("update", posts.RemovalCollection, post.SubjectRkey, rosterHeadTwoRev, rewriteCID, rewrite)))
 	f.deliverRemovalCommit(t, post, rosterHeadOneRev, postDBAlphaRemovalBodyCID,
-		removalRecordBody(post, "spam", postDBRemovalReason, postDBIntentCreatedAt))
+		moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt))
 
 	assert.Equal(t, rewriteCID, f.indexedRemovalCID(t, post.URI), "the index keeps the newer rewrite")
 	if code := f.admission(t, post.URI).DecisionCode; assert.NotNil(t, code) {
@@ -395,7 +441,7 @@ func TestCommunityPostRecoveryDB_CommitThenServerError(t *testing.T) {
 	settled := f.admission(t, post.URI)
 
 	f.deliverRemovalCommit(t, post, rosterHeadOneRev, postDBAlphaRemovalBodyCID,
-		removalRecordBody(post, "spam", postDBRemovalReason, postDBIntentCreatedAt))
+		moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt))
 
 	assertRemovedByModerator(t, f, post, "after the firehose copies")
 	assert.Equal(t, ids, f.actionIDs(t), "the copies add no action")

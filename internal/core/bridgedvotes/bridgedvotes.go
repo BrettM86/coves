@@ -76,17 +76,25 @@ type Store interface {
 	ApplyAggregate(ctx context.Context, agg Aggregate) (applied bool, err error)
 	// MarkPolled advances bridged_polled_at for every named uri (posts and comments).
 	MarkPolled(ctx context.Context, uris []string) error
+	// SelectHostedCandidates returns pollable subject URIs in communities this
+	// instance hosts, created within lookback, capped at limit.
+	SelectHostedCandidates(ctx context.Context, lookback time.Duration, limit int) ([]string, error)
 }
 
 // Options tunes a Poller.
 type Options struct {
 	// Lookback bounds candidate selection by created_at. Non-positive takes the default.
 	Lookback time.Duration
-	// SweepCap bounds subjects selected per sweep for a single matched host.
-	// With several matched hosts each receives max(SweepCap/hosts, 100), so the
-	// per-sweep total can exceed SweepCap by up to 100 per host when the cap is
-	// small. Non-positive takes the default.
+	// SweepCap bounds subjects selected per sweep for a single share (a
+	// matched trusted host, or the hosted share). With several shares each
+	// receives max(SweepCap/shares, 100), so the per-sweep total can exceed
+	// SweepCap by up to 100 per share when the cap is small. Non-positive
+	// takes the default.
 	SweepCap int
+	// HostedCommunityVoteBridgeHost is the bridge host dialled for subjects in
+	// communities this instance hosts. It must satisfy ParseTrustedHost. Empty
+	// turns the hosted share off. It grants no bridge-community trust.
+	HostedCommunityVoteBridgeHost string
 }
 
 // Report counts what one Sweep did. It exists so the job can log a working
@@ -100,7 +108,8 @@ type Report struct {
 	StoredHosts int
 	// MatchedHosts is how many trusted hosts at least one stored URL matched.
 	MatchedHosts int
-	// Candidates is how many subjects were selected for polling.
+	// Candidates is how many subjects were selected for polling, across the
+	// bridged and hosted shares.
 	Candidates int
 	// Fetched is how many aggregates the bridges returned and the client accepted.
 	Fetched int
@@ -117,8 +126,8 @@ type Report struct {
 	// permanently or exhausted its transient-failure allowance, not because
 	// it was fetched.
 	PoisonMarked int
-	// FailedHosts is how many matched hosts ended the sweep with a fetch or
-	// selection failure.
+	// FailedHosts is how many shares (matched hosts, plus the hosted share)
+	// ended the sweep with a fetch or selection failure.
 	FailedHosts int
 }
 

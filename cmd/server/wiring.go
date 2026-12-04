@@ -219,7 +219,8 @@ type application struct {
 	accountStatusStore     *postgresRepo.AccountStatusRepository
 	accountStatusConfirmer *jetstream.PDSRepoStatusConfirmer
 
-	// bridgedVotePoller is nil unless TRUSTED_BRIDGE_PDS_HOSTS is set.
+	// bridgedVotePoller is nil unless TRUSTED_BRIDGE_PDS_HOSTS or
+	// HOSTED_COMMUNITY_VOTE_BRIDGE_HOST is set.
 	bridgedVotePoller *bridgedvotes.Poller
 
 	// imageProxyHandler is nil when the image proxy is disabled.
@@ -558,7 +559,9 @@ func (a *application) buildRepositories() {
 	notificationOptions := []postgresRepo.NotificationRepositoryOption{
 		postgresRepo.WithNotificationAccountRestrictionAuthority(a.cfg.Instance.DID),
 	}
-	if len(a.cfg.Instance.TrustedBridgePDSHosts) > 0 {
+	// Either poller setting can apply bridged upvote totals, so either turns
+	// them on in upvote notification groups.
+	if a.bridgedVotePollerConfigured() {
 		notificationOptions = append(notificationOptions, postgresRepo.WithBridgedUpvoteTotals())
 	}
 	a.notificationRepo = postgresRepo.NewNotificationRepository(a.db, notificationOptions...)
@@ -839,9 +842,16 @@ func (a *application) buildServices(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("admin report repository %T does not read appeal subjects", adminReportRepo)
 	}
+	reportableSubjectReader, ok := adminReportRepo.(adminreports.ReportableSubjectReader)
+	if !ok {
+		return fmt.Errorf("admin report repository %T does not read reportable subjects", adminReportRepo)
+	}
 	a.adminReportService = adminreports.NewService(
 		adminReportRepo,
-		append(adminReportOptions, adminreports.WithAppealSubjectReader(appealSubjectReader))...,
+		append(adminReportOptions,
+			adminreports.WithAppealSubjectReader(appealSubjectReader),
+			adminreports.WithReportableSubjectReader(reportableSubjectReader),
+		)...,
 	)
 	appealQueueRepo, ok := adminReportRepo.(adminreports.AppealQueueRepository)
 	if !ok {
@@ -1254,27 +1264,36 @@ func (a *application) buildJetstreamInfrastructure() {
 		jetstream.PrivateRepoStatusConfirmerOptions(a.allowPrivateHosts())...)
 }
 
-// buildBridgedVotePoller constructs the poller under the same non-empty guard
-// as BridgeTrust. The trust list is both the authorization boundary for
-// bridgedStats and the poller's only source of network destinations, so an
-// unconfigured deployment must never turn community metadata in the database
-// into outbound traffic. A bridge is third-party infrastructure, not the
+// bridgedVotePollerConfigured reports whether either poller setting is set:
+// the trusted bridge list or the hosted community vote bridge host.
+func (a *application) bridgedVotePollerConfigured() bool {
+	return len(a.cfg.Instance.TrustedBridgePDSHosts) > 0 || a.cfg.Instance.HostedCommunityVoteBridgeHost != ""
+}
+
+// buildBridgedVotePoller constructs the poller when either poller setting is
+// set. The trust list and the hosted host are the poller's only sources of
+// network destinations, so an unconfigured deployment must never turn
+// community metadata in the database into outbound traffic. The hosted host
+// is passed to the poller only: it never joins BridgeTrust or the
+// notification BridgeHostChecker, so it gains no bridge-community trust. A bridge is third-party infrastructure, not the
 // operator's own PDS, so it dials through the SSRF-guarded client like every
 // other outbound fetch; the private-host hatch follows allowPrivateHosts.
 func (a *application) buildBridgedVotePoller() error {
-	hosts := a.cfg.Instance.TrustedBridgePDSHosts
-	if len(hosts) == 0 {
+	if !a.bridgedVotePollerConfigured() {
 		return nil
 	}
+	hosts := a.cfg.Instance.TrustedBridgePDSHosts
 
 	client := bridgedvotes.NewClient(
 		oauth.NewSSRFSafeHTTPClient(oauth.PrivateAddressOptions(a.allowPrivateHosts())...),
 	)
 	poller, err := bridgedvotes.NewPoller(
 		postgresRepo.NewBridgedVotesRepository(a.db,
-			postgresRepo.WithBridgedVoteNotifications(a.notificationRepo, a.bridgeTrust)), client, hosts, bridgedvotes.Options{
-			Lookback: a.cfg.Instance.BridgedVotePollLookback,
-			SweepCap: a.cfg.Instance.BridgedVotePollSweepCap,
+			postgresRepo.WithBridgedVoteNotifications(a.notificationRepo, a.bridgeTrust),
+			postgresRepo.WithBridgedVoteInstanceAuthority(a.cfg.Instance.DID)), client, hosts, bridgedvotes.Options{
+			Lookback:                      a.cfg.Instance.BridgedVotePollLookback,
+			SweepCap:                      a.cfg.Instance.BridgedVotePollSweepCap,
+			HostedCommunityVoteBridgeHost: a.cfg.Instance.HostedCommunityVoteBridgeHost,
 		},
 	)
 	if err != nil {
@@ -1284,6 +1303,7 @@ func (a *application) buildBridgedVotePoller() error {
 	a.bridgedVotePoller = poller
 	slog.Info("bridged vote poller configured",
 		"trusted_bridge_hosts", len(hosts),
+		"hosted_community_vote_bridge_host", a.cfg.Instance.HostedCommunityVoteBridgeHost,
 		"interval", a.cfg.Instance.BridgedVotePollInterval,
 	)
 	return nil

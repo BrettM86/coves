@@ -41,6 +41,8 @@ type StandingRemoval struct {
 	Code       string
 	Reason     string
 	CreatedAt  string
+	// HasModerator: the record has a moderator key, whatever its value.
+	HasModerator bool
 }
 
 // StandingRecordRef is an acceptance record found standing at a subject's rkey.
@@ -329,6 +331,8 @@ func standingRemovalOf(standing *standingRecord) *StandingRemoval {
 		Code:       standing.Code,
 		Reason:     standing.Reason,
 		CreatedAt:  standing.CreatedAt,
+
+		HasModerator: standing.HasModerator,
 	}
 }
 

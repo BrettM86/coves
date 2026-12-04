@@ -479,6 +479,13 @@ type InstanceConfig struct {
 	// poller's own default applies.
 	BridgedVotePollSweepCap int
 
+	// HostedCommunityVoteBridgeHost (HOSTED_COMMUNITY_VOTE_BRIDGE_HOST) is the
+	// bridge host polled for fediverse vote aggregates on posts and comments
+	// in communities this instance hosts. Empty turns that share of the poller
+	// off. It is a dial target only: it is never added to bridge trust, so it
+	// cannot assert bridgedStats or make any community a bridge community.
+	HostedCommunityVoteBridgeHost string
+
 	// AtprotoPublicKey is the public multibase of the server's #atproto key
 	// (SERVER_ATPROTO_PUBLIC_KEY), published in the server's DID document.
 	AtprotoPublicKey string
@@ -1199,6 +1206,8 @@ func (c *Config) loadInstance() error {
 		BridgedVotePollLookback: bridgedVotePollLookback,
 		BridgedVotePollSweepCap: bridgedVotePollSweepCap,
 		AtprotoPublicKey:        atprotoPublicKey,
+
+		HostedCommunityVoteBridgeHost: lookup("HOSTED_COMMUNITY_VOTE_BRIDGE_HOST"),
 	}
 	return nil
 }
@@ -1682,14 +1691,24 @@ func (c *Config) Validate() error {
 			))
 		}
 	}
+	if host := c.Instance.HostedCommunityVoteBridgeHost; host != "" {
+		if _, err := bridgedvotes.ParseTrustedHost(host); err != nil {
+			problems = append(problems, fmt.Sprintf(
+				"HOSTED_COMMUNITY_VOTE_BRIDGE_HOST: %v (scheme + host only, e.g. https://tdpl.io)", err,
+			))
+		}
+	}
 	// The interval is held to its rule only when the poller will actually run.
-	// A hand-assembled Config with no trust list has no poller to misconfigure,
-	// and Load always supplies the 5-minute default, so reaching this with a
-	// trust list set means an operator wrote a value that is not an interval.
-	if len(c.Instance.TrustedBridgePDSHosts) > 0 && c.Instance.BridgedVotePollInterval <= 0 {
+	// A hand-assembled Config with neither poller setting has no poller to
+	// misconfigure, and Load always supplies the 5-minute default, so reaching
+	// this with either setting means an operator wrote a value that is not an
+	// interval.
+	pollerConfigured := len(c.Instance.TrustedBridgePDSHosts) > 0 || c.Instance.HostedCommunityVoteBridgeHost != ""
+	if pollerConfigured && c.Instance.BridgedVotePollInterval <= 0 {
 		problems = append(problems, fmt.Sprintf(
 			"BRIDGED_VOTE_POLL_INTERVAL must be greater than 0 (got %s); "+
-				"the poller has no disabled state — leave TRUSTED_BRIDGE_PDS_HOSTS unset to run without it",
+				"the poller has no disabled state — leave TRUSTED_BRIDGE_PDS_HOSTS and "+
+				"HOSTED_COMMUNITY_VOTE_BRIDGE_HOST unset to run without it",
 			c.Instance.BridgedVotePollInterval,
 		))
 	}

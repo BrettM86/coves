@@ -284,18 +284,24 @@ func TestCommunityCommentActions_CommitShape(t *testing.T) {
 
 			result, err := f.removeComment(rosterModerator, commentAlphaURI, "spam", commentRemovalReason, commentStartVersion, "remove-comment-1")
 
+			wantRecord := literalRecordJSON(t, `{
+				"$type": "social.coves.community.removal",
+				"subject": {"uri": "at://did:plc:rosterauthor/social.coves.community.comment/3kcommentalpha1", "cid": "bafyreiacommentalphaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				"code": "spam",
+				"reason": "Posting phishing links",
+				"moderator": "did:plc:troublemaker456",
+				"createdAt": "2026-11-13T12:00:00Z"
+			}`)
 			batches := f.repo.batchesSnapshot()
 			require.Len(t, batches, 1, "a comment remove is exactly one ApplyWrites batch")
 			assert.Equal(t, rosterHeadZeroCID, batches[0].swapCommit)
 			assert.Equal(t, []postBatchWrite{
-				{Op: "create", Collection: "social.coves.community.removal", RKey: "ucpsa3lxx6xehv5sgjv4gxmqipvkj2qju6fier3hf6wbxx4hncya", Record: literalRecordJSON(t, `{
-					"$type": "social.coves.community.removal",
-					"subject": {"uri": "at://did:plc:rosterauthor/social.coves.community.comment/3kcommentalpha1", "cid": "bafyreiacommentalphaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-					"code": "spam",
-					"reason": "Posting phishing links",
-					"createdAt": "2026-11-13T12:00:00Z"
-				}`)},
+				{Op: "create", Collection: "social.coves.community.removal", RKey: "ucpsa3lxx6xehv5sgjv4gxmqipvkj2qju6fier3hf6wbxx4hncya", Record: wantRecord},
 			}, postBatchWrites(t, batches[0]), "one op on the removal record, nothing on an acceptance")
+			intents := f.store.intentsSnapshot()
+			require.Len(t, intents, 1, "one intent is stored")
+			assert.Equal(t, wantRecord, literalRecordJSON(t, string(intents[0].Record)),
+				"the stored intent's removal record names the actor as moderator")
 			assert.Empty(t, f.repo.violationsSnapshot(), "the open intent must exist when the batch arrives")
 			if tc.acceptanceStood {
 				assert.True(t, f.repo.hasRecord(posts.AcceptanceCollection, commentAlphaRkey), "the acceptance at the comment's rkey is untouched")
@@ -312,9 +318,12 @@ func TestCommunityCommentActions_CommitShape(t *testing.T) {
 		})
 	}
 
+	// The standing removal was written by another moderator: the rewrite
+	// names the moderator who changed the decision.
 	t.Run("spam removal changed to off-topic", func(t *testing.T) {
 		f := newCommunityCommentFixture(t)
 		f.seedRemovedComment("spam", "")
+		f.repo.setRecordField(posts.RemovalCollection, commentAlphaRkey, "moderator", rosterSecondModerator)
 
 		result, err := f.removeComment(rosterModerator, commentAlphaURI, "off-topic", "Not about gardening", commentStartVersion, "remove-comment-1")
 
@@ -331,10 +340,11 @@ func TestCommunityCommentActions_CommitShape(t *testing.T) {
 		assert.NotEmpty(t, body["createdAt"], "the rewritten record carries a createdAt")
 		delete(body, "createdAt")
 		assert.Equal(t, map[string]any{
-			"$type":   "social.coves.community.removal",
-			"subject": map[string]any{"uri": "at://did:plc:rosterauthor/social.coves.community.comment/3kcommentalpha1", "cid": "bafyreiacommentalphaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			"code":    "off-topic",
-			"reason":  "Not about gardening",
+			"$type":     "social.coves.community.removal",
+			"subject":   map[string]any{"uri": "at://did:plc:rosterauthor/social.coves.community.comment/3kcommentalpha1", "cid": "bafyreiacommentalphaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			"code":      "off-topic",
+			"reason":    "Not about gardening",
+			"moderator": "did:plc:troublemaker456",
 		}, body)
 		assert.Empty(t, f.repo.violationsSnapshot(), "the open intent must exist when the batch arrives")
 		require.NoError(t, err)

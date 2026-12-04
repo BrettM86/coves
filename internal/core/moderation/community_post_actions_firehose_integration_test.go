@@ -482,7 +482,7 @@ func TestCommunityPostFirehoseDB_LostRewriteSettledByFirehose(t *testing.T) {
 			f.repo.landCommit(pds.LatestCommit{CID: rosterHeadTwoCID, Rev: rosterHeadTwoRev})
 		},
 	})
-	sent := removalRecordBody(post, "off-topic", offTopicReason, interleavedCreatedAt)
+	sent := moderatorRemovalRecordBody(post, "did:plc:troublemaker456", "off-topic", offTopicReason, interleavedCreatedAt)
 	sentCID := recordCIDOf(t, sent)
 	f.setRemovalWriteCID(post, sentCID)
 	f.setCommitHead(pds.LatestCommit{CID: postFirehoseHeadThreeCID, Rev: rosterHeadThreeRev})
@@ -671,7 +671,7 @@ func TestCommunityPostFirehoseDB_LateRemovalCopyAfterExternalRestore(t *testing.
 	require.Equal(t, posts.AdmissionStatusAccepted, f.admission(t, post.URI).Status, "fixture: the external restore is indexed")
 
 	f.deliverRemovalCommit(t, post, rosterHeadOneRev, postDBAlphaRemovalBodyCID,
-		removalRecordBody(post, "spam", postDBRemovalReason, postDBIntentCreatedAt))
+		moderatorRemovalRecordBody(post, rosterModerator, "spam", postDBRemovalReason, postDBIntentCreatedAt))
 
 	assert.Equal(t, posts.AdmissionStatusAccepted, f.admission(t, post.URI).Status, "the late copy leaves the post accepted")
 	assert.Empty(t, f.indexedRemovalCID(t, post.URI), "the index holds no removal the repo does not hold")

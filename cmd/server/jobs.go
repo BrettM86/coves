@@ -196,9 +196,10 @@ func startBridgedVotePollJob(ctx context.Context, wg *sync.WaitGroup, poller bri
 		// and logs at debug. One that saw stored community hosts and matched
 		// none of them to the trust list is the misconfiguration this poller
 		// cannot otherwise surface: identity resolution stored one URL form,
-		// the operator configured another, and every sweep returns nil.
+		// the operator configured another, and every sweep returns nil. A
+		// hosted-only deployment has no trust list to match, so it never warns.
 		switch {
-		case report.MatchedHosts == 0 && report.StoredHosts > 0:
+		case report.TrustedHosts > 0 && report.MatchedHosts == 0 && report.StoredHosts > 0:
 			slog.Warn("bridged vote poll matched no community PDS URL to a trusted bridge host",
 				"trusted_hosts", report.TrustedHosts,
 				"stored_hosts", report.StoredHosts,

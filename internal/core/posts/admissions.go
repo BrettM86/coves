@@ -251,11 +251,13 @@ type ApplyRemovalCommand struct {
 
 // ApplyRemovalRecordCommand is a community removal record's create or update
 // as the firehose carries it: the removal, the record's key and CID, the CID
-// of the post version the record names, and the record's createdAt.
+// of the post version the record names, the record's createdAt, and whether
+// the record has a moderator key (the instance outbox never writes one).
 type ApplyRemovalRecordCommand struct {
 	ApplyRemovalCommand
 	RecordKey, RecordCID, SubjectCID string
 	CreatedAt                        string
+	HasModerator                     bool
 }
 
 // ApplyRemovalRecordDeleteCommand is a community removal record's delete as

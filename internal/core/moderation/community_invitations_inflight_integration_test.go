@@ -315,7 +315,7 @@ func (f *communityActionDBFixture) rewriteExternally(rewrites ...externalRewrite
 		f.repo.records[communities.RoleCollection+"/"+rewrite.rkey] = &pds.RecordResponse{
 			URI:   roleRecordURIFor(rewrite.rkey),
 			CID:   rewrite.cid,
-			Value: roleBody(rewrite.subjectDID, rewrite.role, rosterExternalCreatedAt),
+			Value: roleBody(rewrite.subjectDID, rewrite.role, rosterExternalCreatedAt, ""),
 		}
 	}
 	f.repo.head = pds.LatestCommit{CID: rosterHeadTwoCID, Rev: rosterHeadTwoRev}
@@ -330,7 +330,7 @@ func roleRecordURIFor(rkey string) string {
 // copy is the firehose copy of the rewrite at head two.
 func (rewrite externalRewrite) copy() *jetstream.JetstreamEvent {
 	return roleWriteEvent(rosterCommunity, "update", rewrite.rkey, rosterHeadTwoRev, rewrite.cid,
-		roleBody(rewrite.subjectDID, rewrite.role, rosterExternalCreatedAt))
+		roleBody(rewrite.subjectDID, rewrite.role, rosterExternalCreatedAt, ""))
 }
 
 // rewrittenRoles is a copy of roles with each rewrite indexed.

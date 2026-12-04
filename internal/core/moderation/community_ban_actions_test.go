@@ -253,18 +253,20 @@ func expiryPtr(at time.Time) *time.Time { return &at }
 // batch arrives with its open intent stored and is guarded by the head read.
 func TestCommunityBanActions_CommitShape(t *testing.T) {
 	cases := []struct {
-		name       string
-		standing   bool
-		send       func(f *communityBanFixture) (*moderation.CommunityActionResult, error)
-		want       []postBatchWrite
-		wantAction string
+		name     string
+		standing bool
+		// standingModerator is the moderator the standing ban record names.
+		standingModerator string
+		send              func(f *communityBanFixture) (*moderation.CommunityActionResult, error)
+		want              []postBatchWrite
+		wantAction        string
 	}{
 		{
 			name: "ban of an unbanned account",
 			send: func(f *communityBanFixture) (*moderation.CommunityActionResult, error) {
 				return f.ban(rosterModerator, rosterCommunity, banSubject, banReason, expiryPtr(banExpiry), banStartVersion, "ban-1")
 			},
-			want:       []postBatchWrite{{Op: "create", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","expiresAt":"2026-11-20T12:00:00Z","reason":"Spamming invite links","subject":"did:plc:rosteroutsider"}`}},
+			want:       []postBatchWrite{{Op: "create", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","expiresAt":"2026-11-20T12:00:00Z","moderator":"did:plc:troublemaker456","reason":"Spamming invite links","subject":"did:plc:rosteroutsider"}`}},
 			wantAction: "remove",
 		},
 		{
@@ -272,7 +274,7 @@ func TestCommunityBanActions_CommitShape(t *testing.T) {
 			send: func(f *communityBanFixture) (*moderation.CommunityActionResult, error) {
 				return f.ban(rosterModerator, rosterCommunity, banSubject, "", nil, banStartVersion, "ban-1")
 			},
-			want:       []postBatchWrite{{Op: "create", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","subject":"did:plc:rosteroutsider"}`}},
+			want:       []postBatchWrite{{Op: "create", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","moderator":"did:plc:troublemaker456","subject":"did:plc:rosteroutsider"}`}},
 			wantAction: "remove",
 		},
 		{
@@ -281,7 +283,17 @@ func TestCommunityBanActions_CommitShape(t *testing.T) {
 			send: func(f *communityBanFixture) (*moderation.CommunityActionResult, error) {
 				return f.ban(rosterModerator, rosterCommunity, banSubject, "Harassing members", nil, banStartVersion, "ban-1")
 			},
-			want:       []postBatchWrite{{Op: "update", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","reason":"Harassing members","subject":"did:plc:rosteroutsider"}`}},
+			want:       []postBatchWrite{{Op: "update", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","moderator":"did:plc:troublemaker456","reason":"Harassing members","subject":"did:plc:rosteroutsider"}`}},
+			wantAction: "remove",
+		},
+		{
+			name:              "standing ban by another moderator rewritten with another expiry",
+			standing:          true,
+			standingModerator: rosterSecondModerator,
+			send: func(f *communityBanFixture) (*moderation.CommunityActionResult, error) {
+				return f.ban(rosterModerator, rosterCommunity, banSubject, banReason, expiryPtr(banExpiry), banStartVersion, "ban-1")
+			},
+			want:       []postBatchWrite{{Op: "update", Collection: "social.coves.moderation.ban", RKey: "udlvadllmfhyyofx6pehuz3v7i2h7kt6e3bucygcsoxu3ojnymaq", Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","expiresAt":"2026-11-20T12:00:00Z","moderator":"did:plc:troublemaker456","reason":"Spamming invite links","subject":"did:plc:rosteroutsider"}`}},
 			wantAction: "remove",
 		},
 		{
@@ -300,6 +312,9 @@ func TestCommunityBanActions_CommitShape(t *testing.T) {
 			if tc.standing {
 				f.seedBan(banReason, nil, banStandingCID)
 			}
+			if tc.standingModerator != "" {
+				f.repo.setRecordField(communities.BanCollection, banSubjectKey, "moderator", tc.standingModerator)
+			}
 			// The clock moves on after the intent is stored: the record must
 			// carry the intent's time, not the time of the write.
 			f.withHooks(moderation.CommunityActionHooks{BeforeWrite: func(context.Context) {
@@ -312,6 +327,12 @@ func TestCommunityBanActions_CommitShape(t *testing.T) {
 			require.Len(t, batches, 1, "a ban action is exactly one ApplyWrites batch")
 			assert.Equal(t, rosterHeadZeroCID, batches[0].swapCommit, "the batch is guarded by the head read before the write")
 			assert.Equal(t, tc.want, postBatchWrites(t, batches[0]), "one op on the ban record")
+			if tc.want[0].Record != "" {
+				intents := f.store.intentsSnapshot()
+				require.Len(t, intents, 1, "one intent is stored")
+				assert.Equal(t, literalRecordJSON(t, tc.want[0].Record), literalRecordJSON(t, string(intents[0].Record)),
+					"the stored intent's ban record names the actor as moderator")
+			}
 			assert.Empty(t, f.repo.violationsSnapshot(), "the open intent must exist when the batch arrives")
 			require.NoError(t, err)
 			require.NotNil(t, result)
@@ -413,7 +434,7 @@ func TestCommunityBanActions_SubjectHoldsRole(t *testing.T) {
 		require.Len(t, batches, 1, "the ban is written")
 		assert.Equal(t, []postBatchWrite{{
 			Op: "create", Collection: "social.coves.moderation.ban", RKey: "5jbtoxiw4eatw5k4ht7uq6zz37en4i73i5b6yu6ctid6v23oimya",
-			Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","reason":"Spamming invite links","subject":"did:plc:rosterowner"}`,
+			Record: `{"$type":"social.coves.moderation.ban","createdAt":"2026-11-13T12:00:00Z","moderator":"did:plc:troublemaker456","reason":"Spamming invite links","subject":"did:plc:rosterowner"}`,
 		}}, postBatchWrites(t, batches[0]))
 		require.NoError(t, err)
 		require.NotNil(t, result)

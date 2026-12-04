@@ -342,13 +342,13 @@ func TestCommunityErasureRaces(t *testing.T) {
 			name:   "(d2) erasure of previous owner P holds its gate, then the firehose copy of a lost transfer's promotion arrives",
 			erased: rosterOwner, handle: "rosterowner.test",
 			race: func(ctx context.Context, t *testing.T, r *erasureRace) (error, error) {
-				r.f.writeBodyCIDs()
+				r.f.writeAdminOfferBodyCIDs()
 				r.f.loseAcceptResponse(t, rosterInvitation(rosterOwnershipOfferID, rosterModerator, communities.RoleOwner, rosterAdmin, true), "accept-1")
 				hold, holdPID := r.stallErasureAfterItsGate(ctx, t, rosterOwner)
 				erased := r.erase(ctx, rosterOwner)
 				erasurePID := r.awaitBlockedBy(ctx, t, holdPID, erased, "the erasure")
 				consumed := raceGo(func() error {
-					return firehoseOn(r.consumer).HandleEvent(ctx, moderatorPromotionCopy(rosterHeadOneRev))
+					return firehoseOn(r.consumer).HandleEvent(ctx, adminOfferPromotionCopy(rosterHeadOneRev))
 				})
 				r.awaitBlockedBy(ctx, t, erasurePID, consumed, "the role consumer")
 				require.NoError(t, hold.Rollback())
@@ -356,10 +356,10 @@ func TestCommunityErasureRaces(t *testing.T) {
 			},
 			contender: func(t *testing.T, err error) { assert.NoError(t, err, "the consumer completes the transfer") },
 			wantRoles: map[string]indexedRole{
-				rosterModerator: {Role: communities.RoleOwner, CID: rosterModeratorOwnerBodyCID},
+				rosterModerator: {Role: communities.RoleOwner, CID: rosterAdminOfferModeratorOwnerBodyCID},
 			},
 			wantVersion: 9,
-			wantPending: []pendingRoleRecordDelete{{rosterCommunity, rosterOwnerKey, rosterOwnerModeratorBodyCID}},
+			wantPending: []pendingRoleRecordDelete{{rosterCommunity, rosterOwnerKey, rosterAdminOfferOwnerModeratorBodyCID}},
 		},
 		{
 			// The outsider's accept of O's moderator invitation is paused

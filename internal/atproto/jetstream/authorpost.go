@@ -1101,6 +1101,8 @@ type communityDecisionRecord struct {
 	Code      string `json:"code,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 	CreatedAt string `json:"createdAt"`
+	// HasModerator: the record has a moderator key, whatever its value.
+	HasModerator bool `json:"-"`
 }
 
 // Bounds from the social.coves.community.removal lexicon.
@@ -1125,6 +1127,7 @@ func parseCommunityDecision(record map[string]interface{}, collection string) (*
 	if parsed.Subject.URI == "" {
 		return nil, fmt.Errorf("%w: %s record names no subject", ErrPermanentEvent, collection)
 	}
+	_, parsed.HasModerator = record["moderator"]
 	// The pinned CID is half the decision, not decoration: agreeing to a URI is
 	// not agreeing to whatever that URI holds later. A record without one gives
 	// the consumer nothing to compare against the indexed content.
@@ -1505,6 +1508,7 @@ func (c *PostEventConsumer) applyRemoval(
 			RecordCID:           commit.CID,
 			SubjectCID:          decision.Subject.CID,
 			CreatedAt:           decision.CreatedAt,
+			HasModerator:        decision.HasModerator,
 		})
 	} else {
 		result, err = c.admissions.ApplyRemoval(ctx, removal)

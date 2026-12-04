@@ -22,9 +22,12 @@ import (
 
 type postgresAdminReportRepo struct {
 	db *sql.DB
-	// notificationAuthorityDID is the instance whose account bans,
+	// notificationAuthorityDID is the instance DID. Its account bans,
 	// restrictions and community removals exclude recipients of community
-	// report notifications; empty names no instance.
+	// report notifications, its community removals make a subject
+	// unreportable in ReportableSubject, and its nsfw labels are the ones an
+	// appeal may contest. Empty names no instance: no account or community
+	// counts as banned, restricted or removed, and no label can be appealed.
 	notificationAuthorityDID string
 	// notificationBridgeHosts excludes recipients on trusted-bridge PDS
 	// hosts; nil trusts no host.
@@ -34,8 +37,10 @@ type postgresAdminReportRepo struct {
 // NewAdminReportRepository creates a new PostgreSQL admin report repository.
 // notificationAuthorityDID names the instance whose account bans and
 // restrictions exclude a roster member from community report notifications,
-// and whose removal of a community notifies nobody of its reports; empty names
-// no instance. notificationBridgeHosts excludes recipients on trusted-bridge
+// and whose removal of a community notifies nobody of its reports and makes
+// its posts and comments unreportable (ReportableSubject); empty names no
+// instance and disables the removed-community check. Production passes
+// cfg.Instance.DID. notificationBridgeHosts excludes recipients on trusted-bridge
 // PDS hosts from those notifications; nil trusts no host.
 func NewAdminReportRepository(db *sql.DB, notificationAuthorityDID string, notificationBridgeHosts notifications.BridgeHostChecker) adminreports.Repository {
 	return &postgresAdminReportRepo{
@@ -50,6 +55,46 @@ func NewAdminReportRepository(db *sql.DB, notificationAuthorityDID string, notif
 // writes, such as the appeal denial in DenyOpenAppeal.
 func (r *postgresAdminReportRepo) NotificationGatesWired() bool {
 	return r.notificationAuthorityDID != "" && r.notificationBridgeHosts != nil
+}
+
+// ReportableSubject reports whether uri may receive an ordinary report: it is
+// an indexed Coves post or comment that the community report queue would list
+// (communitySubjectSQL and communityVisibleSubjectSQL) in a community the
+// instance has not removed (communityRemovedSQL). A URI outside the post and
+// comment collections is not reportable.
+func (r *postgresAdminReportRepo) ReportableSubject(ctx context.Context, uri string) (bool, error) {
+	parsed, err := syntax.ParseATURI(uri)
+	if err != nil {
+		return false, nil
+	}
+	var targetType adminreports.TargetType
+	switch parsed.Collection().String() {
+	case "social.coves.community.post", "social.coves.community.postv2":
+		targetType = adminreports.TargetTypePost
+	case "social.coves.community.comment":
+		targetType = adminreports.TargetTypeComment
+	default:
+		return false, nil
+	}
+
+	query := `
+		SELECT EXISTS (
+			SELECT 1
+			FROM (SELECT CASE WHEN $2::text = 'post'
+					THEN (SELECT subject_post.community_did FROM posts subject_post WHERE subject_post.uri = $1::text)
+					ELSE (SELECT ` + commentChainCommunitySQL("subject_comment") + `
+						FROM comments subject_comment WHERE subject_comment.uri = $1::text)
+				END AS did) subject_community
+			WHERE subject_community.did IS NOT NULL
+			  AND ` + communitySubjectSQL("$2::text", "$1::text", "subject_community.did") + `
+			  AND ` + communityVisibleSubjectSQL("$2::text", "$1::text", "subject_community.did") + `
+			  AND NOT ` + communityRemovedSQL("subject_community.did", "$3::text") + `
+		)`
+	var reportable bool
+	if err := r.db.QueryRowContext(ctx, query, uri, string(targetType), r.notificationAuthorityDID).Scan(&reportable); err != nil {
+		return false, fmt.Errorf("read reportable subject: %w", err)
+	}
+	return reportable, nil
 }
 
 // Create inserts a new admin report into the database

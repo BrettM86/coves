@@ -53,6 +53,10 @@ var (
 
 	// ErrAlreadyAppealed indicates this subject version was already appealed.
 	ErrAlreadyAppealed = errors.New("this subject version has already been appealed")
+
+	// ErrSubjectNotReportable indicates the subject may not receive an
+	// ordinary labeler report.
+	ErrSubjectNotReportable = errors.New("subject is not reportable")
 )
 
 // IsValidationError checks if an error is a validation error

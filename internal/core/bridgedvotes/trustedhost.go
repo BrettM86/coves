@@ -27,38 +27,68 @@ type TrustedHost struct {
 func ParseTrustedHost(raw string) (TrustedHost, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return TrustedHost{}, errors.New("trusted bridge host is empty")
+		return TrustedHost{}, errors.New("bridge host is empty")
 	}
+	// Errors reach startup logs through config validation and NewPoller, so
+	// they name the entry with any userinfo removed.
+	display := redactUserinfo(raw)
 	u, err := url.Parse(s)
 	if err != nil {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q is not a URL: %w", raw, err)
+		// *url.Error repeats the whole input; wrap only its cause.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return TrustedHost{}, fmt.Errorf("bridge host %q is not a URL: %w", display, err)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q must be an absolute http(s) URL", raw)
+		return TrustedHost{}, fmt.Errorf("bridge host %q must be an absolute http(s) URL", display)
 	}
 	if u.Hostname() == "" {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q must name a host", raw)
+		return TrustedHost{}, fmt.Errorf("bridge host %q must name a host", display)
 	}
 	if u.User != nil {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q must not carry credentials", raw)
+		return TrustedHost{}, fmt.Errorf("bridge host %q must not carry credentials", display)
 	}
 	if u.Path != "" && u.Path != "/" {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q must not carry a path; the XRPC path is appended by the poller", raw)
+		return TrustedHost{}, fmt.Errorf("bridge host %q must not carry a path; the XRPC path is appended by the poller", display)
 	}
 	if u.RawQuery != "" || u.ForceQuery {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q must not carry a query", raw)
+		return TrustedHost{}, fmt.Errorf("bridge host %q must not carry a query", display)
 	}
 	if u.Fragment != "" {
-		return TrustedHost{}, fmt.Errorf("trusted bridge host %q must not carry a fragment", raw)
+		return TrustedHost{}, fmt.Errorf("bridge host %q must not carry a fragment", display)
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
-			return TrustedHost{}, fmt.Errorf("trusted bridge host %q has an invalid port %q", raw, port)
+			return TrustedHost{}, fmt.Errorf("bridge host %q has an invalid port %q", display, port)
 		}
 	}
 	return TrustedHost{dialURL: NormalizeHost(scheme + "://" + u.Host)}, nil
+}
+
+// redactUserinfo replaces everything before the authority's last '@' with
+// "REDACTED", textually so it also covers values url.Parse rejects. The whole
+// userinfo is dropped, not just the password, because a username alone can be
+// a token. The search stops at '?' or '#' but not '/', because an unencoded
+// '/' in a password would otherwise end the authority early; over-redacting a
+// path in an error message costs nothing.
+func redactUserinfo(raw string) string {
+	start := 0
+	if i := strings.Index(raw, "://"); i >= 0 {
+		start = i + len("://")
+	}
+	end := len(raw)
+	if i := strings.IndexAny(raw[start:], "?#"); i >= 0 {
+		end = start + i
+	}
+	at := strings.LastIndex(raw[start:end], "@")
+	if at < 0 {
+		return raw
+	}
+	return raw[:start] + "REDACTED" + raw[start+at:]
 }
 
 // String returns the canonical dial URL, or "" for the zero value.

@@ -193,7 +193,7 @@ func TestCommunityCommentActionsDB_FirehoseCopyOfALocalAction(t *testing.T) {
 			},
 			copyOf: func(thread commentDBThread) *jetstream.JetstreamEvent {
 				return postStandEvent("create", posts.RemovalCollection, thread.Comment.SubjectRkey, rosterHeadOneRev,
-					commentRemovalWrittenCID, commentRemovalBody(thread.Comment, "spam", commentRemovalReason, "2026-11-13T12:00:00.000Z"))
+					commentRemovalWrittenCID, moderatorCommentRemovalBody(thread.Comment, rosterModerator, "spam", commentRemovalReason, "2026-11-13T12:00:00.000Z"))
 			},
 			wantActions: func(thread commentDBThread) []storedPostAction {
 				return []storedPostAction{

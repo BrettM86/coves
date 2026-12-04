@@ -74,7 +74,7 @@ func TestCommunityBanRecoveryDB_LostResponse(t *testing.T) {
 				// The ban's commit lands at head one.
 				deliverCopy = func() {
 					f.deliverBan(t, rosterCommunity, "create", rosterHeadOneRev, banLocalBodyCID,
-						banRecordBody(banReason, &expiry, banLocalCreatedAt))
+						moderatorBanRecordBody(rosterModerator, banReason, &expiry, banLocalCreatedAt))
 				}
 				want = []storedBanAction{localBanAction("remove", rosterModerator, false, &expiry, time.Time{})}
 				wantVersion = 1
@@ -127,6 +127,10 @@ func TestCommunityBanRecoveryDB_LostResponse(t *testing.T) {
 					CommunityDID: rosterCommunity, SubjectDID: banSubject, RecordKey: banSubjectKey,
 					RecordCID: banLocalBodyCID, Reason: banReason, ExpiresAt: &expiry,
 				}, f.banRowIn(t, rosterCommunity, banSubject), "the ban is indexed as M wrote it")
+				if ban := f.standRecord(communities.BanCollection, banSubjectKey); assert.NotNil(t, ban, "M's ban record stands") {
+					assert.Equal(t, "did:plc:troublemaker456", ban.Value["moderator"],
+						"the ban record's moderator is the acting moderator M")
+				}
 			}
 
 			if !tt.firehoseFirst {

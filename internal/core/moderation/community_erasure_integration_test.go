@@ -492,7 +492,7 @@ func TestCommunityErasureDB_ErasureMarkSparesALaterRecordAtANewCID(t *testing.T)
 	require.Equal(t, seededRoles(), f.indexedRoles(t), "fixture: the marked record is not indexed")
 
 	require.NoError(t, f.deliver(roleWriteEvent(rosterCommunity, "update", rosterOutsiderKey, rosterHeadTwoRev,
-		laterOutsiderModeratorBodyCID, roleBody(rosterOutsider, communities.RoleModerator, "2026-11-13T12:30:00.000Z"))))
+		laterOutsiderModeratorBodyCID, roleBody(rosterOutsider, communities.RoleModerator, "2026-11-13T12:30:00.000Z", ""))))
 
 	want := seededRoles()
 	want[rosterOutsider] = indexedRole{Role: communities.RoleModerator, CID: laterOutsiderModeratorBodyCID}

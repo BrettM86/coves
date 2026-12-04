@@ -624,3 +624,101 @@ func TestIsNotFound(t *testing.T) {
 		})
 	}
 }
+
+func TestNewReport_TargetTypeFromCollection(t *testing.T) {
+	tests := []struct {
+		name string
+		uri  string
+		want TargetType
+	}{
+		{
+			name: "postv2 by an author whose DID names comments",
+			uri:  "at://did:web:comments.example/social.coves.community.postv2/3mabcdef2345a",
+			want: TargetTypePost,
+		},
+		{
+			name: "comment by an author whose DID names posts",
+			uri:  "at://did:web:posts.example/social.coves.community.comment/3mabcdef2345a",
+			want: TargetTypeComment,
+		},
+		{
+			name: "legacy post",
+			uri:  "at://did:plc:abc/social.coves.community.post/3mabcdef2345a",
+			want: TargetTypePost,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report, err := NewReport(SubmitReportRequest{
+				ReporterDID: "did:plc:reporter",
+				TargetURI:   tt.uri,
+				Reason:      "spam",
+			})
+			if err != nil {
+				t.Fatalf("NewReport(%q) error: %v", tt.uri, err)
+			}
+			if report.TargetType != tt.want {
+				t.Errorf("TargetType for %q = %q, want %q", tt.uri, report.TargetType, tt.want)
+			}
+		})
+	}
+}
+
+// reportableReaderFake answers every subject as reportable and records the
+// URIs it was asked about.
+type reportableReaderFake struct {
+	asked []string
+}
+
+func (f *reportableReaderFake) ReportableSubject(_ context.Context, uri string) (bool, error) {
+	f.asked = append(f.asked, uri)
+	return true, nil
+}
+
+func TestSubmitOrdinaryReport_AcceptsDIDWebWithEncodedPort(t *testing.T) {
+	// A did:web with a percent-encoded port is a valid DID that the atproto
+	// parser accepts and SubmitReport's narrower pattern refuses.
+	const subjectURI = "at://did:web:localhost%3A3001/social.coves.community.post/3mabcdef2345a"
+	repo := &mockRepository{}
+	reader := &reportableReaderFake{}
+	svc := NewService(repo, WithReportableSubjectReader(reader))
+
+	report, err := svc.SubmitOrdinaryReport(context.Background(), OrdinaryReportRequest{
+		ReporterDID: "did:plc:reporter",
+		SubjectURI:  subjectURI,
+		Reason:      "spam",
+	})
+	if err != nil {
+		t.Fatalf("SubmitOrdinaryReport(%q) error: %v", subjectURI, err)
+	}
+	if report.TargetURI != subjectURI {
+		t.Errorf("TargetURI = %q, want %q", report.TargetURI, subjectURI)
+	}
+	if len(reader.asked) != 1 || reader.asked[0] != subjectURI {
+		t.Errorf("reader asked %v, want exactly %q", reader.asked, subjectURI)
+	}
+	if len(repo.createdReports) != 1 {
+		t.Fatalf("expected 1 created report, got %d", len(repo.createdReports))
+	}
+}
+
+func TestSubmitOrdinaryReport_WithoutReportableReader(t *testing.T) {
+	repo := &mockRepository{}
+	svc := NewService(repo)
+
+	report, err := svc.SubmitOrdinaryReport(context.Background(), OrdinaryReportRequest{
+		ReporterDID: "did:plc:reporter",
+		SubjectURI:  "at://did:plc:author/social.coves.community.post/3mabcdef2345a",
+		Reason:      "spam",
+	})
+	if !errors.Is(err, errOrdinaryReportsUnavailable) {
+		t.Fatalf("error = %v, want errOrdinaryReportsUnavailable", err)
+	}
+	if report != nil {
+		t.Errorf("report = %+v, want nil", report)
+	}
+	if len(repo.createdReports) != 0 {
+		t.Errorf("expected no created report, got %d", len(repo.createdReports))
+	}
+}
