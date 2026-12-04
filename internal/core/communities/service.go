@@ -1213,10 +1213,16 @@ func (s *communityService) EnsureFreshToken(ctx context.Context, community *Comm
 	// CRITICAL: Update database with new tokens immediately
 	// Refresh tokens are SINGLE-USE - old one is now invalid
 	// Use retry logic to handle transient DB failures
+	// The persist ignores caller cancellation: once the PDS has rotated the
+	// single-use refresh token, abandoning the write would lock the community out.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelPersist()
+
 	const maxRetries = 3
 	var updateErr error
+persistLoop:
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		updateErr = s.repo.UpdateCredentials(ctx, fresh.DID, newAccessToken, newRefreshToken)
+		updateErr = s.repo.UpdateCredentials(persistCtx, fresh.DID, newAccessToken, newRefreshToken)
 		if updateErr == nil {
 			break // Success
 		}
@@ -1227,7 +1233,13 @@ func (s *communityService) EnsureFreshToken(ctx context.Context, community *Comm
 		if attempt < maxRetries-1 {
 			// Exponential backoff: 100ms, 200ms, 400ms
 			backoff := time.Duration(1<<attempt) * 100 * time.Millisecond
-			time.Sleep(backoff)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+			case <-persistCtx.Done():
+				timer.Stop()
+				break persistLoop
+			}
 		}
 	}
 

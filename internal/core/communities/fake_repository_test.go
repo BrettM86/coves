@@ -58,6 +58,11 @@ type fakeCommunityRepo struct {
 	// an empty result.
 	err error
 
+	// beforeUpdateCredentials, when set, runs at the start of every
+	// UpdateCredentials call with the call's context, before the context or err
+	// is consulted.
+	beforeUpdateCredentials func(ctx context.Context)
+
 	calls []repoCall
 }
 
@@ -221,9 +226,35 @@ func (f *fakeCommunityRepo) UpdateHandle(ctx context.Context, did, handle string
 	return nil
 }
 
-func (f *fakeCommunityRepo) UpdateCredentials(_ context.Context, did, accessToken, refreshToken string) error {
+// UpdateCredentials behaves like a database driver: a context that is already
+// done fails the write with ctx.Err() and stores nothing. A successful write
+// replaces the stored community with a copy carrying the new token pair, so a
+// test can re-read what was persisted. beforeUpdateCredentials, when set, runs
+// first on every call; it is how a test injects an event (such as the caller
+// disconnecting) at the exact point the service begins to persist.
+func (f *fakeCommunityRepo) UpdateCredentials(ctx context.Context, did, accessToken, refreshToken string) error {
 	f.record("UpdateCredentials", did, accessToken, refreshToken)
-	return f.err
+	if f.beforeUpdateCredentials != nil {
+		f.beforeUpdateCredentials(ctx)
+	}
+	if f.err != nil {
+		return f.err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	stored, ok := f.byDID[did]
+	if !ok {
+		return communities.ErrCommunityNotFound
+	}
+	updated := *stored
+	updated.PDSAccessToken = accessToken
+	updated.PDSRefreshToken = refreshToken
+	f.byDID[did] = &updated
+	f.byHandle[updated.Handle] = &updated
+	return nil
 }
 
 func (f *fakeCommunityRepo) List(_ context.Context, req communities.ListCommunitiesRequest) ([]*communities.Community, error) {
