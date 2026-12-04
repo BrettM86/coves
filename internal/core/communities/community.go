@@ -1,7 +1,9 @@
 package communities
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -203,6 +205,7 @@ type CommunityViewDetailed struct {
 	OriginURL              string                `json:"originUrl,omitempty"`
 	OriginSoftware         string                `json:"originSoftware,omitempty"`
 	Description            string                `json:"description,omitempty"`
+	DescriptionFacets      json.RawMessage       `json:"descriptionFacets,omitempty"`
 	Avatar                 string                `json:"avatar,omitempty"` // URL
 	Banner                 string                `json:"banner,omitempty"` // URL
 	CreatedByDID           string                `json:"createdBy,omitempty"`
@@ -478,16 +481,35 @@ func (c *Community) ToCommunityViewDetailed() *CommunityViewDetailed {
 		Viewer:                 c.Viewer,
 		Status:                 c.Status,
 	}
+	if hasStoredFacets(c.DescriptionFacets) {
+		view.DescriptionFacets = json.RawMessage(c.DescriptionFacets)
+	}
 	// A removed community keeps its identity in the view; its profile is
 	// withheld until a restore.
 	if c.Status == CommunityStatusRemoved {
 		view.DisplayName = ""
 		view.Description = ""
+		view.DescriptionFacets = nil
 		view.Avatar = ""
 		view.Banner = ""
 	}
 
 	return view
+}
+
+// hasStoredFacets reports whether stored description facets hold at least one
+// facet. Rows written before ingest sanitizing can hold a JSONB `[]` or `null`,
+// which the view omits rather than serving.
+func hasStoredFacets(stored []byte) bool {
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, stored); err != nil {
+		return len(bytes.TrimSpace(stored)) > 0
+	}
+	switch compacted.String() {
+	case "", "[]", "null":
+		return false
+	}
+	return true
 }
 
 // ProvisioningAccount is a community PDS account whose generated credentials

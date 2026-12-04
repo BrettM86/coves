@@ -1,13 +1,17 @@
 package communities_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
 
 	"Coves/internal/core/blobs"
 	"Coves/internal/core/communities"
+	"Coves/internal/validation"
 
+	"github.com/bluesky-social/indigo/atproto/atdata"
+	"github.com/bluesky-social/indigo/atproto/lexicon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -311,4 +315,62 @@ func TestCommunityViews_ImageProxyPresets(t *testing.T) {
 		"with the proxy enabled the URL must point at the proxy, not at the PDS: serving PDS blob "+
 			"URLs directly is what the proxy exists to stop")
 	assert.NotContains(t, list.Avatar, community.PDSURL)
+}
+
+// social.coves.community.get serves ToCommunityViewDetailed, and the lexicon
+// declares descriptionFacets on communityViewDetailed. The stored facets (already
+// sanitized on ingest) must reach the wire unchanged, be omitted when there are
+// none, and be withheld with the description while the community is removed.
+func TestToCommunityViewDetailed_ServesDescriptionFacets(t *testing.T) {
+	const linkFacet = `[{"index":{"byteStart":8,"byteEnd":12},"features":[{"$type":"social.coves.richtext.facet#link","uri":"https://coves.example/wiki"}]}]`
+
+	catalog := lexicon.NewBaseCatalog()
+	require.NoError(t, catalog.LoadDirectory("../../atproto/lexicon"))
+
+	withFacets := func(facets []byte, status string) *communities.Community {
+		community := fullCommunity()
+		community.Description = "See the wiki for rules"
+		community.DescriptionFacets = facets
+		community.Status = status
+		return community
+	}
+
+	tests := []struct {
+		name       string
+		community  *communities.Community
+		wantFacets string // "" means the key must be absent
+	}{
+		{"stored facets are served byte-identical", withFacets([]byte(linkFacet), ""), linkFacet},
+		{"nil facets are omitted", withFacets(nil, ""), ""},
+		{"empty facets are omitted", withFacets([]byte{}, ""), ""},
+		{"stored empty array is omitted", withFacets([]byte("[]"), ""), ""},
+		{"stored empty array with whitespace is omitted", withFacets([]byte(" [ \n] "), ""), ""},
+		{"stored null is omitted", withFacets([]byte("null"), ""), ""},
+		{"stored null with whitespace is omitted", withFacets([]byte(" null\n"), ""), ""},
+		{"removed community withholds facets", withFacets([]byte(linkFacet), communities.CommunityStatusRemoved), ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := json.Marshal(tt.community.ToCommunityViewDetailed())
+			require.NoError(t, err)
+
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(body, &fields))
+			got, present := fields["descriptionFacets"]
+
+			if tt.wantFacets == "" {
+				assert.False(t, present, "descriptionFacets must be absent, got %s", got)
+				return
+			}
+			require.True(t, present, "descriptionFacets missing from view JSON: %s", body)
+			assert.Equal(t, tt.wantFacets, string(got))
+
+			data, err := atdata.UnmarshalJSON(body)
+			require.NoError(t, err)
+			data["$type"] = "social.coves.community.defs#communityViewDetailed"
+			require.NoError(t, validation.ValidateData(catalog, data,
+				"social.coves.community.defs#communityViewDetailed", 0))
+		})
+	}
 }
