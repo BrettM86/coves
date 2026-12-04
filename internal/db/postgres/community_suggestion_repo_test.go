@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"Coves/internal/core/communitysuggestions"
 	"Coves/tests/testkit"
@@ -323,43 +324,81 @@ func TestSuggestionRepo_Create(t *testing.T) {
 	})
 }
 
-// TestSuggestionRepo_BlankTitleOfTabsSlipsPastTheConstraint pins a gap between
-// the SQL emptiness check and the Go one.
-//
-// KNOWN DEFECT: title_not_empty and description_not_empty are
-// LENGTH(TRIM(col)) > 0, and Postgres' one-argument TRIM strips the SPACE
-// character only — not tabs, not newlines, not U+00A0. Go's
-// CreateSuggestionRequest.Validate uses strings.TrimSpace, which strips all of
-// them. The two therefore disagree, and the database is the weaker of the pair:
-// a title made of tabs is stored and renders as a blank row on the board that
-// can still be voted on.
-//
-// It is masked today because the service validates before the repository is
-// reached. The exposure is any writer that does not go through
-// CreateSuggestionRequest — a backfill, an admin tool, a future importer.
-//
-// The fix is in the schema: TRIM(BOTH E' \t\n\r' FROM col), or a regexp check.
+// TestSuggestionRepo_BlankTitleOfTabsSlipsPastTheConstraint: the database's
+// definition of a blank title or description must match strings.TrimSpace, so a
+// writer that bypasses the service still cannot store one.
 func TestSuggestionRepo_BlankTitleOfTabsSlipsPastTheConstraint(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		title       string
+		description string
+		wantErr     error
+	}{
+		{name: "title of tab, newline and carriage return", title: "\t\n\r", wantErr: communitysuggestions.ErrTitleRequired},
+		{name: "title of no-break space and ideographic space", title: "\u00a0\u3000", wantErr: communitysuggestions.ErrTitleRequired},
+		{name: "description of tabs", description: "\t\t", wantErr: communitysuggestions.ErrDescriptionRequired},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			repo, _ := suggestionRepoAndDB(t)
+
+			suggestion := suggestionFixture(t)
+			if tt.title != "" {
+				suggestion.Title = tt.title
+			}
+			if tt.description != "" {
+				suggestion.Description = tt.description
+			}
+
+			require.ErrorIs(t, repo.Create(context.Background(), suggestion), tt.wantErr)
+		})
+	}
+}
+
+// TestSuggestionRepo_BlankChecksAgreeWithUnicodeIsSpace derives the expected
+// blank set from Go instead of a second hand-copied list: every rune from U+0001
+// to U+3000 (U+0000 cannot be stored in Postgres text), plus U+FEFF, is written
+// alone as the title and then alone as the description, and the constraint must
+// reject it exactly when unicode.IsSpace does. The range covers the near-misses
+// U+001C-U+001F, U+180E and U+200B, which Go does not treat as space.
+func TestSuggestionRepo_BlankChecksAgreeWithUnicodeIsSpace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	repo, _ := suggestionRepoAndDB(t)
 
-	suggestion := suggestionFixture(t)
-	suggestion.Title = "\t\n\r"
-	suggestion.Description = "\t\t"
+	runes := make([]rune, 0, 0x3001)
+	for r := rune(1); r <= 0x3000; r++ {
+		runes = append(runes, r)
+	}
+	runes = append(runes, 0xFEFF)
 
-	err := repo.Create(ctx, suggestion)
-	require.NoError(t, err,
-		"IF THIS FAILED (issue 2026-07-31-suggestion-check-constraints-weaker-than-go.md) the emptiness constraints were widened past the SPACE character and the "+
-			"defect is FIXED — assert ErrTitleRequired here and delete this pin")
+	for _, r := range runes {
+		suggestion := suggestionFixture(t)
+		suggestion.Title = string(r)
+		err := repo.Create(ctx, suggestion)
+		if unicode.IsSpace(r) {
+			assert.ErrorIs(t, err, communitysuggestions.ErrTitleRequired,
+				"title %U: Go treats it as space, so title_not_empty must reject it", r)
+		} else {
+			assert.NoError(t, err,
+				"title %U: Go does not treat it as space, so title_not_empty must accept it", r)
+		}
 
-	got, err := repo.GetByID(ctx, suggestion.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "\t\n\r", got.Title,
-		"the correct behaviour would be to reject the write the way strings.TrimSpace would; today "+
-			"the board carries a suggestion with no visible title")
-	assert.Empty(t, strings.TrimSpace(got.Title),
-		"and Go agrees the stored title is blank, which is precisely the disagreement")
+		suggestion = suggestionFixture(t)
+		suggestion.Description = string(r)
+		err = repo.Create(ctx, suggestion)
+		if unicode.IsSpace(r) {
+			assert.ErrorIs(t, err, communitysuggestions.ErrDescriptionRequired,
+				"description %U: Go treats it as space, so description_not_empty must reject it", r)
+		} else {
+			assert.NoError(t, err,
+				"description %U: Go does not treat it as space, so description_not_empty must accept it", r)
+		}
+	}
 }
 
 func TestSuggestionRepo_GetByID(t *testing.T) {

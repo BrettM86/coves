@@ -23,6 +23,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	var existingCommunities int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM communities`).Scan(&existingCommunities))
 	require.Zero(t, existingCommunities, "the cloned database must contain no communities")
+	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
 		"107 (moderation outcome notifications) must be rolled back first")
@@ -196,6 +197,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	require.Equal(t, oldUpdated, updated.UTC().Format(time.RFC3339))
 	firstRun := referencesSnapshot()
 	require.NotEqual(t, "[]", firstRun)
+	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
 		"107 (moderation outcome notifications) must be rolled back first")
@@ -288,6 +290,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 
 func TestCommunityBlobReferencesBackfill064_PagesPastCommunitiesWithoutImages(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 109, testkit.MigrateDownOne(t, db, 109), "109 (suggestion blank checks) must be rolled back first")
 	require.EqualValues(t, 108, testkit.MigrateDownOne(t, db, 108), "108 (community display-name index) must be rolled back first")
 	require.EqualValues(t, 107, testkit.MigrateDownOne(t, db, 107),
 		"107 (moderation outcome notifications) must be rolled back first")

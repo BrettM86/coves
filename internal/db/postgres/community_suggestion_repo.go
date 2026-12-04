@@ -25,12 +25,6 @@ func NewCommunitySuggestionRepository(db *sql.DB) communitysuggestions.Repositor
 
 // Create inserts a new community suggestion into the database
 // Returns the suggestion with ID, CreatedAt, and UpdatedAt populated
-// KNOWN DEFECT: the title_not_empty and description_not_empty CHECK constraints
-// this maps are weaker than the Go validation they back. Postgres' one-argument
-// TRIM strips the space character only, while the service uses
-// strings.TrimSpace — so a title of "\t\n\r" passes the constraint and lands on
-// the board as a blank, votable row
-// (see TestSuggestionRepo_BlankTitleOfTabsSlipsPastTheConstraint).
 func (r *postgresCommunitySuggestionRepo) Create(ctx context.Context, suggestion *communitysuggestions.CommunitySuggestion) error {
 	query := `
 		INSERT INTO community_suggestions (
