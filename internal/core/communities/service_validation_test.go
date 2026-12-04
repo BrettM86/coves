@@ -240,6 +240,38 @@ func TestCreateCommunity_DoesNotValidateHostedBy(t *testing.T) {
 	})
 }
 
+// The provisioner registers the handle "c-<name>.<instanceDomain>", and the
+// stock PDS caps that first label at 18 characters. Two of those are the "c-"
+// prefix, so 16 is the longest name a community can actually be created with.
+// A longer name must be refused here with the limit named, rather than sent to
+// the PDS to come back as an InvalidHandle refusal and a 500.
+func TestCreateCommunity_NameFitsThePDSHandleLabel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a 16-character name reaches provisioning", func(t *testing.T) {
+		t.Parallel()
+		req := aValidCreateRequest()
+		req.Name = "abcdefghijklmnop"
+
+		service, _ := newValidationService(t)
+		_, err := service.CreateCommunity(context.Background(), req)
+		require.Error(t, err, "the fail-fast provisioner refuses every request that reaches it")
+		assert.ErrorContains(t, err, reachedProvisioning,
+			"a 16-character name makes an 18-character handle label, which the PDS accepts")
+	})
+
+	t.Run("a 17-character name is refused before provisioning", func(t *testing.T) {
+		t.Parallel()
+		req := aValidCreateRequest()
+		req.Name = "abcdefghijklmnopq"
+
+		err := requireRejectedBeforeProvisioning(t, req)
+		assert.True(t, communities.IsValidationError(err), "got %v", err)
+		assert.ErrorContains(t, err, "16",
+			"the message has to name the limit: a client cannot shorten a name to fit a number it was not told")
+	})
+}
+
 func TestValidateHandle(t *testing.T) {
 	t.Parallel()
 	service, _ := newFakeBackedService(t)

@@ -634,6 +634,8 @@ func TestService_CreateRefusedByThePDSFreesTheName(t *testing.T) {
 	require.Error(t, err, "a refused createAccount must fail the create")
 	require.NotErrorIs(t, err, communities.ErrHandleTaken,
 		"a PDS refusal that is not about the handle must not be reported as a taken name")
+	assert.False(t, communities.IsValidationError(err),
+		"only an InvalidHandle refusal is a validation error on the name")
 	_, err = repo.GetProvisioningAccountByHandle(ctx, "c-"+name+"."+instanceDomain)
 	require.ErrorIs(t, err, communities.ErrProvisioningAccountNotFound,
 		"a refused createAccount with no account behind it must free the name")

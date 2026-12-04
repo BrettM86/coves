@@ -443,3 +443,106 @@ func (unusedRoleIndex) UpsertCommunityRoleAtRev(context.Context, communities.Com
 func (unusedRoleIndex) ApplyRoleRecordEvent(context.Context, communities.RoleRecordEvent) (bool, error) {
 	return false, nil
 }
+
+// pdsRefusalRepo is the repository for a create that the PDS refuses: no
+// community or provisioning account holds the handle yet.
+type pdsRefusalRepo struct{ listTestRepo }
+
+func (*pdsRefusalRepo) GetByHandle(context.Context, string) (*communities.Community, error) {
+	return nil, communities.ErrCommunityNotFound
+}
+
+// When the PDS refuses a handle as too long, the client sent a name we should
+// have refused, so the answer is a 400 the client can act on, not a 500 that
+// carries our internal provisioning wrap text.
+func TestCreateHandler_PDSHandleTooLongIsABadRequest(t *testing.T) {
+	t.Parallel()
+
+	assertPDSHandleRefusalIsABadRequest(t, func(w http.ResponseWriter) {
+		// What the reference PDS answers for credentials of an account it
+		// never created.
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"AuthenticationRequired","message":"Invalid identifier or password"}`))
+	})
+}
+
+// An InvalidHandle refusal means no create with that handle can succeed, so
+// the answer is a 400 without checking for an account behind the saved
+// credentials: a createSession that is rate limited (or never answers) must
+// not turn the refusal into a 500.
+func TestCreateHandler_PDSHandleTooLongIsABadRequestWithoutASessionCheck(t *testing.T) {
+	t.Parallel()
+
+	assertPDSHandleRefusalIsABadRequest(t, func(w http.ResponseWriter) {
+		t.Error("an InvalidHandle refusal must not be followed by a createSession")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"RateLimitExceeded","message":"Rate Limit Exceeded"}`))
+	})
+}
+
+// assertPDSHandleRefusalIsABadRequest creates a community against a fake PDS
+// that refuses createAccount with InvalidHandle and answers createSession with
+// answerCreateSession, and asserts the handler answers 400.
+func assertPDSHandleRefusalIsABadRequest(t *testing.T, answerCreateSession func(http.ResponseWriter)) {
+	t.Helper()
+
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/xrpc/com.atproto.server.createAccount":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"InvalidHandle","message":"Handle too long"}`))
+		case "/xrpc/com.atproto.server.createSession":
+			answerCreateSession(w)
+		default:
+			t.Errorf("unexpected PDS request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"MethodNotImplemented","message":"Method Not Implemented"}`))
+		}
+	}))
+	t.Cleanup(pds.Close)
+
+	service := communities.NewCommunityServiceWithPDSFactory(
+		&pdsRefusalRepo{}, pds.URL, "did:web:coves.example", "coves.example",
+		communities.NewPDSAccountProvisioner("coves.example", pds.URL, communities.PrivateHostOptions(true)...),
+		nil, nil, nil, append(communities.PrivateHostOptions(true),
+			communities.WithRoleAuthorization(unusedRoleIndex{}, viewerRoles{}))...)
+	handler := NewCreateHandler(service, communities.CreationAnyone, adminSet{})
+
+	encoded, err := json.Marshal(map[string]any{
+		"name":        "gardening",
+		"displayName": "Gardening",
+		"visibility":  "public",
+	})
+	if err != nil {
+		t.Fatalf("encoding the request body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/xrpc/social.coves.community.create", bytes.NewReader(encoded))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserDIDKey, "did:plc:author"))
+
+	w := httptest.NewRecorder()
+	handler.HandleCreate(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when the PDS refuses the handle as too long, got %d: %s", w.Code, w.Body.String())
+	}
+	var errResp struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decoding the error response: %v (body %q)", err, w.Body.String())
+	}
+	if errResp.Error != "InvalidRequest" {
+		t.Errorf("expected error InvalidRequest, got %q", errResp.Error)
+	}
+	if errResp.Message == "" {
+		t.Error("the 400 must carry a message telling the client what to change")
+	}
+	for _, internal := range []string{"PDS account creation failed", "failed to provision"} {
+		if strings.Contains(errResp.Message, internal) {
+			t.Errorf("the message leaks internal wrap text %q: %q", internal, errResp.Message)
+		}
+	}
+}

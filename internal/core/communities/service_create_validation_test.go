@@ -68,10 +68,10 @@ func TestService_CreateRejectsNamesAHandleCannotCarry(t *testing.T) {
 		assert.True(t, communities.IsValidationError(err))
 	})
 
-	t.Run("rejects a name over the 63-character DNS label limit", func(t *testing.T) {
-		err := createWith(strings.Repeat("a", 64))
+	t.Run("rejects a name over the 16-character PDS handle label limit", func(t *testing.T) {
+		err := createWith(strings.Repeat("a", 17))
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "63",
+		assert.ErrorContains(t, err, "16",
 			"the limit has to appear in the message: a client cannot shorten a name to fit a number it was not told")
 		assert.ErrorContains(t, err, "name")
 		assert.True(t, communities.IsValidationError(err))
@@ -144,24 +144,22 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 		pdsServer.Login(t, community.Handle, community.PDSPassword)
 	})
 
-	t.Run("a 63-character name passes validation and fails later", func(t *testing.T) {
-		// 63 is the DNS label limit and therefore the largest name the service
-		// accepts — but "c-" plus 63 characters is 65, over the PDS' own handle
-		// label budget, so this request is refused by the PDS rather than by
-		// validation. That split is the assertion: the service must not be the
-		// one saying no, or it has moved the limit.
+	t.Run("a 16-character name passes validation and provisions", func(t *testing.T) {
+		// 16 is the largest name the service accepts: "c-" plus 16 characters
+		// is 18, exactly the PDS' handle label budget. Padded from a unique ID
+		// so the account it really creates does not squat a fixed handle.
+		name := testkit.UniqueID(t)
+		name += strings.Repeat("a", 16-len(name))
+		require.Len(t, name, 16)
+
 		_, err := service.CreateCommunity(ctx, communities.CreateCommunityRequest{
-			Name:                   strings.Repeat("a", 63),
+			Name:                   name,
 			DisplayName:            "Maximum Length Name",
-			Description:            "exactly at the DNS label limit",
+			Description:            "exactly at the PDS handle label limit",
 			Visibility:             "public",
 			CreatedByDID:           "did:plc:namevalidation",
 			AllowExternalDiscovery: true,
 		})
-		require.Error(t, err, "the PDS refuses a 65-character handle label")
-		assert.False(t, communities.IsValidationError(err),
-			"a 63-character name is legal; the service must pass it to the provisioner, got %v", err)
-		assert.ErrorContains(t, err, "provision",
-			"the failure must come from account provisioning, not from name validation")
+		require.NoError(t, err, "a 16-character name makes an 18-character handle label, which the PDS accepts")
 	})
 }

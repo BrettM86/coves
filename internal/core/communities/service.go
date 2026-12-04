@@ -609,6 +609,11 @@ func (s *communityService) resumeProvisionedAccount(
 // refusal says the handle is taken, another account holds it and the error
 // wraps ErrHandleTaken. Any other failure, including a 408 or 429 while an
 // overlapping create may still be making the account, keeps it.
+//
+// An InvalidHandle refusal is the exception: no create with that handle can
+// ever succeed, so no earlier attempt can have made the account. The
+// provisioning account is deleted at once, without the session check, and the
+// error is a validation error on the name.
 func (s *communityService) createProvisionedAccount(ctx context.Context, prepared *PreparedCommunityAccount) (*CommunityPDSAccount, bool, error) {
 	account, err := s.provisioner.CreatePreparedCommunityAccount(ctx, prepared)
 	if err == nil {
@@ -619,6 +624,16 @@ func (s *communityService) createProvisionedAccount(ctx context.Context, prepare
 	if !errors.As(err, &xrpcErr) || xrpcErr.StatusCode < 400 || xrpcErr.StatusCode >= 500 ||
 		xrpcErr.StatusCode == http.StatusRequestTimeout || xrpcErr.StatusCode == http.StatusTooManyRequests {
 		return nil, false, createErr
+	}
+	if message, ok := invalidHandleRefusal(xrpcErr); ok {
+		s.deleteProvisioningAccount(ctx, prepared.Handle)
+		// The PDS InvalidHandle message is a short, user-facing reason (such
+		// as "Handle too long") with no credentials or internals in it, so it
+		// is forwarded as the validation message.
+		if message == "" {
+			return nil, false, NewValidationError("name", "is not a valid handle on this PDS")
+		}
+		return nil, false, NewValidationError("name", "is not a valid handle on this PDS: "+message)
 	}
 
 	session, sessionErr := createPDSSession(ctx, s.pdsHTTPClient, prepared.PDSURL, prepared.Email, prepared.Password)
@@ -646,6 +661,16 @@ func isHandleTakenRefusal(xrpcErr *xrpc.Error) bool {
 	}
 	return body.ErrStr == "HandleNotAvailable" ||
 		(body.ErrStr == "InvalidRequest" && strings.Contains(strings.ToLower(body.Message), "handle already taken"))
+}
+
+// invalidHandleRefusal reports whether a createAccount refusal rejects the
+// handle itself, and returns the PDS' reason.
+func invalidHandleRefusal(xrpcErr *xrpc.Error) (string, bool) {
+	var body *xrpc.XRPCError
+	if !errors.As(xrpcErr.Wrapped, &body) || body.ErrStr != "InvalidHandle" {
+		return "", false
+	}
+	return body.Message, true
 }
 
 const (
@@ -1948,16 +1973,23 @@ func isValidDomain(domain string) bool {
 	return domainRegex.MatchString(domain)
 }
 
+// pdsHandleLabelMaxLength is the longest first handle label the stock PDS
+// accepts for an account it hosts.
+const pdsHandleLabelMaxLength = 18
+
+// maxCommunityNameLength is the longest name whose handle label,
+// communityHandlePrefix plus the name, fits pdsHandleLabelMaxLength.
+const maxCommunityNameLength = pdsHandleLabelMaxLength - len(communityHandlePrefix)
+
 func (s *communityService) validateCreateRequest(req CreateCommunityRequest) error {
 	if req.Name == "" {
 		return NewValidationError("name", "required")
 	}
 
-	// DNS label limit: 63 characters per label
-	// Community handle format: {name}.community.{instanceDomain}
-	// The first label is just req.Name, so it must be <= 63 chars
-	if len(req.Name) > 63 {
-		return NewValidationError("name", "must be 63 characters or less (DNS label limit)")
+	// The community handle is "c-<name>.<instanceDomain>", and the PDS caps
+	// that first label, so the name gets what the prefix leaves.
+	if len(req.Name) > maxCommunityNameLength {
+		return NewValidationError("name", fmt.Sprintf("must be %d characters or less (PDS handle label limit)", maxCommunityNameLength))
 	}
 
 	// Name can only contain alphanumeric and hyphens
