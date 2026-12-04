@@ -1036,14 +1036,12 @@ func (r *postgresAggregatorRepo) UpdateAPIKeyLastUsed(ctx context.Context, did s
 // RevokeAPIKey marks an API key as revoked (sets api_key_revoked_at)
 // After revocation, the aggregator must complete OAuth flow again to get a new key
 //
-// KNOWN DEFECT: a repeated revocation overwrites api_key_revoked_at with a
-// fresh NOW(), losing when the credential was originally withdrawn. The WHERE
-// clause needs `AND api_key_revoked_at IS NULL` to preserve the audit trail
-// (see TestAggregatorRepo_RevokeAPIKey).
+// A repeated revocation succeeds but keeps the original api_key_revoked_at,
+// so the time the key was first withdrawn is preserved.
 func (r *postgresAggregatorRepo) RevokeAPIKey(ctx context.Context, did string) error {
 	query := `
 		UPDATE aggregators SET
-			api_key_revoked_at = NOW()
+			api_key_revoked_at = COALESCE(api_key_revoked_at, NOW())
 		WHERE did = $1 AND api_key_hash IS NOT NULL`
 
 	result, err := r.db.ExecContext(ctx, query, did)

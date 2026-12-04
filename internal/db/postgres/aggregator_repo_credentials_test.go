@@ -478,40 +478,45 @@ func TestAggregatorRepo_RevokeAPIKey(t *testing.T) {
 		assert.ErrorIs(t, repo.RevokeAPIKey(ctx, "did:plc:"+testkit.UniqueID(t)), aggregators.ErrAggregatorNotFound)
 	})
 
-	// Revoking twice is not an error, because the hash is still there — but the
-	// second NOW() overwrites the first. The revocation timestamp is the audit
-	// record of when the credential was withdrawn, and a repeated call moves it
-	// forward.
-	t.Run("a repeated revocation rewrites when the key was withdrawn", func(t *testing.T) {
+	// Revoking twice is not an error, because the hash is still there. The
+	// revocation timestamp is the audit record of when the credential was
+	// withdrawn, so a repeated call must leave the original time in place.
+	t.Run("a repeated revocation keeps when the key was first withdrawn", func(t *testing.T) {
 		t.Parallel()
 		db := testkit.DB(t)
 		repo := NewAggregatorRepository(db, credentialciphertest.Fixed())
 
-		did, _ := aggregatorWithAPIKey(t, repo, "twice", time.Now().Add(time.Hour))
+		did, keyHash := aggregatorWithAPIKey(t, repo, "twice", time.Now().Add(time.Hour))
 		require.NoError(t, repo.RevokeAPIKey(ctx, did))
 
-		firstCreds, err := repo.GetAggregatorCredentials(ctx, did)
+		firstRevocation, err := repo.GetAggregatorCredentials(ctx, did)
 		require.NoError(t, err)
-		require.NotNil(t, firstCreds.APIKeyRevokedAt)
-		firstRevokedAt := *firstCreds.APIKeyRevokedAt
+		require.NotNil(t, firstRevocation.APIKeyRevokedAt)
+		assert.WithinDuration(t, time.Now(), *firstRevocation.APIKeyRevokedAt, time.Minute,
+			"a first revocation must record when the key was withdrawn")
 
-		// Backdate the recorded revocation so a second call has something
-		// unambiguous to overwrite; NOW() twice in the same second would not.
+		// Backdate the recorded revocation to a fixed past time so a second
+		// call that overwrote it would be unambiguous; NOW() twice in the same
+		// second would not.
+		originalRevokedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		_, err = db.ExecContext(ctx,
 			`UPDATE aggregators SET api_key_revoked_at = $2 WHERE did = $1`,
-			did, firstRevokedAt.Add(-72*time.Hour))
+			did, originalRevokedAt)
 		require.NoError(t, err)
 
-		require.NoError(t, repo.RevokeAPIKey(ctx, did))
+		require.NoError(t, repo.RevokeAPIKey(ctx, did),
+			"a repeated revocation must stay idempotent")
 
-		secondCreds, err := repo.GetAggregatorCredentials(ctx, did)
+		creds, err := repo.GetAggregatorCredentials(ctx, did)
 		require.NoError(t, err)
-		require.NotNil(t, secondCreds.APIKeyRevokedAt)
-		assert.WithinDuration(t, time.Now(), *secondCreds.APIKeyRevokedAt, time.Minute,
-			"IF THIS FAILED (issue 2026-07-31-revoke-api-key-rewrites-revocation-timestamp.md) the defect is FIXED — delete this pin. The correct behaviour is to leave "+
-				"api_key_revoked_at alone once it is set (WHERE … AND api_key_revoked_at IS NULL), "+
-				"because it is the audit record of when a credential was withdrawn and a second call "+
-				"currently moves it forward by days")
+		require.NotNil(t, creds.APIKeyRevokedAt)
+		assert.True(t, originalRevokedAt.Equal(creds.APIKeyRevokedAt.UTC()),
+			"a repeated revocation moved api_key_revoked_at from %s to %s; the audit record of when the key was withdrawn was lost",
+			originalRevokedAt, creds.APIKeyRevokedAt.UTC())
+
+		_, err = repo.GetByAPIKeyHash(ctx, keyHash)
+		assert.ErrorIs(t, err, aggregators.ErrAPIKeyRevoked,
+			"the revoked key is not refused as revoked after a repeated revocation")
 	})
 }
 
