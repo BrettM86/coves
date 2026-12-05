@@ -4,7 +4,8 @@
 # /admin API (operators reach it on the box at 127.0.0.1:8091), while the
 # bridge's public routes still reach Tidepool. It also checks the coves.social
 # request-body limits: the frontend catch-all accepts large POST bodies only on
-# the image-upload and profile-update proxy routes, rejects oversized bodies
+# the four image-carrying proxy routes (image upload, profile update, community
+# create and community update), rejects oversized bodies
 # everywhere else with 413 before a complete body reaches the frontend, and the
 # AppView's own /xrpc route is not capped by the frontend limit. Finally it
 # checks that img.coves.social forwards the client IP Caddy derives: a peer in
@@ -262,18 +263,25 @@ done
 # are allowed).
 UPLOAD=/api/proxy/xrpc/social.coves.media.uploadImage
 PROFILE=/api/proxy/xrpc/social.coves.actor.updateProfile
+COMMUNITY_CREATE=/api/proxy/xrpc/social.coves.community.create
+COMMUNITY_UPDATE=/api/proxy/xrpc/social.coves.community.update
 POST_CREATE=/api/proxy/xrpc/social.coves.community.post.create
 BODY_CASES=(
 	"B1 POST $UPLOAD image/jpeg 9900000 200 3000"
 	"B1 POST $UPLOAD image/jpeg 10000000 200 3000"
-	"B2 POST $PROFILE application/json 1400000 200 3000"
+	"B2 POST $PROFILE application/json 4200000 200 3000"
+	"B2 POST $COMMUNITY_CREATE application/json 4200000 200 3000"
+	"B2 POST $COMMUNITY_UPDATE application/json 4200000 200 3000"
 	"B3 POST $POST_CREATE application/json 1000000 200 3000"
 	"B3 POST $POST_CREATE application/json 1040000 413 -"
 	"B3 POST $POST_CREATE application/json 1100000 413 -"
 	"B3 PUT $UPLOAD image/jpeg 1100000 413 -"
 	"B3 PUT $PROFILE application/json 1100000 413 -"
+	"B3 PUT $COMMUNITY_UPDATE application/json 1100000 413 -"
 	"B4 POST $UPLOAD image/jpeg 10600000 413 -"
-	"B4 POST $PROFILE application/json 1600000 413 -"
+	"B4 POST $PROFILE application/json 10600000 413 -"
+	"B4 POST $COMMUNITY_CREATE application/json 10600000 413 -"
+	"B4 POST $COMMUNITY_UPDATE application/json 10600000 413 -"
 	"B5 POST /xrpc/social.coves.media.uploadImage image/jpeg 10000000 200 8080"
 	"B5 POST /xrpc/social.coves.media.uploadImage image/jpeg 12000000 200 8080"
 )

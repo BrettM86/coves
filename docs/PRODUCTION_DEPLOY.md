@@ -21,7 +21,7 @@ Other rules in the block:
 - The apex `/` splits on `Accept`. A request asking for `activity+json` or `ld+json`, or sending no `Accept` header at all, goes to Tidepool's instance actor, which must answer peers that send no `Accept`. Everything else, including `Accept: */*`, goes to the frontend. A bare `curl https://coves.social/` therefore returns the HTML home page; `curl -H 'Accept: application/activity+json' https://coves.social/` returns the actor JSON.
 - `/img/*` on `coves.social` is a 301 to `img.coves.social`. The AppView serves the image proxy on any host, and only the media hostname passes through the scanning edge.
 - `/.well-known/*` is served from `./static` by Caddy and shadows the AppView's own handlers. WebFinger, NodeInfo and `/ap/*` go to Tidepool.
-- The frontend catch-all caps request bodies at 1 MB, because the frontend's `/api/proxy` buffers bodies in memory with no limit of its own. Raise it if a media upload is ever routed through the frontend.
+- The frontend catch-all caps request bodies at 1 MB, because the frontend's `/api/proxy` buffers bodies in memory. The four POST routes that carry images (`uploadImage`, `updateProfile`, `community.create`, `community.update`) get 10,500,000 bytes, equal to the frontend's `BODY_SIZE_LIMIT`; change both together. The route list appears twice in the Caddyfile (`@image_body` and its negation in `@default_body`), and `scripts/caddy-edge-test.sh` checks each route.
 - The frontend upstream has no active health check on purpose. There is one upstream and nothing to fail over to, so a single slow probe would take the site down.
 
 ## Content-Security-Policy
@@ -44,6 +44,7 @@ The authoritative reference is `coves-frontend/docs/ENVIRONMENT.md`. These value
 | `PUBLIC_INTERNAL_INSTANCE` | `http://appview:8080` | the `appview` service name and its `PORT` |
 | `ALLOW_HTTP_INTERNAL_INSTANCE` | `true` | required by the `http://` upstream; without it the frontend proxy returns 400 |
 | `ADDRESS_HEADER` | `x-real-ip` | `header_up X-Real-IP` on the frontend routes |
+| `BODY_SIZE_LIMIT` | `10500000` | `max_size` of `@image_body` in the `Caddyfile` |
 | `CSP_VIDEO_ORIGINS` | `https://pds.coves.me https://coves.me https://tdpl.io` | `media-src` in the `@appview` fallback CSP |
 
 ## Compose and Caddy changes

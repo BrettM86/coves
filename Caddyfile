@@ -302,34 +302,26 @@ coves.social {
     handle {
         # The frontend's /api/proxy buffers request bodies in Node memory,
         # and its BODY_SIZE_LIMIT is global, so Caddy sets the per-route
-        # caps here. Two POST routes get more than the 1MB default:
-        # uploadImage, for the AppView's 10,000,000-byte image cap plus
-        # headroom, and updateProfile, whose JSON carries base64 avatars
-        # (about 1.33 MB for a 1 MB image). Caddy applies every matching
-        # request_body, so the default excludes both routes.
-        @upload_image_body {
+        # caps here. The POST routes that carry images get one shared cap,
+        # equal to the frontend's BODY_SIZE_LIMIT (10,500,000): uploadImage
+        # (the AppView's 10,000,000-byte image cap plus headroom), and
+        # updateProfile, community.create and community.update, whose JSON
+        # carries base64 avatars and banners (about 4 MB for a 1 MB avatar
+        # plus a 2 MB banner). The AppView enforces the per-image limits.
+        # Caddy applies every matching request_body, so the default
+        # excludes these routes.
+        @image_body {
             method POST
-            path /api/proxy/xrpc/social.coves.media.uploadImage
-        }
-        @update_profile_body {
-            method POST
-            path /api/proxy/xrpc/social.coves.actor.updateProfile
+            path /api/proxy/xrpc/social.coves.media.uploadImage /api/proxy/xrpc/social.coves.actor.updateProfile /api/proxy/xrpc/social.coves.community.create /api/proxy/xrpc/social.coves.community.update
         }
         @default_body {
             not {
                 method POST
-                path /api/proxy/xrpc/social.coves.media.uploadImage
-            }
-            not {
-                method POST
-                path /api/proxy/xrpc/social.coves.actor.updateProfile
+                path /api/proxy/xrpc/social.coves.media.uploadImage /api/proxy/xrpc/social.coves.actor.updateProfile /api/proxy/xrpc/social.coves.community.create /api/proxy/xrpc/social.coves.community.update
             }
         }
-        request_body @upload_image_body {
+        request_body @image_body {
             max_size 10500000
-        }
-        request_body @update_profile_body {
-            max_size 1500000
         }
         request_body @default_body {
             max_size 1MB
