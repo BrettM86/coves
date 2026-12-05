@@ -50,6 +50,10 @@
             line-height: 1.4;
             text-align: center;
         }
+        #return-link {
+            font-size: 16px;
+            font-weight: 600;
+        }
         @media (prefers-color-scheme: dark) {
             #error { color: #ff8a80; }
         }
@@ -69,6 +73,7 @@
     </div>
     <p id="status" role="status"></p>
     <p id="error" role="alert"></p>
+    <a id="return-link" hidden>Return to Coves</a>
     <div id="return" data-return="{{.ReturnTarget}}" data-state="{{.State}}" hidden></div>
     <script>
         (function () {
@@ -83,8 +88,15 @@
                 var holder = document.getElementById("return");
                 var target = holder.getAttribute("data-return");
                 var state = holder.getAttribute("data-state");
+                var callbackUrl = target + "?turnstileToken=" + encodeURIComponent(token) + "&state=" + encodeURIComponent(state);
+                document.getElementById("error").style.display = "none";
                 document.getElementById("status").textContent = "Verified. Returning to Coves…";
-                location.replace(target + "?turnstileToken=" + encodeURIComponent(token) + "&state=" + encodeURIComponent(state));
+                // Some browsers (Chrome Custom Tabs) block a script navigation to a
+                // custom scheme without a user gesture; the link gives the user one.
+                var link = document.getElementById("return-link");
+                link.href = callbackUrl;
+                link.hidden = false;
+                location.replace(callbackUrl);
             };
             window.onTurnstileError = function () {
                 showError("Verification failed. Reload the page to try again, or go back to the app.");

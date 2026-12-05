@@ -395,6 +395,21 @@ func (h *Handlers) TurnstileHandler(w http.ResponseWriter, r *http.Request) {
 // the page and the redirect query without any further escaping concerns.
 var turnstileRedirectStatePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
+// turnstileRedirectScheme is the app's custom URL scheme. The fallback page
+// returns tokens only to OAuth redirect URIs with this scheme: an https
+// universal link would carry the token in a URL that servers and proxies log.
+const turnstileRedirectScheme = "social.coves"
+
+// isTurnstileReturnTarget reports whether redirectURI is exactly one of the
+// custom-scheme OAuth mobile redirect URIs.
+func isTurnstileReturnTarget(redirectURI string) bool {
+	if !oauth.BuildAllowedRedirectURIs()[redirectURI] {
+		return false
+	}
+	parsed, err := url.Parse(redirectURI)
+	return err == nil && parsed.Scheme == turnstileRedirectScheme
+}
+
 // TurnstileRedirectPageData holds data injected into the browser fallback page.
 type TurnstileRedirectPageData struct {
 	SiteKey string
@@ -409,8 +424,9 @@ type TurnstileRedirectPageData struct {
 // widget. On success the page navigates to
 // <redirect_uri>?turnstileToken=<token>&state=<state>, which returns to the app.
 //
-// redirect_uri must be exactly one of the OAuth mobile redirect URIs, so the
-// page cannot be used to hand a token to an arbitrary site.
+// redirect_uri must be exactly one of the custom-scheme OAuth mobile redirect
+// URIs, so the page cannot be used to hand a token to an arbitrary site or put
+// it in a logged https URL.
 func (h *Handlers) TurnstileRedirectHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if h.turnstileSiteKey == "" {
@@ -420,7 +436,7 @@ func (h *Handlers) TurnstileRedirectHandler(w http.ResponseWriter, r *http.Reque
 
 	query := r.URL.Query()
 	redirectURI := query.Get("redirect_uri")
-	if !oauth.BuildAllowedRedirectURIs()[redirectURI] {
+	if !isTurnstileReturnTarget(redirectURI) {
 		http.Error(w, "Invalid redirect_uri", http.StatusBadRequest)
 		return
 	}
@@ -435,7 +451,10 @@ func (h *Handlers) TurnstileRedirectHandler(w http.ResponseWriter, r *http.Reque
 			"script-src 'unsafe-inline' https://challenges.cloudflare.com; "+
 			"style-src 'unsafe-inline'; "+
 			"frame-src https://challenges.cloudflare.com; "+
-			"connect-src https://challenges.cloudflare.com",
+			"connect-src https://challenges.cloudflare.com; "+
+			"frame-ancestors 'none'; "+
+			"base-uri 'none'; "+
+			"form-action 'none'",
 	)
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
