@@ -415,6 +415,7 @@ var declaredRoutes = []declaredRoute{
 	{http.MethodGet, "/safety/child-safety", authNone, 0, false},
 	{http.MethodHead, "/safety/child-safety", authNone, 0, false},
 	{http.MethodGet, "/m/turnstile.html", authNone, 0, false},
+	{http.MethodGet, "/m/turnstile-redirect", authNone, 0, false},
 	{http.MethodGet, "/static/*", authNone, 0, false},
 
 	// RegisterImageProxyRoutes
