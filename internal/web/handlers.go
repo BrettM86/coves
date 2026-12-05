@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -385,6 +386,64 @@ func (h *Handlers) TurnstileHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.templates.Render(w, "turnstile.html", TurnstilePageData{SiteKey: h.turnstileSiteKey}); err != nil {
 		slog.Error("failed to render turnstile template", "error", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+	}
+}
+
+// turnstileRedirectStatePattern bounds the opaque state the app round-trips
+// through the fallback page: URL-safe characters only, so it can be echoed into
+// the page and the redirect query without any further escaping concerns.
+var turnstileRedirectStatePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
+// TurnstileRedirectPageData holds data injected into the browser fallback page.
+type TurnstileRedirectPageData struct {
+	SiteKey string
+	// ReturnTarget is the allowlisted app redirect URI the token is sent to.
+	ReturnTarget string
+	State        string
+}
+
+// TurnstileRedirectHandler renders the browser fallback for the Turnstile
+// step: GET /m/turnstile-redirect?redirect_uri=<uri>&state=<state>. The app
+// opens it in the system browser when the in-app WebView cannot run the
+// widget. On success the page navigates to
+// <redirect_uri>?turnstileToken=<token>&state=<state>, which returns to the app.
+//
+// redirect_uri must be exactly one of the OAuth mobile redirect URIs, so the
+// page cannot be used to hand a token to an arbitrary site.
+func (h *Handlers) TurnstileRedirectHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.turnstileSiteKey == "" {
+		http.Error(w, "Turnstile not configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	query := r.URL.Query()
+	redirectURI := query.Get("redirect_uri")
+	if !oauth.BuildAllowedRedirectURIs()[redirectURI] {
+		http.Error(w, "Invalid redirect_uri", http.StatusBadRequest)
+		return
+	}
+	state := query.Get("state")
+	if !turnstileRedirectStatePattern.MatchString(state) {
+		http.Error(w, "Invalid state", http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'none'; "+
+			"script-src 'unsafe-inline' https://challenges.cloudflare.com; "+
+			"style-src 'unsafe-inline'; "+
+			"frame-src https://challenges.cloudflare.com; "+
+			"connect-src https://challenges.cloudflare.com",
+	)
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	data := TurnstileRedirectPageData{SiteKey: h.turnstileSiteKey, ReturnTarget: redirectURI, State: state}
+	if err := h.templates.Render(w, "turnstile_redirect.html", data); err != nil {
+		slog.Error("failed to render turnstile redirect template", "error", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
 }

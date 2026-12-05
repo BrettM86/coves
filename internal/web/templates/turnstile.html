@@ -6,7 +6,6 @@
     <meta name="referrer" content="no-referrer">
     <meta name="color-scheme" content="light dark">
     <title>Verify</title>
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
     <style>
         html, body {
             margin: 0;
@@ -43,6 +42,8 @@
         <div class="cf-turnstile"
              data-sitekey="{{.SiteKey}}"
              data-callback="onTurnstileSuccess"
+             data-expired-callback="onTurnstileExpired"
+             data-error-callback="onTurnstileError"
              data-theme="auto"
              data-size="flexible"
              data-retry="auto"
@@ -79,7 +80,21 @@
             window.onTurnstileSuccess = function (token) {
                 postToken(token);
             };
+            // Sentinels let the app react when the token expires ("expired") or
+            // the widget or its script fails ("error"); /m/turnstile-redirect is
+            // the browser fallback for the latter.
+            window.onTurnstileExpired = function () {
+                postToken("expired");
+            };
+            window.onTurnstileError = function () {
+                postToken("error");
+            };
+            window.onTurnstileScriptError = function () {
+                postToken("error");
+            };
         })();
     </script>
+    <!-- Loaded after the inline script so onTurnstileScriptError exists if the load fails. -->
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer onerror="onTurnstileScriptError()"></script>
 </body>
 </html>

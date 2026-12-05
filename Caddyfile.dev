@@ -19,6 +19,11 @@
 		reverse_proxy 127.0.0.1:8081
 	}
 
+	# Mobile Turnstile pages (WebView host + browser fallback) -> Coves backend
+	handle /m/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+
 	# OAuth client metadata -> Coves backend
 	handle /oauth-client-metadata.json {
 		reverse_proxy 127.0.0.1:8081
