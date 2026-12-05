@@ -60,6 +60,51 @@ func handlerPostsSentinel(body, src, sentinel string) bool {
 	return false
 }
 
+// expandedScriptSource returns src followed by the source of every named
+// function defined in body that src calls, transitively. It shows everything
+// a handler can run without following the browser's own APIs.
+func expandedScriptSource(body, src string) string {
+	seen := map[string]bool{}
+	var out strings.Builder
+	var expand func(s string)
+	expand = func(s string) {
+		out.WriteString(s)
+		out.WriteString("\n")
+		for _, m := range regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`).FindAllStringSubmatch(s, -1) {
+			name := m[1]
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if fn := scriptFunctionBody(body, name); fn != "" && fn != s {
+				expand(fn)
+			}
+		}
+	}
+	expand(src)
+	return out.String()
+}
+
+// callsTurnstileChannelWith reports whether src (or a function it reaches)
+// posts sentinel over window.Turnstile.postMessage: either passing the literal
+// to postMessage directly, or calling a helper defined in body with the
+// literal where that helper's own source calls window.Turnstile.postMessage.
+func callsTurnstileChannelWith(body, src, sentinel string) bool {
+	reachable := expandedScriptSource(body, src)
+	direct := regexp.MustCompile(`window\.Turnstile\.postMessage\(\s*(?:"` + sentinel + `"|'` + sentinel + `')\s*\)`)
+	if direct.MatchString(reachable) {
+		return true
+	}
+	viaHelper := regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\(\s*(?:"` + sentinel + `"|'` + sentinel + `')\s*\)`)
+	for _, m := range viaHelper.FindAllStringSubmatch(reachable, -1) {
+		fn := scriptFunctionBody(body, m[1])
+		if fn != "" && strings.Contains(expandedScriptSource(body, fn), "window.Turnstile.postMessage(") {
+			return true
+		}
+	}
+	return false
+}
+
 func renderTurnstilePage(t *testing.T) string {
 	t.Helper()
 	templates, err := NewTemplates()
@@ -88,8 +133,9 @@ func TestTemplatesRender_TurnstileExpiredCallbackPostsExpired(t *testing.T) {
 	if !handlerPostsSentinel(body, fn, "expired") {
 		t.Errorf("expired callback %q does not post \"expired\": %s", m[1], fn)
 	}
-	if !strings.Contains(body, "window.Turnstile.postMessage") {
-		t.Error("page no longer posts over window.Turnstile.postMessage")
+	// BT1: the sentinel must reach window.Turnstile.postMessage, not just appear.
+	if !callsTurnstileChannelWith(body, fn, "expired") {
+		t.Errorf("expired callback %q does not pass \"expired\" to window.Turnstile.postMessage: %s", m[1], expandedScriptSource(body, fn))
 	}
 }
 
@@ -108,6 +154,10 @@ func TestTemplatesRender_TurnstileErrorCallbackPostsError(t *testing.T) {
 	if !handlerPostsSentinel(body, fn, "error") {
 		t.Errorf("error callback %q does not post \"error\": %s", m[1], fn)
 	}
+	// BT1: the sentinel must reach window.Turnstile.postMessage, not just appear.
+	if !callsTurnstileChannelWith(body, fn, "error") {
+		t.Errorf("error callback %q does not pass \"error\" to window.Turnstile.postMessage: %s", m[1], expandedScriptSource(body, fn))
+	}
 }
 
 // BK1: the api.js script tag failing to load posts "error".
@@ -124,6 +174,55 @@ func TestTemplatesRender_TurnstileScriptLoadFailurePostsError(t *testing.T) {
 	}
 	if !handlerPostsSentinel(body, m[1], "error") {
 		t.Errorf("api.js onerror does not post \"error\": %s", m[1])
+	}
+	// BT1: the sentinel must reach window.Turnstile.postMessage, not just appear.
+	if !callsTurnstileChannelWith(body, m[1], "error") {
+		t.Errorf("api.js onerror does not pass \"error\" to window.Turnstile.postMessage: %s", expandedScriptSource(body, m[1]))
+	}
+}
+
+// BF3: only a failed token post tells the user the verification couldn't be
+// sent and hides the widget. A sentinel ("expired"/"error") whose post throws
+// must do neither. Checked over everything each handler can reach.
+func TestTemplatesRender_TurnstileBridgeFailureMessageOnlyOnTokenPath(t *testing.T) {
+	body := renderTurnstilePage(t)
+	const bridgeFailure = "Verification succeeded but couldn't be sent"
+
+	success := scriptFunctionBody(body, "onTurnstileSuccess")
+	if success == "" {
+		t.Fatal("onTurnstileSuccess is not defined")
+	}
+	if !strings.Contains(expandedScriptSource(body, success), bridgeFailure) {
+		t.Errorf("token path no longer shows %q when the post throws: %s", bridgeFailure, expandedScriptSource(body, success))
+	}
+
+	sentinelHandlers := map[string]string{}
+	for _, attr := range []string{"data-expired-callback", "data-error-callback"} {
+		m := regexp.MustCompile(attr + `="([A-Za-z_$][A-Za-z0-9_$]*)"`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("widget has no %s attribute", attr)
+		}
+		fn := scriptFunctionBody(body, m[1])
+		if fn == "" {
+			t.Fatalf("%s names %q but no such function is defined", attr, m[1])
+		}
+		sentinelHandlers[attr+"="+m[1]] = fn
+	}
+	tag := regexp.MustCompile(`<script[^>]*src="https://challenges\.cloudflare\.com/turnstile/v0/api\.js"[^>]*>`).FindString(body)
+	onerror := regexp.MustCompile(`onerror="([^"]+)"`).FindStringSubmatch(tag)
+	if onerror == nil {
+		t.Fatalf("api.js script tag has no onerror handler: %s", tag)
+	}
+	sentinelHandlers["api.js onerror"] = onerror[1]
+
+	for name, src := range sentinelHandlers {
+		reachable := expandedScriptSource(body, src)
+		if strings.Contains(reachable, bridgeFailure) {
+			t.Errorf("%s can show %q; only the token path may: %s", name, bridgeFailure, reachable)
+		}
+		if strings.Contains(reachable, ".widget") {
+			t.Errorf("%s can hide the widget; only the token path may: %s", name, reachable)
+		}
 	}
 }
 
@@ -193,6 +292,9 @@ func TestTurnstileRedirectHandler_RejectsBadRedirectURI(t *testing.T) {
 		{name: "missing", redirectURI: nil},
 		{name: "foreign https origin", redirectURI: stringPointer("https://evil.example/cb")},
 		{name: "allowlisted prefix with extra path", redirectURI: stringPointer("social.coves:/callback/extra")},
+		// BF1: an https universal link is an OAuth redirect URI, but here it
+		// would put the token in a server-logged URL; only the custom scheme is accepted.
+		{name: "https universal link", redirectURI: stringPointer("https://coves.social/app/oauth/callback")},
 	}
 
 	for _, tt := range tests {
@@ -282,7 +384,10 @@ func TestTurnstileRedirectHandler_RendersFallbackPage(t *testing.T) {
 			"script-src 'unsafe-inline' https://challenges.cloudflare.com; " +
 			"style-src 'unsafe-inline'; " +
 			"frame-src https://challenges.cloudflare.com; " +
-			"connect-src https://challenges.cloudflare.com",
+			"connect-src https://challenges.cloudflare.com; " +
+			"frame-ancestors 'none'; " +
+			"base-uri 'none'; " +
+			"form-action 'none'",
 		"X-Frame-Options":        "DENY",
 		"X-Content-Type-Options": "nosniff",
 		"Referrer-Policy":        "no-referrer",
@@ -317,6 +422,126 @@ func TestTurnstileRedirectHandler_RendersFallbackPage(t *testing.T) {
 	}
 	if !strings.Contains(body, "location.replace") {
 		t.Error("page does not navigate with location.replace on success")
+	}
+}
+
+// BF1: every custom-scheme OAuth redirect URI is still accepted.
+func TestTurnstileRedirectHandler_AcceptsCustomSchemeRedirectURIs(t *testing.T) {
+	for _, redirectURI := range []string{
+		"social.coves:/callback",
+		"social.coves://callback",
+		"social.coves:/oauth/callback",
+		"social.coves://oauth/callback",
+	} {
+		h := newTurnstileRedirectHandlers(t, turnstileRedirectSiteKey)
+		w := httptest.NewRecorder()
+		h.TurnstileRedirectHandler(w, turnstileRedirectRequest(url.Values{
+			"redirect_uri": {redirectURI},
+			"state":        {turnstileRedirectState},
+		}))
+		if w.Code != http.StatusOK {
+			t.Errorf("redirect_uri %q: expected 200, got %d", redirectURI, w.Code)
+		}
+	}
+}
+
+func renderTurnstileRedirectPage(t *testing.T) string {
+	t.Helper()
+	h := newTurnstileRedirectHandlers(t, turnstileRedirectSiteKey)
+	w := httptest.NewRecorder()
+	h.TurnstileRedirectHandler(w, turnstileRedirectRequest(url.Values{
+		"redirect_uri": {turnstileRedirectURI},
+		"state":        {turnstileRedirectState},
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body: %s)", w.Code, w.Body.String())
+	}
+	return w.Body.String()
+}
+
+// BF2: the page has a hidden "Return to Coves" link that the success callback
+// points at the same callback URL it navigates to with location.replace, then
+// reveals; success also hides the in-page error line.
+func TestTurnstileRedirectHandler_SuccessRevealsReturnLink(t *testing.T) {
+	body := renderTurnstileRedirectPage(t)
+
+	link := regexp.MustCompile(`<a\b[^>]*\bid="return-link"[^>]*>\s*Return to Coves\s*</a>`).FindString(body)
+	if link == "" {
+		t.Fatal(`page has no <a id="return-link">Return to Coves</a> element`)
+	}
+	openTag := link[:strings.Index(link, ">")+1]
+	if !regexp.MustCompile(`\shidden(?:[\s>=]|$)`).MatchString(openTag) {
+		t.Errorf("return link is not hidden before success: %s", openTag)
+	}
+
+	m := regexp.MustCompile(`data-callback="([A-Za-z_$][A-Za-z0-9_$]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("widget has no data-callback attribute")
+	}
+	success := scriptFunctionBody(body, m[1])
+	if success == "" {
+		t.Fatalf("data-callback names %q but no such function is defined", m[1])
+	}
+	reachable := expandedScriptSource(body, success)
+
+	replace := regexp.MustCompile(`location\.replace\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)`).FindStringSubmatch(reachable)
+	if replace == nil {
+		t.Fatalf("success callback does not call location.replace with a single callback-URL variable: %s", reachable)
+	}
+	callbackVar := regexp.QuoteMeta(replace[1])
+
+	if !strings.Contains(reachable, `getElementById("return-link")`) && !strings.Contains(reachable, `getElementById('return-link')`) {
+		t.Errorf("success callback does not look up #return-link: %s", reachable)
+	}
+	setsHref := regexp.MustCompile(`\.href\s*=\s*` + callbackVar + `\b|setAttribute\(\s*["']href["']\s*,\s*` + callbackVar + `\s*\)`)
+	if !setsHref.MatchString(reachable) {
+		t.Errorf("success callback does not set the return link's href to %s, the URL passed to location.replace: %s", replace[1], reachable)
+	}
+	reveals := regexp.MustCompile(`\.hidden\s*=\s*false|removeAttribute\(\s*["']hidden["']\s*\)`)
+	if !reveals.MatchString(reachable) {
+		t.Errorf("success callback does not reveal the return link: %s", reachable)
+	}
+
+	if !strings.Contains(reachable, `getElementById("error")`) && !strings.Contains(reachable, `getElementById('error')`) {
+		t.Errorf("success callback does not touch the #error line: %s", reachable)
+	}
+	hidesError := regexp.MustCompile(`\.style\.display\s*=\s*["']none["']|\.hidden\s*=\s*true`)
+	if !hidesError.MatchString(reachable) {
+		t.Errorf("success callback does not hide the #error line: %s", reachable)
+	}
+}
+
+// BT1: the success callback encodes both the token and the state.
+func TestTurnstileRedirectHandler_SuccessEncodesTokenAndState(t *testing.T) {
+	body := renderTurnstileRedirectPage(t)
+
+	success := scriptFunctionBody(body, "onTurnstileSuccess")
+	if success == "" {
+		t.Fatal("onTurnstileSuccess is not defined")
+	}
+	param := regexp.MustCompile(`function[^(]*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)`).FindStringSubmatch(success)
+	if param == nil {
+		t.Fatalf("onTurnstileSuccess takes no token parameter: %s", success)
+	}
+	reachable := expandedScriptSource(body, success)
+	if !regexp.MustCompile(`encodeURIComponent\(\s*` + regexp.QuoteMeta(param[1]) + `\s*\)`).MatchString(reachable) {
+		t.Errorf("success callback does not encodeURIComponent the token %q: %s", param[1], reachable)
+	}
+	if !regexp.MustCompile(`encodeURIComponent\(\s*[A-Za-z_$]*[sS]tate[A-Za-z0-9_$]*\s*\)`).MatchString(reachable) {
+		t.Errorf("success callback does not encodeURIComponent the state: %s", reachable)
+	}
+}
+
+// BT1: the redirect page's data-error-callback names a function the page defines.
+func TestTurnstileRedirectHandler_ErrorCallbackIsDefined(t *testing.T) {
+	body := renderTurnstileRedirectPage(t)
+
+	m := regexp.MustCompile(`data-error-callback="([A-Za-z_$][A-Za-z0-9_$]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("widget has no data-error-callback attribute")
+	}
+	if scriptFunctionBody(body, m[1]) == "" {
+		t.Errorf("data-error-callback names %q but no such function is defined in the page", m[1])
 	}
 }
 
