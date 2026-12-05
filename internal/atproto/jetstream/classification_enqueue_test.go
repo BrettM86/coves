@@ -38,7 +38,8 @@ var clsCanned = map[string]float64{
 	"sexual_minors":     0.13,
 	"graphic_violence":  0.14,
 	"hate_harassment":   0.15,
-	"spam_scam":         0.16,
+	"fraud_scam":        0.16,
+	"commercial_spam":   0.17,
 }
 
 // clsFixture is the acceptance fixture's consumer with the classification
@@ -114,7 +115,7 @@ func newClsFixtureOn(t *testing.T, newConsumerFixture func(*testing.T, *sql.DB, 
 	repo := configure(postgres.NewClassificationRepository(db, clsInstanceDID))
 	acc := newConsumerFixture(t, db, WithClassificationEnqueuer(repo, evaluation))
 
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
 	transport := cloudflaretest.NewTransport(cloudflaretest.Canned(clsCanned, 77))
 	client := cloudflare.NewClient(cloudflare.Config{
@@ -360,7 +361,7 @@ func TestClassificationAcceptance_PostIsDeferredUntilAdmittedThenClassified(t *t
 		assert.Equal(t, "classified", f.job(t, uri, cid).Status)
 		assert.Equal(t, 1, countRows(t, f.db,
 			`SELECT count(*) FROM classification_results WHERE subject_uri = $1 AND subject_cid = $2`, uri, cid))
-		assert.Equal(t, []string{"Otters at dusk\n\nA raft of otters drifted past the pier"}, f.states(t))
+		assert.Equal(t, []string{"Community: Bridged Test Community\n\nOtters at dusk\n\nA raft of otters drifted past the pier"}, f.states(t))
 		f.assertNoIdentifiers(t, uri)
 	})
 
@@ -389,8 +390,8 @@ func TestClassificationAcceptance_PostIsDeferredUntilAdmittedThenClassified(t *t
 		f.run(t)
 		assert.Equal(t, "classified", f.job(t, uri, cidB).Status)
 		assert.Equal(t, []string{
-			"Heron nest\n\nThe heron returned to the old nest",
-			"Heron nest\n\nTwo heron chicks hatched this week",
+			"Community: Bridged Test Community\n\nHeron nest\n\nThe heron returned to the old nest",
+			"Community: Bridged Test Community\n\nHeron nest\n\nTwo heron chicks hatched this week",
 		}, f.states(t))
 		f.assertNoIdentifiers(t, uri)
 	})
@@ -422,8 +423,8 @@ func TestClassificationAcceptance_PostIsDeferredUntilAdmittedThenClassified(t *t
 		f.run(t)
 		assert.Equal(t, "classified", f.job(t, uri, cidB).Status)
 		assert.Equal(t, []string{
-			"Kelp forest\n\nThe kelp grew a metre in a month",
-			"Kelp forest\n\nUrchins cleared the kelp overnight",
+			"Community: Bridged Test Community\n\nKelp forest\n\nThe kelp grew a metre in a month",
+			"Community: Bridged Test Community\n\nKelp forest\n\nUrchins cleared the kelp overnight",
 		}, f.states(t))
 	})
 }
@@ -526,7 +527,7 @@ func TestClassificationEnqueue_EditAfterQueue(t *testing.T) {
 		assert.Equal(t, "closed", superseded.Status)
 		assert.Equal(t, sql.NullString{String: "superseded", Valid: true}, superseded.CloseReason)
 		assert.Equal(t, "classified", f.job(t, uri, cidB).Status)
-		assert.Equal(t, []string{"Gull colony\n\nCorrected gull census text"}, f.states(t),
+		assert.Equal(t, []string{"Community: Bridged Test Community\n\nGull colony\n\nCorrected gull census text"}, f.states(t),
 			"the only request carries the edited body")
 	})
 

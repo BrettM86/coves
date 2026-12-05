@@ -385,10 +385,13 @@ type postFieldsView struct {
 	Body          string `json:"body"`
 	ExternalURI   string `json:"externalUri"`
 	ExternalTitle string `json:"externalTitle"`
+	CommunityName string `json:"communityName,omitempty"`
 }
 
 type commentFieldsView struct {
-	Body string `json:"body"`
+	Body          string `json:"body"`
+	CommunityName string `json:"communityName,omitempty"`
+	PostTitle     string `json:"postTitle,omitempty"`
 }
 
 type communityFieldsView struct {
@@ -445,10 +448,14 @@ func newSubjectView(subject classification.SubjectView) subjectView {
 		view.Post = &postFieldsView{
 			Title: subject.Post.Title, Body: subject.Post.Body,
 			ExternalURI: subject.Post.ExternalURI, ExternalTitle: subject.Post.ExternalTitle,
+			CommunityName: subject.Post.CommunityName,
 		}
 	}
 	if subject.Comment != nil {
-		view.Comment = &commentFieldsView{Body: subject.Comment.Body}
+		view.Comment = &commentFieldsView{
+			Body: subject.Comment.Body, CommunityName: subject.Comment.CommunityName,
+			PostTitle: subject.Comment.PostTitle,
+		}
 	}
 	if subject.Community != nil {
 		view.Community = &communityFieldsView{

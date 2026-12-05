@@ -58,6 +58,7 @@ var loadedEnvVars = []string{
 	"CLASSIFIER_SCORE_ALERT_SWEEP_INTERVAL", "CLASSIFIER_TEXT_MAX_AGE_DAYS", "CLASSIFIER_IMAGE_MAX_AGE_DAYS",
 	"CLASSIFIER_AUTO_LABEL_ENABLED",
 	"CLASSIFIER_CLOSED_JOB_RETENTION_DAYS",
+	"CLASSIFIER_POLICY_FILE",
 }
 
 // ClearEnvForTest blanks every environment variable Load reads, restoring them

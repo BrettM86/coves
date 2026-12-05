@@ -61,10 +61,10 @@ func TestClassificationReviewAPIContract(t *testing.T) {
 	admin := testkit.ModerationAdmin(t, 1)
 	nonAdmin := p.IndexedAccount(t, "clsoutsider")
 
-	precisionParams := url.Values{"modelId": {"@cf/test/model"}, "policyVersion": {"v4"}, "threshold": {"500000"}}
+	precisionParams := url.Values{"modelId": {"@cf/test/model"}, "policyVersion": {"public-1"}, "threshold": {"500000"}}
 	verdictInput := map[string]any{
 		"resultId": 999999999,
-		"answers":  []map[string]any{{"question": "spam_scam", "present": true}},
+		"answers":  []map[string]any{{"question": "fraud_scam", "present": true}},
 	}
 
 	t.Run("admin lists no results", func(t *testing.T) {
@@ -96,7 +96,7 @@ func TestClassificationReviewAPIContract(t *testing.T) {
 		var response classificationPrecisionResponse
 		require.NoError(t, json.Unmarshal(body, &response))
 		assert.Equal(t, "@cf/test/model", response.ModelID)
-		assert.Equal(t, "v4", response.PolicyVersion)
+		assert.Equal(t, "public-1", response.PolicyVersion)
 		assert.Equal(t, int64(500000), response.Threshold)
 		assert.Equal(t, 0, response.VerdictedCount)
 		assert.Equal(t, 0, response.UnreviewableCount)
@@ -111,7 +111,7 @@ func TestClassificationReviewAPIContract(t *testing.T) {
 		}
 		sort.Strings(questions)
 		assert.Equal(t, []string{
-			"graphic_violence", "hate_harassment", "sexual_explicit", "sexual_minors", "sexual_suggestive", "spam_scam",
+			"commercial_spam", "fraud_scam", "graphic_violence", "hate_harassment", "sexual_explicit", "sexual_minors", "sexual_suggestive",
 		}, questions)
 	})
 

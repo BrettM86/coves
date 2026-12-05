@@ -38,6 +38,8 @@ type deadlineRepository struct {
 	// the job's CID.
 	postVisibility classification.SubjectVisibility
 	postCID        string
+	// commentSubject, when non-zero, is returned by LoadCommentSubject.
+	commentSubject classification.CommentSubject
 	// closeReasons are the reasons the job was closed with.
 	closeReasons []string
 	// batches is the job's stored batch progress; batchStoredAt the now each
@@ -89,8 +91,13 @@ func (r *deadlineRepository) LoadPostSubject(ctx context.Context, _ string) (cla
 	}, nil
 }
 
-func (r *deadlineRepository) LoadCommentSubject(context.Context, string) (classification.CommentSubject, error) {
-	return classification.CommentSubject{}, nil
+func (r *deadlineRepository) LoadCommentSubject(ctx context.Context, _ string) (classification.CommentSubject, error) {
+	if err := ctx.Err(); err != nil {
+		return classification.CommentSubject{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.commentSubject, nil
 }
 
 func (r *deadlineRepository) LoadCommunitySubject(context.Context, string) (classification.CommunitySubject, error) {
@@ -738,6 +745,55 @@ func TestWorkerRunOnce_RequestFailureLogsHTTPStatusAndFinalAtError(t *testing.T)
 				}
 			}
 			assert.Len(t, stored, 1, "the partial result is logged once with its code")
+		})
+	}
+}
+
+// A comment job sends its community name and root post title ahead of its body
+// when present, and sends the body alone when they are empty.
+func TestWorkerRunOnce_CommentCarriesCommunityAndRootPostTitle(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		subject  classification.CommentSubject
+		wantText string
+	}{
+		{
+			name: "with community name and root post title",
+			subject: classification.CommentSubject{
+				Visibility:    classification.VisibilityVisible,
+				CID:           "bafycmt1",
+				CommunityDID:  "did:plc:tidepools",
+				CommunityName: "tidepools",
+				RootPostTitle: "Harbor seals",
+				Body:          "Saw two otters at the marina.",
+			},
+			wantText: "Community: tidepools\n\nPost title: Harbor seals\n\nSaw two otters at the marina.",
+		},
+		{
+			name: "body only when context fields are empty",
+			subject: classification.CommentSubject{
+				Visibility:   classification.VisibilityVisible,
+				CID:          "bafycmt1",
+				CommunityDID: "did:plc:tidepools",
+				Body:         "Saw two otters at the marina.",
+			},
+			wantText: "Saw two otters at the marina.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo := &deadlineRepository{
+				job: classification.ClaimedJob{
+					ID: 23, SubjectURI: "at://did:plc:commenter/social.coves.community.comment/23",
+					SubjectKind: classification.SubjectKindComment, RecordCID: "bafycmt1",
+				},
+				commentSubject: test.subject,
+			}
+			classifier := &recordingClassifier{}
+			worker := newClockedWorker(repo, classifier, time.Now)
+
+			require.NoError(t, worker.RunOnce(context.Background()))
+
+			assert.Equal(t, []recordedRequest{{text: test.wantText, images: []string{}}}, classifier.requests)
 		})
 	}
 }

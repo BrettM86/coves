@@ -31,7 +31,7 @@ func enableAutoLabel(cfg *classification.WorkerConfig) { cfg.AutoLabelEnabled = 
 func autoLabelAnswer(explicit, suggestive float64) map[string]float64 {
 	return map[string]float64{
 		"sexual_explicit": explicit, "sexual_suggestive": suggestive, "sexual_minors": 0.03,
-		"graphic_violence": 0.04, "hate_harassment": 0.05, "spam_scam": 0.06,
+		"graphic_violence": 0.04, "hate_harassment": 0.05, "fraud_scam": 0.06, "commercial_spam": 0.07,
 	}
 }
 
@@ -406,7 +406,7 @@ func TestClassificationWorkerAutoLabelsQualifyingComment(t *testing.T) {
 // cleanAnswer is a provider answer with every probability 0.05.
 var cleanAnswer = map[string]float64{
 	"sexual_explicit": 0.05, "sexual_suggestive": 0.05, "sexual_minors": 0.05,
-	"graphic_violence": 0.05, "hate_harassment": 0.05, "spam_scam": 0.05,
+	"graphic_violence": 0.05, "hate_harassment": 0.05, "fraud_scam": 0.05, "commercial_spam": 0.05,
 }
 
 // TestClassificationWorkerKeepsAutoLabelWhenAnEditScoresClean: a post

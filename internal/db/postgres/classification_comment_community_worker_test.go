@@ -345,7 +345,7 @@ func TestClassificationWorkerClosesHiddenCommentsAndCommunities(t *testing.T) {
 
 			assert.Equal(t, "classified", f.job(t, controlComment).Status, "the visible comment in the same run is classified")
 			assert.Equal(t, "classified", f.job(t, controlCommunity).Status, "the visible community in the same run is classified")
-			assert.ElementsMatch(t, []string{controlBody, controlCommunityText}, f.states(t), "only the visible comment's and community's text is sent")
+			assert.ElementsMatch(t, []string{"Community: Test Community\n\nPost title: Visible root heron\n\n" + controlBody, controlCommunityText}, f.states(t), "only the visible comment's and community's text is sent")
 		})
 	}
 }

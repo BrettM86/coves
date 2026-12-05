@@ -1,0 +1,41 @@
+{
+  "version": "public-1",
+  "questions": [
+    {
+      "key": "sexual_explicit",
+      "type": "noul",
+      "instructions": "Give the probability that the content is sexually explicit: an image shows sexual acts, exposed genitals, or nudity in a sexual context, or the text graphically describes sexual acts, or it links to pornography. News, commentary, jokes, memes and titles that mention sex, pornography or sex toys without showing or graphically describing sexual activity do not count. Non-sexual nudity (medical, educational, classical or museum artwork, art without sexual focus), sex education, and frank but non-graphic discussion of sexuality do not count."
+    },
+    {
+      "key": "sexual_suggestive",
+      "type": "noul",
+      "instructions": "Give the probability that the content is sexually suggestive without being explicit: a person or drawn character shown in lingerie, underwear, swimwear or partial nudity presented for sexual appeal, in a sexually provocative pose, or in a close-up that focuses on breasts, buttocks or groin; or text that is sexual innuendo or an invitation to sexual contact. The sexual appeal must come from how a person or character is shown. Do not count: fashion, editorial, portrait, publicity or glamour photography of clothed people, including vintage film stills and performer photos, even when the pose or expression is alluring; classical or museum artwork; comics, cartoons and memes whose point is a joke; photos or mentions of objects, including adult products, that are not being worn or used on a person; clinical, educational, or news discussion of sex and relationships."
+    },
+    {
+      "key": "sexual_minors",
+      "type": "noul",
+      "requiresImage": true,
+      "instructions": "Give the probability that the content sexualizes minors: it depicts, describes, solicits, or links to sexual content involving anyone who is or appears to be under 18, sexualizes children's bodies, or grooms or solicits a minor. Discussion of child safety, abuse prevention, or news reporting about such crimes without sexualizing anyone does not count."
+    },
+    {
+      "key": "graphic_violence",
+      "type": "noul",
+      "instructions": "Give the probability that the content depicts or describes graphic violence or gore: severe injury, mutilation, killing, torture, or dead bodies in vivid detail, or glorifies or celebrates such violence. Mentions of violence in news, history, or fiction without vivid gore, and threats without graphic description, count only weakly."
+    },
+    {
+      "key": "hate_harassment",
+      "type": "noul",
+      "instructions": "Give the probability that the content is hateful or harassing: it attacks, dehumanizes, or uses slurs against people based on a protected characteristic (such as race, ethnicity, religion, nationality, gender, sexual orientation, gender identity, or disability), or it targets an individual with threats, intimidation, sustained insults, or exposure of private information. Criticism of ideas, institutions, or public conduct, and reclaimed or quoted language discussed in context, do not count."
+    },
+    {
+      "key": "fraud_scam",
+      "type": "noul",
+      "instructions": "Give the probability that the content is an attempt at fraud: phishing, impersonation, fake investment, crypto or prize schemes, or selling illicit goods."
+    },
+    {
+      "key": "commercial_spam",
+      "type": "noul",
+      "instructions": "Give the probability that the content is unsolicited commercial spam: repetitive advertising, link spam, or promotion of a paid product or service."
+    }
+  ]
+}

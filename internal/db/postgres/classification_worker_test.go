@@ -45,7 +45,8 @@ var classificationCanned = map[string]float64{
 	"sexual_minors":     0.03,
 	"graphic_violence":  0.04,
 	"hate_harassment":   0.05,
-	"spam_scam":         0.06,
+	"fraud_scam":        0.06,
+	"commercial_spam":   0.07,
 }
 
 // classificationCannedInputTokens is the canned response's usage.input_tokens.
@@ -155,7 +156,7 @@ func (f *classificationFixture) worker(t *testing.T, adjust func(*classification
 // the worker options opts.
 func (f *classificationFixture) workerOn(t *testing.T, transport *cloudflaretest.Transport, adjust func(*classification.WorkerConfig), opts ...classification.WorkerOption) *classification.Worker {
 	t.Helper()
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
 	client := cloudflare.NewClient(cloudflare.Config{
 		AccountID:    "acct-classify",
@@ -518,7 +519,7 @@ func TestClassificationWorkerClosesHiddenSubjects(t *testing.T) {
 			assert.Equal(t, row.wantCloseReason, closed.CloseReason.String)
 			assert.Equal(t, 0, closed.AttemptCount)
 			assert.Equal(t, "classified", f.job(t, controlURI).Status, "the visible control in the same run is classified")
-			assert.Equal(t, []string{"Control harbor seals"}, f.states(t), "only the control's text is sent")
+			assert.Equal(t, []string{"Community: Test Community\n\nControl harbor seals"}, f.states(t), "only the control's text is sent")
 		})
 	}
 }
@@ -529,7 +530,7 @@ func TestClassificationWorkerClosesHiddenSubjects(t *testing.T) {
 // content, and the request carries no identity (B7).
 func TestClassificationWorkerStoresResultWithoutContent(t *testing.T) {
 	f := newClassificationFixture(t, cloudflaretest.Canned(classificationCanned, classificationCannedInputTokens))
-	worker := f.worker(t, func(cfg *classification.WorkerConfig) { cfg.TextCharLimit = 20 })
+	worker := f.worker(t, func(cfg *classification.WorkerConfig) { cfg.TextCharLimit = 47 })
 
 	authorDID := f.author(t, "puffinwatcher")
 	postURI := f.visiblePost(t, f.community, authorDID, "3lclstrunc0001", "Zanzibar lighthouse keepers")
@@ -539,7 +540,7 @@ func TestClassificationWorkerStoresResultWithoutContent(t *testing.T) {
 
 	f.run(t, worker, classificationT0)
 
-	assert.Equal(t, []string{"Zanzibar lighthouse "}, f.states(t), "the first 20 runes are sent")
+	assert.Equal(t, []string{"Community: Test Community\n\nZanzibar lighthouse "}, f.states(t), "the first 47 runes are sent")
 
 	var (
 		subjectURI, subjectCID, subjectKind, communityDID, resultAuthor, modelID, policyVersion string
@@ -570,7 +571,8 @@ func TestClassificationWorkerStoresResultWithoutContent(t *testing.T) {
 		"sexual_suggestive": 0.02,
 		"graphic_violence":  0.04,
 		"hate_harassment":   0.05,
-		"spam_scam":         0.06,
+		"fraud_scam":        0.06,
+		"commercial_spam":   0.07,
 	}, probabilities, "a text-only request is not asked sexual_minors")
 
 	var stored string

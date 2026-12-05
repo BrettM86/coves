@@ -284,3 +284,28 @@ func TestClearEnvForTestClearsClassifierClosedJobRetention(t *testing.T) {
 	ClearEnvForTest(t)
 	assert.Empty(t, os.Getenv("CLASSIFIER_CLOSED_JOB_RETENTION_DAYS"), "CLASSIFIER_CLOSED_JOB_RETENTION_DAYS must be in loadedEnvVars")
 }
+
+// TestLoadClassifierPolicyFile pins CLASSIFIER_POLICY_FILE: its value is the
+// classifier policy file path, and unset leaves it empty so the embedded
+// public default policy is used.
+func TestLoadClassifierPolicyFile(t *testing.T) {
+	t.Run("set gives the path", func(t *testing.T) {
+		classifierEnabledEnv(t, map[string]string{"CLASSIFIER_POLICY_FILE": "/x/policy.json"})
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.Equal(t, "/x/policy.json", cfg.Classifier.PolicyFile)
+	})
+
+	t.Run("unset is empty", func(t *testing.T) {
+		classifierEnabledEnv(t, map[string]string{"CLASSIFIER_POLICY_FILE": ""})
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.Equal(t, "", cfg.Classifier.PolicyFile)
+	})
+}
+
+func TestClearEnvForTestClearsClassifierPolicyFile(t *testing.T) {
+	t.Setenv("CLASSIFIER_POLICY_FILE", "/x/policy.json")
+	ClearEnvForTest(t)
+	assert.Empty(t, os.Getenv("CLASSIFIER_POLICY_FILE"), "CLASSIFIER_POLICY_FILE must be in loadedEnvVars")
+}

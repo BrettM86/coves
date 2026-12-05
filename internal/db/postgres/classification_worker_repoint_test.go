@@ -216,7 +216,7 @@ func TestClassificationWorkerRewriteDuringTheRequest(t *testing.T) {
 
 		assert.Equal(t, "classified", f.jobByID(t, newJobID).Status)
 		assert.Equal(t, []string{"bafy-cid-2"}, f.resultCIDs(t, postURI), "one result, scoring the new CID")
-		assert.Equal(t, []string{"Kelp forest survey", "Kelp forest survey\n\nDivers counted urchins"}, f.states(t),
+		assert.Equal(t, []string{"Community: Test Community\n\nKelp forest survey", "Community: Test Community\n\nKelp forest survey\n\nDivers counted urchins"}, f.states(t),
 			"the later run sends the rewritten content")
 	})
 }

@@ -279,6 +279,8 @@ type application struct {
 	// failures and is reported by classificationMetrics; set by
 	// buildClassifier.
 	classificationAutoLabelFailures *classification.AutoLabelFailureCounter
+	// classificationPolicy is the policy buildClassifier loads once and shares.
+	classificationPolicy classification.Policy
 	// classificationReview serves the admin review endpoints. It is built
 	// whether or not the classifier is enabled, so stored results stay
 	// reviewable while the worker is off.

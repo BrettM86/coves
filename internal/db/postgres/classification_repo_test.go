@@ -325,3 +325,73 @@ func TestClassificationStoreResultWaitsForErasure(t *testing.T) {
 	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM classification_jobs WHERE author_did = $1`, authorDID))
 	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM classification_results WHERE author_did = $1`, authorDID))
 }
+
+// TestClassificationLoadSubjectPopulatesCommunityAndRootPostContext pins that
+// LoadPostSubject populates Fields.CommunityName from communities.name, and
+// LoadCommentSubject populates CommunityName from the chain's community and
+// RootPostTitle from the comment's root post (handling NULL titles and missing
+// root posts cleanly).
+func TestClassificationLoadSubjectPopulatesCommunityAndRootPostContext(t *testing.T) {
+	f := newClassificationFixture(t, cloudflaretest.Canned(classificationCanned, classificationCannedInputTokens))
+	ctx := t.Context()
+
+	ownerDID := f.author(t, "clsctxowner")
+	authorDID := f.author(t, "clsctxauthor")
+	commenterDID := f.author(t, "clsctxcommenter")
+	communityDID := "did:plc:clsctxcommunity"
+	seedClassificationCommunity(t, f.db, communityDID, "tidepools.coves.social", ownerDID,
+		"tidepools", "Tide Pools", "Rock pools and coastal life.", "bafyclsctxcomm")
+
+	postURI := f.visiblePost(t, communityDID, authorDID, "3lclsctxpost1", "Harbor seals")
+	postSubject, err := f.repo.LoadPostSubject(ctx, postURI)
+	require.NoError(t, err)
+	assert.Equal(t, classification.VisibilityVisible, postSubject.Visibility)
+	assert.Equal(t, "tidepools", postSubject.Fields.CommunityName)
+	assert.Equal(t, "Harbor seals", postSubject.Fields.Title)
+
+	topCommentURI := seedClassificationComment(t, f.db, commenterDID, "3lclsctxcmt1", postURI, postURI, "Spotted two near the jetty.")
+	replyCommentURI := seedClassificationComment(t, f.db, commenterDID, "3lclsctxcmt2", postURI, topCommentURI, "Were they resting on the north rocks?")
+
+	for _, test := range []struct {
+		name string
+		uri  string
+		body string
+	}{
+		{name: "top-level comment", uri: topCommentURI, body: "Spotted two near the jetty."},
+		{name: "nested reply comment", uri: replyCommentURI, body: "Were they resting on the north rocks?"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			commentSubject, err := f.repo.LoadCommentSubject(ctx, test.uri)
+			require.NoError(t, err)
+			assert.Equal(t, classification.VisibilityVisible, commentSubject.Visibility)
+			assert.Equal(t, communityDID, commentSubject.CommunityDID)
+			assert.Equal(t, "tidepools", commentSubject.CommunityName)
+			assert.Equal(t, "Harbor seals", commentSubject.RootPostTitle)
+			assert.Equal(t, test.body, commentSubject.Body)
+		})
+	}
+
+	t.Run("comment on post with null title", func(t *testing.T) {
+		untitledPostURI := f.visiblePost(t, communityDID, authorDID, "3lclsctxpost2", "Temporary title")
+		_, err := f.db.ExecContext(ctx, `UPDATE posts SET title = NULL WHERE uri = $1`, untitledPostURI)
+		require.NoError(t, err)
+		commentURI := seedClassificationComment(t, f.db, commenterDID, "3lclsctxcmt3", untitledPostURI, untitledPostURI, "Reply to untitled post.")
+
+		commentSubject, err := f.repo.LoadCommentSubject(ctx, commentURI)
+		require.NoError(t, err)
+		assert.Equal(t, classification.VisibilityVisible, commentSubject.Visibility)
+		assert.Equal(t, "tidepools", commentSubject.CommunityName)
+		assert.Empty(t, commentSubject.RootPostTitle)
+	})
+
+	t.Run("comment whose root post is not indexed", func(t *testing.T) {
+		missingRootURI := "at://" + authorDID + "/social.coves.community.postv2/3lclsctxmissing"
+		orphanCommentURI := seedClassificationComment(t, f.db, commenterDID, "3lclsctxcmt4", missingRootURI, missingRootURI, "Early reply.")
+
+		commentSubject, err := f.repo.LoadCommentSubject(ctx, orphanCommentURI)
+		require.NoError(t, err)
+		assert.Equal(t, classification.VisibilityAwaitingAdmission, commentSubject.Visibility)
+		assert.Empty(t, commentSubject.CommunityName)
+		assert.Empty(t, commentSubject.RootPostTitle)
+	})
+}

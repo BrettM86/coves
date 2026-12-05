@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -134,7 +135,7 @@ func populatedPage() classification.ResultPage {
 				Subject: classification.SubjectView{
 					Visibility: classification.VisibilityAwaitingAdmission,
 					CurrentCID: "bafyreiscoredpost",
-					Post:       &classification.PostFields{Title: "Post title", Body: "Post body", ExternalURI: "https://example.com/article", ExternalTitle: "Article"},
+					Post:       &classification.PostFields{CommunityName: "gardening", Title: "Post title", Body: "Post body", ExternalURI: "https://example.com/article", ExternalTitle: "Article"},
 					Images:     []classification.ImageRef{{OwnerDID: "did:plc:author", CID: "bafkreiimage"}},
 				},
 			},
@@ -149,7 +150,7 @@ func populatedPage() classification.ResultPage {
 				Subject: classification.SubjectView{
 					Visibility: classification.VisibilityHidden,
 					Deleted:    true,
-					Comment:    &classification.CommentFields{Body: "Comment body"},
+					Comment:    &classification.CommentFields{CommunityName: "gardening", PostTitle: "Root post title", Body: "Comment body"},
 				},
 			},
 			{
@@ -185,13 +186,16 @@ type wireSubject struct {
 	Deleted    bool   `json:"deleted"`
 	CurrentCID string `json:"currentCid"`
 	Post       *struct {
+		CommunityName string `json:"communityName"`
 		Title         string `json:"title"`
 		Body          string `json:"body"`
 		ExternalURI   string `json:"externalUri"`
 		ExternalTitle string `json:"externalTitle"`
 	} `json:"post"`
 	Comment *struct {
-		Body string `json:"body"`
+		CommunityName string `json:"communityName"`
+		PostTitle     string `json:"postTitle"`
+		Body          string `json:"body"`
 	} `json:"comment"`
 	Community *struct {
 		Name        string `json:"name"`
@@ -260,6 +264,7 @@ func TestListResultsHandlerOutput(t *testing.T) {
 	assert.False(t, post.Subject.Deleted)
 	assert.Equal(t, "bafyreiscoredpost", post.Subject.CurrentCID)
 	if assert.NotNil(t, post.Subject.Post) {
+		assert.Equal(t, "gardening", post.Subject.Post.CommunityName, "reviewers see the community the classifier scored the post in")
 		assert.Equal(t, "Post title", post.Subject.Post.Title)
 		assert.Equal(t, "Post body", post.Subject.Post.Body)
 		assert.Equal(t, "https://example.com/article", post.Subject.Post.ExternalURI)
@@ -276,6 +281,8 @@ func TestListResultsHandlerOutput(t *testing.T) {
 	assert.True(t, comment.Subject.Deleted)
 	assert.Nil(t, comment.Subject.Post)
 	if assert.NotNil(t, comment.Subject.Comment) {
+		assert.Equal(t, "gardening", comment.Subject.Comment.CommunityName, "reviewers see the community the classifier scored the comment in")
+		assert.Equal(t, "Root post title", comment.Subject.Comment.PostTitle, "reviewers see the root post title the classifier scored the comment with")
 		assert.Equal(t, "Comment body", comment.Subject.Comment.Body)
 	}
 	results, ok := generic["results"].([]any)
@@ -284,6 +291,10 @@ func TestListResultsHandlerOutput(t *testing.T) {
 	commentSubject, ok := results[1].(map[string]any)["subject"].(map[string]any)
 	require.True(t, ok)
 	assert.NotContains(t, commentSubject, "currentCid", "a deleted subject has no current CID")
+	postSubject, ok := results[0].(map[string]any)["subject"].(map[string]any)
+	require.True(t, ok)
+	requireLexiconDefinesKeys(t, listLexiconProperties(t, "postFields"), postSubject["post"])
+	requireLexiconDefinesKeys(t, listLexiconProperties(t, "commentFields"), commentSubject["comment"])
 
 	community := output.Results[2]
 	assert.Equal(t, "community", community.SubjectKind)
@@ -295,6 +306,60 @@ func TestListResultsHandlerOutput(t *testing.T) {
 		assert.Equal(t, "gardening", community.Subject.Community.Name)
 		assert.Equal(t, "Gardening", community.Subject.Community.DisplayName)
 		assert.Equal(t, "Plants", community.Subject.Community.Description)
+	}
+}
+
+// TestListResultsHandlerOmitsEmptyContext leaves communityName and postTitle
+// out of the post and comment subjects when the subject view has no value.
+func TestListResultsHandlerOmitsEmptyContext(t *testing.T) {
+	page := populatedPage()
+	page.Results[0].Subject.Post = &classification.PostFields{Title: "Post title", Body: "Post body"}
+	page.Results[1].Subject.Comment = &classification.CommentFields{Body: "Comment body"}
+	service := &reviewServiceFake{page: page}
+	response := serve(classificationadmin.NewListResultsHandler(service), listRequest(url.Values{}))
+	generic := requireLexiconOutput(t, response, listNSID)
+
+	results, ok := generic["results"].([]any)
+	require.True(t, ok)
+	require.Len(t, results, 3)
+	postFields, ok := results[0].(map[string]any)["subject"].(map[string]any)["post"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Post title", postFields["title"])
+	assert.NotContains(t, postFields, "communityName")
+	commentFields, ok := results[1].(map[string]any)["subject"].(map[string]any)["comment"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Comment body", commentFields["body"])
+	assert.NotContains(t, commentFields, "communityName")
+	assert.NotContains(t, commentFields, "postTitle")
+}
+
+// listLexiconProperties returns the property names the listClassificationResults
+// lexicon declares for one of its object definitions. Lexicon validation
+// accepts undeclared fields, so this keeps the handler from emitting fields
+// the published schema does not describe.
+func listLexiconProperties(t *testing.T, def string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile("../../../atproto/lexicon/social/coves/moderation/listClassificationResults.json")
+	require.NoError(t, err)
+	var document struct {
+		Defs map[string]struct {
+			Properties map[string]any `json:"properties"`
+		} `json:"defs"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &document))
+	definition, ok := document.Defs[def]
+	require.True(t, ok, "lexicon has no %s definition", def)
+	return definition.Properties
+}
+
+// requireLexiconDefinesKeys asserts every key of a served JSON object is a
+// property its lexicon definition declares.
+func requireLexiconDefinesKeys(t *testing.T, properties map[string]any, served any) {
+	t.Helper()
+	object, ok := served.(map[string]any)
+	require.True(t, ok, "served value is not an object: %v", served)
+	for key := range object {
+		assert.Contains(t, properties, key, "lexicon must declare served field %q", key)
 	}
 }
 

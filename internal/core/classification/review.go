@@ -19,9 +19,6 @@ var (
 	ErrUnreviewable   = errors.New("classification result is not reviewable")
 )
 
-// CommentFields are the classified fields of a comment.
-type CommentFields struct{ Body string }
-
 // SubjectView is a classified subject as the worker would load it now.
 type SubjectView struct {
 	Visibility SubjectVisibility

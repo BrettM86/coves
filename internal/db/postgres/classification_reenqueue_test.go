@@ -119,7 +119,7 @@ func newReenqueueService(db *sql.DB, evaluation classification.Evaluation) *clas
 // first (B6).
 func TestClassificationSummaryWindowFilteringAndEvents(t *testing.T) {
 	db := testkit.DB(t)
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
 	clock := &classificationClock{now: classificationT0}
 	service := classification.NewSummaryService(NewClassificationSummaryRepository(db), policy, clock.Now)
@@ -148,8 +148,8 @@ func TestClassificationSummaryWindowFilteringAndEvents(t *testing.T) {
 
 	now := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
 	day := 24 * time.Hour
-	above := map[string]float64{"spam_scam": 0.9}
-	below := map[string]float64{"spam_scam": 0.1}
+	above := map[string]float64{"fraud_scam": 0.9}
+	below := map[string]float64{"fraud_scam": 0.1}
 	for _, seed := range []classificationResultSeed{
 		p1.result("p1", above, now.Add(-2*day)),
 		p2.result("p2", below, now.Add(-3*day)),
@@ -162,10 +162,10 @@ func TestClassificationSummaryWindowFilteringAndEvents(t *testing.T) {
 		// earlier result answers it.
 		p7.result("p7answer", above, now.Add(-6*day)),
 		p7.result("p7nokey", map[string]float64{"hate_harassment": 0.2}, now.Add(-day)),
-		c1.result("c1", map[string]float64{"spam_scam": 0.8}, now.Add(-day)),
+		c1.result("c1", map[string]float64{"fraud_scam": 0.8}, now.Add(-day)),
 		c2.result("c2", map[string]float64{"hate_harassment": 0.9}, now.Add(-day)),
 		c3.result("c3", above, now.Add(-9*day)),
-		c4.result("c4", map[string]float64{"spam_scam": 0.5}, now.Add(-day)),
+		c4.result("c4", map[string]float64{"fraud_scam": 0.5}, now.Add(-day)),
 		communityKind.result("community", above, now.Add(-day)),
 		postB.result("pb", above, now.Add(-day)),
 		commentB.result("cb", above, now.Add(-day)),
@@ -178,12 +178,12 @@ func TestClassificationSummaryWindowFilteringAndEvents(t *testing.T) {
 	seedFlagEvent(t, db, communityB, false, true, time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC), true)
 
 	summary, err := service.Summary(context.Background(), classification.SummaryRequest{
-		CommunityDID: communityA, Question: "spam_scam", MinProbability: 0.5,
+		CommunityDID: communityA, Question: "fraud_scam", MinProbability: 0.5,
 	})
 	require.NoError(t, err)
 
 	assert.Equal(t, communityA, summary.CommunityDID)
-	assert.Equal(t, "spam_scam", summary.Question)
+	assert.Equal(t, "fraud_scam", summary.Question)
 	assert.Equal(t, 0.5, summary.MinProbability)
 	assert.Equal(t, time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC), summary.Since.UTC())
 	assert.Equal(t, time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), summary.Until.UTC())
@@ -207,7 +207,7 @@ func TestClassificationSummaryWindowFilteringAndEvents(t *testing.T) {
 	t.Run("unknown community", func(t *testing.T) {
 		unknownDID := "did:plc:clssumunknowncommunity"
 		_, err := service.Summary(context.Background(), classification.SummaryRequest{
-			CommunityDID: unknownDID, Question: "spam_scam", MinProbability: 0.5,
+			CommunityDID: unknownDID, Question: "fraud_scam", MinProbability: 0.5,
 		})
 		require.ErrorIs(t, err, classification.ErrCommunityNotFound)
 		assert.NotContains(t, err.Error(), unknownDID, "a logged summary error never carries the community DID")

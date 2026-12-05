@@ -49,15 +49,15 @@ const (
 var (
 	classificationBatchOne = map[string]float64{
 		"sexual_explicit": 0.61, "sexual_suggestive": 0.12, "sexual_minors": 0.03,
-		"graphic_violence": 0.04, "hate_harassment": 0.25, "spam_scam": 0.06,
+		"graphic_violence": 0.04, "hate_harassment": 0.25, "fraud_scam": 0.06, "commercial_spam": 0.07,
 	}
 	classificationBatchTwo = map[string]float64{
 		"sexual_explicit": 0.11, "sexual_suggestive": 0.72, "sexual_minors": 0.02,
-		"graphic_violence": 0.44, "hate_harassment": 0.05, "spam_scam": 0.16,
+		"graphic_violence": 0.44, "hate_harassment": 0.05, "fraud_scam": 0.16, "commercial_spam": 0.07,
 	}
 	classificationBatchThree = map[string]float64{
 		"sexual_explicit": 0.21, "sexual_suggestive": 0.32, "sexual_minors": 0.09,
-		"graphic_violence": 0.14, "hate_harassment": 0.55, "spam_scam": 0.86,
+		"graphic_violence": 0.14, "hate_harassment": 0.55, "fraud_scam": 0.86, "commercial_spam": 0.07,
 	}
 )
 
@@ -375,7 +375,7 @@ func TestClassificationWorkerSkipsBlockedAndUnreferencedImages(t *testing.T) {
 			wantImagesUsage: 1,
 			wantProbabilities: map[string]float64{
 				"sexual_explicit": 0.01, "sexual_suggestive": 0.02, "sexual_minors": 0.03,
-				"graphic_violence": 0.04, "hate_harassment": 0.05, "spam_scam": 0.06,
+				"graphic_violence": 0.04, "hate_harassment": 0.05, "fraud_scam": 0.06, "commercial_spam": 0.07,
 			},
 		},
 		{
@@ -392,7 +392,7 @@ func TestClassificationWorkerSkipsBlockedAndUnreferencedImages(t *testing.T) {
 			wantTextUsage: 1,
 			wantProbabilities: map[string]float64{
 				"sexual_explicit": 0.01, "sexual_suggestive": 0.02,
-				"graphic_violence": 0.04, "hate_harassment": 0.05, "spam_scam": 0.06,
+				"graphic_violence": 0.04, "hate_harassment": 0.05, "fraud_scam": 0.06, "commercial_spam": 0.07,
 			},
 		},
 		{
@@ -408,7 +408,7 @@ func TestClassificationWorkerSkipsBlockedAndUnreferencedImages(t *testing.T) {
 			wantTextUsage: 1,
 			wantProbabilities: map[string]float64{
 				"sexual_explicit": 0.01, "sexual_suggestive": 0.02,
-				"graphic_violence": 0.04, "hate_harassment": 0.05, "spam_scam": 0.06,
+				"graphic_violence": 0.04, "hate_harassment": 0.05, "fraud_scam": 0.06, "commercial_spam": 0.07,
 			},
 		},
 	} {
@@ -425,7 +425,7 @@ func TestClassificationWorkerSkipsBlockedAndUnreferencedImages(t *testing.T) {
 			f.run(t, worker, classificationT0)
 
 			assert.Equal(t, []classificationSentRequest{{
-				URL: row.wantURL, State: "Kelp forest at dawn", HasImages: row.wantHasImages, Widths: row.wantWidths,
+				URL: row.wantURL, State: "Community: Test Community\n\nKelp forest at dawn", HasImages: row.wantHasImages, Widths: row.wantWidths,
 			}}, f.sent(t))
 			assert.Equal(t, "classified", f.job(t, postURI).Status)
 			assert.Equal(t, classificationResultRow{
@@ -475,7 +475,7 @@ func (f *classificationFixture) seedNineImagePost(t *testing.T, pds *classificat
 
 // nineImagePostText is the classified text of seedNineImagePost's post:
 // title, body, link title and link URI.
-const nineImagePostText = "Tidepool survey of nine coves\n\nCounting anemones at low tide\n\nAnemone census results\n\nhttps://example.com/anemone-census"
+const nineImagePostText = "Community: Test Community\n\nTidepool survey of nine coves\n\nCounting anemones at low tide\n\nAnemone census results\n\nhttps://example.com/anemone-census"
 
 // TestClassificationWorkerTakesTheMaximumAcrossImageBatches: nine images go
 // out as batches of four, four and one, each with the whole text including
@@ -502,7 +502,7 @@ func TestClassificationWorkerTakesTheMaximumAcrossImageBatches(t *testing.T) {
 		ModelID: "@cf/cloudflare/clef",
 		Probabilities: map[string]float64{
 			"sexual_explicit": 0.61, "sexual_suggestive": 0.72, "sexual_minors": 0.09,
-			"graphic_violence": 0.44, "hate_harassment": 0.55, "spam_scam": 0.86,
+			"graphic_violence": 0.44, "hate_harassment": 0.55, "fraud_scam": 0.86, "commercial_spam": 0.07,
 		},
 		ImagesSent:    9,
 		ImagesSkipped: 0,
@@ -557,7 +557,7 @@ func TestClassificationWorkerContinuesImageBatchesAfterTheDailyCap(t *testing.T)
 		ModelID: "@cf/cloudflare/clef",
 		Probabilities: map[string]float64{
 			"sexual_explicit": 0.61, "sexual_suggestive": 0.72, "sexual_minors": 0.09,
-			"graphic_violence": 0.44, "hate_harassment": 0.55, "spam_scam": 0.86,
+			"graphic_violence": 0.44, "hate_harassment": 0.55, "fraud_scam": 0.86, "commercial_spam": 0.07,
 		},
 		ImagesSent:    8,
 		ImagesSkipped: 1,
@@ -590,8 +590,8 @@ func TestClassificationWorkerRetriesOnlyTheUnfinishedImageBatch(t *testing.T) {
 	f.run(t, worker, classificationT0)
 
 	assert.Equal(t, []classificationSentRequest{
-		{URL: classificationImageModelURL, State: "Sea star recovery", HasImages: true, Widths: []int{401, 402, 403, 404}},
-		{URL: classificationImageModelURL, State: "Sea star recovery", HasImages: true, Widths: []int{405}},
+		{URL: classificationImageModelURL, State: "Community: Test Community\n\nSea star recovery", HasImages: true, Widths: []int{401, 402, 403, 404}},
+		{URL: classificationImageModelURL, State: "Community: Test Community\n\nSea star recovery", HasImages: true, Widths: []int{405}},
 	}, f.sent(t))
 	failed := f.job(t, postURI)
 	assert.Equal(t, "retrying", failed.Status)
@@ -605,14 +605,14 @@ func TestClassificationWorkerRetriesOnlyTheUnfinishedImageBatch(t *testing.T) {
 	sent := f.sent(t)
 	require.Len(t, sent, 3, "the retry sends one request")
 	assert.Equal(t, classificationSentRequest{
-		URL: classificationImageModelURL, State: "Sea star recovery", HasImages: true, Widths: []int{405},
+		URL: classificationImageModelURL, State: "Community: Test Community\n\nSea star recovery", HasImages: true, Widths: []int{405},
 	}, sent[2], "the retry carries only the unfinished batch")
 	assert.Equal(t, "classified", f.job(t, postURI).Status)
 	assert.Equal(t, classificationResultRow{
 		ModelID: "@cf/cloudflare/clef",
 		Probabilities: map[string]float64{
 			"sexual_explicit": 0.61, "sexual_suggestive": 0.72, "sexual_minors": 0.03,
-			"graphic_violence": 0.44, "hate_harassment": 0.25, "spam_scam": 0.16,
+			"graphic_violence": 0.44, "hate_harassment": 0.25, "fraud_scam": 0.16, "commercial_spam": 0.07,
 		},
 		ImagesSent:    5,
 		ImagesSkipped: 0,
@@ -715,7 +715,7 @@ func TestClassificationWorkerFinalFailureStoresAPartialResult(t *testing.T) {
 // classificationBatchOne's.
 var partialSpamAnswer = map[string]float64{
 	"sexual_explicit": 0.22, "sexual_suggestive": 0.47, "sexual_minors": 0.08,
-	"graphic_violence": 0.39, "hate_harassment": 0.14, "spam_scam": 0.81,
+	"graphic_violence": 0.39, "hate_harassment": 0.14, "fraud_scam": 0.81, "commercial_spam": 0.07,
 }
 
 // TestClassificationWorkerFinalFailureAggregatesEveryAnsweredBatch: a
@@ -745,7 +745,7 @@ func TestClassificationWorkerFinalFailureAggregatesEveryAnsweredBatch(t *testing
 		ModelID: "@cf/cloudflare/clef",
 		Probabilities: map[string]float64{
 			"sexual_explicit": 0.61, "sexual_suggestive": 0.47, "sexual_minors": 0.08,
-			"graphic_violence": 0.39, "hate_harassment": 0.25, "spam_scam": 0.81,
+			"graphic_violence": 0.39, "hate_harassment": 0.25, "fraud_scam": 0.81, "commercial_spam": 0.07,
 		},
 		ImagesSent:    8,
 		ImagesSkipped: 1,
@@ -755,7 +755,7 @@ func TestClassificationWorkerFinalFailureAggregatesEveryAnsweredBatch(t *testing
 	alerts := f.scoreAlerts(t)
 	require.Len(t, alerts, 1, "the second batch's spam alert is raised")
 	assert.Equal(t, result.ID, alerts[0].ResultID)
-	assert.Equal(t, "spam_scam", alerts[0].QuestionKey)
+	assert.Equal(t, "fraud_scam", alerts[0].QuestionKey)
 	assert.Equal(t, 1, f.logs.countCode("partial_result_stored"), "the partial result is logged once")
 }
 
@@ -827,7 +827,7 @@ func TestClassificationWorkerRevivedPartialJobReplacesItsResult(t *testing.T) {
 		ModelID: "@cf/cloudflare/clef",
 		Probabilities: map[string]float64{
 			"sexual_explicit": 0.61, "sexual_suggestive": 0.12, "sexual_minors": 0.4,
-			"graphic_violence": 0.04, "hate_harassment": 0.25, "spam_scam": 0.7,
+			"graphic_violence": 0.04, "hate_harassment": 0.25, "fraud_scam": 0.7, "commercial_spam": 0.07,
 		},
 		ImagesSent:    8,
 		ImagesSkipped: 0,
@@ -838,7 +838,7 @@ func TestClassificationWorkerRevivedPartialJobReplacesItsResult(t *testing.T) {
 	for _, alert := range f.scoreAlerts(t) {
 		questions = append(questions, alert.QuestionKey)
 	}
-	assert.Equal(t, []string{"sexual_minors", "spam_scam"}, questions,
+	assert.Equal(t, []string{"fraud_scam", "sexual_minors"}, questions,
 		"the minors alert is not raised twice and the new spam alert is raised")
 }
 
@@ -885,7 +885,7 @@ func TestClassificationWorkerStoresASkippedOnlyImageBatch(t *testing.T) {
 		ModelID: "@cf/cloudflare/clef",
 		Probabilities: map[string]float64{
 			"sexual_explicit": 0.61, "sexual_suggestive": 0.32, "sexual_minors": 0.09,
-			"graphic_violence": 0.14, "hate_harassment": 0.55, "spam_scam": 0.86,
+			"graphic_violence": 0.14, "hate_harassment": 0.55, "fraud_scam": 0.86, "commercial_spam": 0.07,
 		},
 		ImagesSent:    5,
 		ImagesSkipped: 4,
@@ -945,7 +945,7 @@ func TestClassificationWorkerRechecksBeforeEachImageBatch(t *testing.T) {
 			f.run(t, worker, classificationT0)
 
 			assert.Equal(t, []classificationSentRequest{
-				{URL: classificationImageModelURL, State: "Limpet migration", HasImages: true, Widths: []int{501, 502, 503, 504}},
+				{URL: classificationImageModelURL, State: "Community: Test Community\n\nLimpet migration", HasImages: true, Widths: []int{501, 502, 503, 504}},
 			}, f.sent(t), "only the first batch is sent")
 			closed := f.job(t, postURI)
 			assert.Equal(t, "closed", closed.Status)
@@ -1001,8 +1001,8 @@ func TestClassificationWorkerKeepsAnImageJobRepointedBetweenBatches(t *testing.T
 	f.run(t, worker, classificationT0)
 
 	assert.Equal(t, []classificationSentRequest{
-		{URL: classificationImageModelURL, State: "Limpet migration", HasImages: true, Widths: []int{501, 502, 503, 504}},
-		{URL: classificationImageModelURL, State: "Limpet migration", HasImages: true, Widths: []int{505}},
+		{URL: classificationImageModelURL, State: "Community: Test Community\n\nLimpet migration", HasImages: true, Widths: []int{501, 502, 503, 504}},
+		{URL: classificationImageModelURL, State: "Community: Test Community\n\nLimpet migration", HasImages: true, Widths: []int{505}},
 	}, f.sent(t), "the later run sends only the second batch")
 	classified := f.jobByID(t, jobID)
 	assert.Equal(t, "classified", classified.Status, "the released job is classified by the next run, without waiting out the lease")
@@ -1048,7 +1048,7 @@ func TestClassificationWorkerSendsCommentAndCommunityImages(t *testing.T) {
 				f.enqueueComment(t, commentURI, classificationT0)
 				return commentURI
 			},
-			wantState:  "Barnacle close-up reply",
+			wantState:  "Community: Test Community\n\nPost title: Visible root heron\n\nBarnacle close-up reply",
 			wantWidths: []int{601},
 			wantSent:   1,
 		},
@@ -1076,7 +1076,7 @@ func TestClassificationWorkerSendsCommentAndCommunityImages(t *testing.T) {
 				f.enqueue(t, postURI, classificationT0)
 				return postURI
 			},
-			wantState:  "Legacy kelp holdfast",
+			wantState:  "Community: Test Community\n\nLegacy kelp holdfast",
 			wantWidths: []int{621},
 			wantSent:   1,
 		},
@@ -1097,7 +1097,7 @@ func TestClassificationWorkerSendsCommentAndCommunityImages(t *testing.T) {
 				ModelID: "@cf/cloudflare/clef",
 				Probabilities: map[string]float64{
 					"sexual_explicit": 0.01, "sexual_suggestive": 0.02, "sexual_minors": 0.03,
-					"graphic_violence": 0.04, "hate_harassment": 0.05, "spam_scam": 0.06,
+					"graphic_violence": 0.04, "hate_harassment": 0.05, "fraud_scam": 0.06, "commercial_spam": 0.07,
 				},
 				ImagesSent:    row.wantSent,
 				ImagesSkipped: 0,

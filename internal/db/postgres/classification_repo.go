@@ -388,8 +388,10 @@ func (r *ClassificationRepository) ClaimDue(ctx context.Context, evaluation clas
 // acceptance pinned to another CID, no admission row for a postv2) awaits
 // admission.
 var classificationPostSubjectQuery = fmt.Sprintf(`
-		SELECT p.cid, p.title, p.content, COALESCE(p.embed::text, ''), p.author_did, p.community_did, %s
+		SELECT p.cid, p.title, p.content, COALESCE(p.embed::text, ''), p.author_did, p.community_did,
+			COALESCE(cm.name, ''), %s
 		FROM posts p%s
+		LEFT JOIN communities cm ON cm.did = p.community_did
 		WHERE p.uri = $1`, classificationPostVisibilitySQL, classificationPostAdmissionJoin)
 
 // classificationPostAdmissionJoin joins a post p to its admission row a, which
@@ -439,6 +441,8 @@ var classificationCommentSubjectQuery = func() string {
 	}
 	return fmt.Sprintf(`
 		SELECT c.cid, c.content, c.commenter_did, COALESCE(c.embed::text, ''), subject_posts.chain_community,
+			COALESCE((SELECT cm.name FROM communities cm WHERE cm.did = subject_posts.chain_community), ''),
+			COALESCE((SELECT root_post.title FROM posts root_post WHERE root_post.uri = c.root_uri), ''),
 			CASE
 				WHEN c.deleted_at IS NOT NULL
 					OR EXISTS (SELECT 1 FROM deleted_accounts erased WHERE erased.did = c.commenter_did)
@@ -500,10 +504,11 @@ func (r *ClassificationRepository) LoadPostSubject(ctx context.Context, subjectU
 		title, body             sql.NullString
 		embedJSON               string
 		authorDID, communityDID string
+		communityName           string
 		visibility              string
 	)
 	err := r.db.QueryRowContext(ctx, classificationPostSubjectQuery, subjectURI, r.instanceDID).
-		Scan(&subject.CID, &title, &body, &embedJSON, &authorDID, &communityDID, &visibility)
+		Scan(&subject.CID, &title, &body, &embedJSON, &authorDID, &communityDID, &communityName, &visibility)
 	if errors.Is(err, sql.ErrNoRows) {
 		return classification.PostSubject{Visibility: classification.VisibilityMissing}, nil
 	}
@@ -512,6 +517,7 @@ func (r *ClassificationRepository) LoadPostSubject(ctx context.Context, subjectU
 	}
 	subject.Visibility = classification.SubjectVisibility(visibility)
 	subject.Fields = classification.PostFieldsFromRecord(nullStringPointer(title), nullStringPointer(body), embedJSON)
+	subject.Fields.CommunityName = communityName
 	imageOwnerDID := communityDID
 	if posts.CollectionOfPostURI(subjectURI) == posts.PostV2Collection {
 		imageOwnerDID = authorDID
@@ -531,7 +537,7 @@ func (r *ClassificationRepository) LoadCommentSubject(ctx context.Context, subje
 		visibility              string
 	)
 	err := r.db.QueryRowContext(ctx, classificationCommentSubjectQuery, subjectURI, r.instanceDID).
-		Scan(&subject.CID, &subject.Body, &commenterDID, &embedJSON, &communityDID, &visibility)
+		Scan(&subject.CID, &subject.Body, &commenterDID, &embedJSON, &communityDID, &subject.CommunityName, &subject.RootPostTitle, &visibility)
 	if errors.Is(err, sql.ErrNoRows) {
 		return classification.CommentSubject{Visibility: classification.VisibilityMissing}, nil
 	}

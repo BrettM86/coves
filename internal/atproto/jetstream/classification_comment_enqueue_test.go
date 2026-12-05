@@ -131,9 +131,9 @@ func TestClassificationAcceptance_CommentIsDeferredUntilRootAdmittedThenClassifi
 		f.runWorker(t, f.worker)
 		assert.Equal(t, "classified", f.jobStatus(t, commentURI, commentCID), "the root's admission re-arms the comment")
 		assert.ElementsMatch(t, []string{
-			"Otter census\n\nCounted nine otters at the pier",
-			"Nine seems low for this time of year",
-		}, f.states(t), "the comment's request carries its body alone")
+			"Community: Bridged Test Community\n\nOtter census\n\nCounted nine otters at the pier",
+			"Community: Bridged Test Community\n\nPost title: Otter census\n\nNine seems low for this time of year",
+		}, f.states(t), "the comment's request carries community, root post title, and body")
 		assert.Equal(t, []clsResult{{
 			SubjectKind:  "comment",
 			SubjectCID:   "bafyclscmtpendingcomment",
@@ -167,10 +167,10 @@ func TestClassificationAcceptance_CommentIsDeferredUntilRootAdmittedThenClassifi
 		f.runWorker(t, f.worker)
 		assert.Equal(t, "classified", f.jobStatus(t, commentURI, commentCID), "the root's re-acceptance re-arms the comment")
 		assert.ElementsMatch(t, []string{
-			"Heron nest\n\nThe heron returned to the old nest",
-			"Heron nest\n\nTwo heron chicks hatched this week",
-			"Lovely news about the chicks",
-		}, f.states(t), "the comment's request carries its body alone")
+			"Community: Bridged Test Community\n\nHeron nest\n\nThe heron returned to the old nest",
+			"Community: Bridged Test Community\n\nHeron nest\n\nTwo heron chicks hatched this week",
+			"Community: Bridged Test Community\n\nPost title: Heron nest\n\nLovely news about the chicks",
+		}, f.states(t), "the comment's request carries community, root post title, and body")
 		assert.Equal(t, []clsResult{{
 			SubjectKind:  "comment",
 			SubjectCID:   "bafyclscmtreacceptcomment",
@@ -198,9 +198,9 @@ func TestClassificationAcceptance_CommentIsDeferredUntilRootAdmittedThenClassifi
 		f.runWorker(t, f.newWorker(func() time.Time { return time.Now().Add(11 * time.Minute) }))
 		assert.Equal(t, "classified", f.jobStatus(t, commentURI, commentCID), "after the deferral the comment is classified")
 		assert.ElementsMatch(t, []string{
-			"Kelp forest\n\nThe kelp grew a metre in a month",
-			"First to the kelp thread",
-		}, f.states(t), "the comment's request carries its body alone")
+			"Community: Bridged Test Community\n\nKelp forest\n\nThe kelp grew a metre in a month",
+			"Community: Bridged Test Community\n\nPost title: Kelp forest\n\nFirst to the kelp thread",
+		}, f.states(t), "the comment's request carries community, root post title, and body")
 		assert.Equal(t, []clsResult{{
 			SubjectKind:  "comment",
 			SubjectCID:   "bafyclscmtearlycomment",
@@ -354,8 +354,8 @@ func TestClassificationEnqueue_Comment(t *testing.T) {
 		assert.Equal(t, "", f.jobStatus(t, commentURI, cidA), "no job is left at the old CID")
 		assert.Equal(t, "classified", f.jobStatus(t, commentURI, cidB))
 		assert.ElementsMatch(t, []string{
-			"Crab moult\n\nShore crabs shed their shells",
-			"Found three shells today",
+			"Community: Bridged Test Community\n\nCrab moult\n\nShore crabs shed their shells",
+			"Community: Bridged Test Community\n\nPost title: Crab moult\n\nFound three shells today",
 		}, f.states(t))
 	})
 

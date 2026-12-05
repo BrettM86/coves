@@ -481,7 +481,8 @@ var textOnlyQuestionKeys = []string{
 	"sexual_suggestive",
 	"graphic_violence",
 	"hate_harassment",
-	"spam_scam",
+	"fraud_scam",
+	"commercial_spam",
 }
 
 // imageQuestionKeys are the current policy's questions asked of a request
@@ -492,14 +493,15 @@ var imageQuestionKeys = []string{
 	"sexual_minors",
 	"graphic_violence",
 	"hate_harassment",
-	"spam_scam",
+	"fraud_scam",
+	"commercial_spam",
 }
 
 // newCurrentPolicyWorker returns a test worker that asks the current
 // policy's questions.
 func newCurrentPolicyWorker(t *testing.T, repo classification.Repository, classifier classification.Classifier, opts ...classification.WorkerOption) *classification.Worker {
 	t.Helper()
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
 	return newPolicyWorker(repo, classifier, time.Now, policy, func(*classification.WorkerConfig) {}, opts...)
 }
@@ -520,7 +522,8 @@ func TestWorkerRunOnce_PostWithoutImagesIsNotAskedSexualMinors(t *testing.T) {
 		"sexual_suggestive": 0.9,
 		"graphic_violence":  0.9,
 		"hate_harassment":   0.9,
-		"spam_scam":         0.9,
+		"fraud_scam":        0.9,
+		"commercial_spam":   0.9,
 	}, repo.results[0].Probabilities)
 }
 

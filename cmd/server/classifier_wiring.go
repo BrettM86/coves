@@ -38,13 +38,21 @@ const (
 // nothing and no worker runs.
 func (a *application) buildClassifier() error {
 	cfg := a.cfg.Classifier
+	// The review and operations services use the policy whether or not the
+	// classifier is enabled, so it is loaded first.
+	policy, err := classification.LoadPolicy(cfg.PolicyFile)
+	if err != nil {
+		return fmt.Errorf("content classifier: %w", err)
+	}
+	a.classificationPolicy = policy
 	if !cfg.Enabled {
 		slog.Info("content classifier disabled", "enable_with", "CLASSIFIER_ENABLED=true")
 		return nil
 	}
-	policy, err := classification.LoadPolicy()
-	if err != nil {
-		return fmt.Errorf("content classifier: %w", err)
+	if cfg.AutoLabelEnabled {
+		if err := requireAutoLabelQuestions(policy); err != nil {
+			return fmt.Errorf("content classifier: %w", err)
+		}
 	}
 	scoreAlerts, err := classification.ParseScoreAlerts(cfg.ScoreAlerts, policy)
 	if err != nil {
@@ -128,14 +136,30 @@ func (a *application) buildClassifier() error {
 	return nil
 }
 
+// requireAutoLabelQuestions returns an error naming the first question the
+// automatic nsfw label rule reads that policy does not ask. Without it a
+// policy file missing one would silently stop automatic labelling.
+func requireAutoLabelQuestions(policy classification.Policy) error {
+	asked := make(map[string]bool, len(policy.Questions))
+	for _, question := range policy.Questions {
+		asked[question.Key] = true
+	}
+	for _, key := range []string{classification.QuestionSexualExplicit, classification.QuestionSexualSuggestive} {
+		if !asked[key] {
+			return fmt.Errorf("CLASSIFIER_AUTO_LABEL_ENABLED needs policy %s to ask %s", policy.Version, key)
+		}
+	}
+	return nil
+}
+
 // buildClassificationReview builds the admin review service over the stored
 // results and verdicts, with the current policy so a precision report lists
 // its questions even before anything is verdicted. It does not depend on
 // CLASSIFIER_ENABLED.
 func (a *application) buildClassificationReview() error {
-	policy, err := classification.LoadPolicy()
-	if err != nil {
-		return fmt.Errorf("content classifier review: %w", err)
+	policy := a.classificationPolicy
+	if policy.Version == "" {
+		return errors.New("buildClassificationReview: classification policy not loaded; buildClassifier must run first")
 	}
 	a.classificationReview = classification.NewReviewService(
 		postgresRepo.NewClassificationReviewRepository(a.db, a.cfg.Instance.DID), policy, time.Now)
@@ -148,9 +172,9 @@ func (a *application) buildClassificationReview() error {
 // evaluation and refuses every request with ErrClassifierNotConfigured; the
 // summary reads only stored results and flag events.
 func (a *application) buildClassificationOperations() error {
-	policy, err := classification.LoadPolicy()
-	if err != nil {
-		return fmt.Errorf("content classifier operations: %w", err)
+	policy := a.classificationPolicy
+	if policy.Version == "" {
+		return errors.New("buildClassificationOperations: classification policy not loaded; buildClassifier must run first")
 	}
 	var evaluation *classification.Evaluation
 	if a.classificationRepo != nil {

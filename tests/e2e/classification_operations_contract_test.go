@@ -52,7 +52,7 @@ func TestClassificationOperationsAPIContract(t *testing.T) {
 	}
 	summaryParams := url.Values{
 		"community":      {community.DID},
-		"question":       {"spam_scam"},
+		"question":       {"fraud_scam"},
 		"minProbability": {"500000"},
 	}
 

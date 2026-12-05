@@ -324,9 +324,14 @@ services:
       CLASSIFIER_IMAGE_MAX_AGE_DAYS: ${CLASSIFIER_IMAGE_MAX_AGE_DAYS:-0}
       CLASSIFIER_AUTO_LABEL_ENABLED: ${CLASSIFIER_AUTO_LABEL_ENABLED:-false}
       CLASSIFIER_CLOSED_JOB_RETENTION_DAYS: ${CLASSIFIER_CLOSED_JOB_RETENTION_DAYS:-30}
+      # Private classifier wording, kept out of the open-source repo. Startup
+      # fails if the file is missing; it is mounted read-only below.
+      CLASSIFIER_POLICY_FILE: ${CLASSIFIER_POLICY_FILE:-/etc/coves/classifier-policy/policy.json}
     volumes:
       # Image proxy cache (persistent across container restarts)
       - imageproxy-cache:/var/cache/coves/images
+      # Private classifier policy, outside /opt/coves (the build context)
+      - /opt/coves-private/classifier-policy:/etc/coves/classifier-policy:ro
     networks:
       - coves-internal
     depends_on:

@@ -26,7 +26,7 @@ import (
 // scoreAlertMinorsAndSpam are the thresholds the suites run with.
 var scoreAlertMinorsAndSpam = []classification.ScoreAlertThreshold{
 	{QuestionKey: "sexual_minors", Threshold: 0.3},
-	{QuestionKey: "spam_scam", Threshold: 0.5},
+	{QuestionKey: "fraud_scam", Threshold: 0.5},
 }
 
 // scoreAlertProbabilities is a full answer whose sexual_minors and
@@ -38,7 +38,8 @@ func scoreAlertProbabilities(minors, spam float64) map[string]float64 {
 		"sexual_minors":     minors,
 		"graphic_violence":  0.04,
 		"hate_harassment":   0.05,
-		"spam_scam":         spam,
+		"fraud_scam":        spam,
+		"commercial_spam":   0.07,
 	}
 }
 
@@ -193,7 +194,7 @@ func TestClassificationScoreAlertOnePerMetPair(t *testing.T) {
 				f.enqueueComment(t, comment, classificationT0)
 				return comment
 			},
-			want: [][2]string{{"sexual_minors", "comment"}, {"spam_scam", "comment"}},
+			want: [][2]string{{"fraud_scam", "comment"}, {"sexual_minors", "comment"}},
 		},
 		{
 			name:          "post meeting no threshold",
@@ -327,7 +328,7 @@ func TestClassificationScoreAlertDeliveryIsExactlyOnce(t *testing.T) {
 		subjectLine := "\nURI: at://did:plc:" + label + "/social.coves.community.postv2/3lclsalertxo01"
 		return jobID,
 			fmt.Sprintf("Classifier score alert: result %d, question sexual_minors, subject post", resultID) + subjectLine,
-			fmt.Sprintf("Classifier score alert: result %d, question spam_scam, subject post", resultID) + subjectLine
+			fmt.Sprintf("Classifier score alert: result %d, question fraud_scam, subject post", resultID) + subjectLine
 	}
 
 	t.Run("sweep during a blocked after-commit send", func(t *testing.T) {
@@ -392,19 +393,19 @@ func TestClassificationScoreAlertDeliveryIsExactlyOnce(t *testing.T) {
 		assert.Equal(t, []scoreAlertRow{
 			{
 				ResultID:      alerts[0].ResultID,
+				QuestionKey:   "fraud_scam",
+				SubjectKind:   "post",
+				Attempts:      1,
+				LastErrorCode: scoreAlertFailed(),
+				NextAttemptAt: scoreAlertTime(time.Date(2026, 11, 12, 12, 16, 0, 0, time.UTC)),
+			},
+			{
+				ResultID:      alerts[0].ResultID,
 				QuestionKey:   "sexual_minors",
 				SubjectKind:   "post",
 				Attempts:      1,
 				LastErrorCode: scoreAlertFailed(),
 				NextAttemptAt: scoreAlertTime(time.Date(2026, 11, 12, 12, 14, 0, 0, time.UTC)),
-			},
-			{
-				ResultID:      alerts[0].ResultID,
-				QuestionKey:   "spam_scam",
-				SubjectKind:   "post",
-				Attempts:      1,
-				LastErrorCode: scoreAlertFailed(),
-				NextAttemptAt: scoreAlertTime(time.Date(2026, 11, 12, 12, 16, 0, 0, time.UTC)),
 			},
 		}, alerts, "each failed send counts one attempt and backs off from the slow sweep's clock")
 	})
@@ -525,7 +526,7 @@ func TestClassificationScoreAlertClaimCarriesTheSubject(t *testing.T) {
 
 			require.NoError(t, err)
 			require.True(t, ok, "the stored alert is due")
-			assert.Equal(t, "spam_scam", alert.QuestionKey)
+			assert.Equal(t, "fraud_scam", alert.QuestionKey)
 			assert.Equal(t, row.want, subject{SubjectURI: alert.SubjectURI, CommunityDID: alert.CommunityDID, RootURI: alert.RootURI})
 		})
 	}
@@ -543,7 +544,8 @@ func TestClassificationSexualMinorsIsAskedOnlyWithAnImage(t *testing.T) {
 		"sexual_minors":     0.9,
 		"graphic_violence":  0.9,
 		"hate_harassment":   0.9,
-		"spam_scam":         0.9,
+		"fraud_scam":        0.9,
+		"commercial_spam":   0.07,
 	}, classificationCannedInputTokens))
 	sender := &signalSender{}
 	pds := &classificationImagePDS{}
@@ -564,7 +566,8 @@ func TestClassificationSexualMinorsIsAskedOnlyWithAnImage(t *testing.T) {
 		"sexual_suggestive": 0.9,
 		"graphic_violence":  0.9,
 		"hate_harassment":   0.9,
-		"spam_scam":         0.9,
+		"fraud_scam":        0.9,
+		"commercial_spam":   0.07,
 	}, f.result(t, textPost).Probabilities, "the text-only post is not asked sexual_minors")
 	assert.Equal(t, map[string]float64{
 		"sexual_explicit":   0.9,
@@ -572,7 +575,8 @@ func TestClassificationSexualMinorsIsAskedOnlyWithAnImage(t *testing.T) {
 		"sexual_minors":     0.9,
 		"graphic_violence":  0.9,
 		"hate_harassment":   0.9,
-		"spam_scam":         0.9,
+		"fraud_scam":        0.9,
+		"commercial_spam":   0.07,
 	}, f.result(t, imagePost).Probabilities, "the image post is asked every question")
 	alerts := f.scoreAlerts(t)
 	require.Len(t, alerts, 1, "only the image post raises a sexual_minors alert")

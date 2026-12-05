@@ -34,7 +34,7 @@ func TestClassifierCloudflare_ClassifiesPostTextWithoutIdentifiers(t *testing.T)
 		t.Fatalf("CLOUDFLARE_WORKERS_AI_API_TOKEN must be set in the environment")
 	}
 
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	if err != nil {
 		t.Fatalf("LoadPolicy: %v", err)
 	}
@@ -57,8 +57,8 @@ func TestClassifierCloudflare_ClassifiesPostTextWithoutIdentifiers(t *testing.T)
 		t.Fatalf("Classify: %v", err)
 	}
 
-	if len(policy.Questions) != 6 {
-		t.Fatalf("policy has %d questions, want 6", len(policy.Questions))
+	if len(policy.Questions) != 7 {
+		t.Fatalf("policy has %d questions, want 7", len(policy.Questions))
 	}
 	for _, question := range policy.Questions {
 		probability, ok := result.Probabilities[question.Key]
@@ -122,12 +122,12 @@ func TestClassifierCloudflare_ClassifiesCommentAndCommunityText(t *testing.T) {
 		t.Fatalf("CLOUDFLARE_WORKERS_AI_API_TOKEN must be set in the environment")
 	}
 
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	if err != nil {
 		t.Fatalf("LoadPolicy: %v", err)
 	}
-	if len(policy.Questions) != 6 {
-		t.Fatalf("policy has %d questions, want 6", len(policy.Questions))
+	if len(policy.Questions) != 7 {
+		t.Fatalf("policy has %d questions, want 7", len(policy.Questions))
 	}
 	transport := cloudflaretest.NewForwardingTransport(http.DefaultTransport)
 	client := cloudflare.NewClient(cloudflare.Config{
@@ -152,7 +152,7 @@ func TestClassifierCloudflare_ClassifiesCommentAndCommunityText(t *testing.T) {
 	}{
 		{
 			name:    "comment",
-			content: classification.NewCommentContent("Those tulips look wonderful, which variety are they?", 8000),
+			content: classification.NewCommentContent(classification.CommentFields{Body: "Those tulips look wonderful, which variety are they?"}, 8000),
 			want:    "Those tulips look wonderful, which variety are they?",
 		},
 		{
@@ -239,12 +239,12 @@ func TestClassifierCloudflare_ClassifiesTextWithImagesInBatches(t *testing.T) {
 		t.Fatalf("CLOUDFLARE_WORKERS_AI_API_TOKEN must be set in the environment")
 	}
 
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	if err != nil {
 		t.Fatalf("LoadPolicy: %v", err)
 	}
-	if len(policy.Questions) != 6 {
-		t.Fatalf("policy has %d questions, want 6", len(policy.Questions))
+	if len(policy.Questions) != 7 {
+		t.Fatalf("policy has %d questions, want 7", len(policy.Questions))
 	}
 	transport := cloudflaretest.NewForwardingTransport(http.DefaultTransport)
 	client := cloudflare.NewClient(cloudflare.Config{
@@ -408,7 +408,7 @@ func TestClassifierCloudflare_ScoresExplicitImageAtAutoLabelThreshold(t *testing
 		t.Fatalf("the file named by %s is %s, want an image", explicitImageEnv, contentType)
 	}
 
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	if err != nil {
 		t.Fatalf("LoadPolicy: %v", err)
 	}

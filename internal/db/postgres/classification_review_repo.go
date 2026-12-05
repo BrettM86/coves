@@ -187,7 +187,7 @@ func (r *ClassificationReviewRepository) loadSubjectView(ctx context.Context, ki
 		}
 		view := classification.SubjectView{Visibility: subject.Visibility, CurrentCID: subject.CID, Images: subject.ImageRefs}
 		if subject.Visibility != classification.VisibilityMissing {
-			view.Comment = &classification.CommentFields{Body: subject.Body}
+			view.Comment = &classification.CommentFields{CommunityName: subject.CommunityName, PostTitle: subject.RootPostTitle, Body: subject.Body}
 		}
 		return view, nil
 	case classification.SubjectKindCommunity:

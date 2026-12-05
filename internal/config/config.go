@@ -218,6 +218,10 @@ type ClassifierConfig struct {
 	// with a result and the newest jobs of a subject under the current
 	// evaluation. 0 disables the prune; at most maxClosedJobRetentionDays.
 	ClosedJobRetentionDays int
+	// PolicyFile is CLASSIFIER_POLICY_FILE: the JSON file holding the
+	// classifier policy. Empty uses the public default policy embedded in the
+	// binary; production sets it to the private policy file.
+	PolicyFile string
 }
 
 // ErrAutoLabelRequiresSigningKey is returned by Load when automatic
@@ -1455,6 +1459,7 @@ func (c *Config) loadClassifier() error {
 		TextModelID:  stringVar("CLASSIFIER_TEXT_MODEL_ID", "@cf/cloudflare/clef-flash"),
 		ImageModelID: stringVar("CLASSIFIER_IMAGE_MODEL_ID", "@cf/cloudflare/clef"),
 		ScoreAlerts:  stringVar("CLASSIFIER_SCORE_ALERTS", "sexual_minors:0.3"),
+		PolicyFile:   stringVar("CLASSIFIER_POLICY_FILE", ""),
 	}
 	if classifier.DailyRequestCap, err = intVar("CLASSIFIER_DAILY_REQUEST_CAP", 5000); err != nil {
 		return err

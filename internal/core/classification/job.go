@@ -104,13 +104,17 @@ type PostSubject struct {
 
 // CommentSubject is the indexed comment a job is about. CommunityDID is the
 // community of the post the comment's parent chain reaches, empty when that
-// post is not indexed yet. CID and Body are empty when Visibility is
-// VisibilityMissing.
+// post is not indexed yet. CommunityName is that community's short name and
+// RootPostTitle the title of the comment's root post; each is empty when
+// unknown, and the classifier text then leaves its line out. CID and Body are
+// empty when Visibility is VisibilityMissing.
 type CommentSubject struct {
-	Visibility   SubjectVisibility
-	CID          string
-	CommunityDID string
-	Body         string
+	Visibility    SubjectVisibility
+	CID           string
+	CommunityDID  string
+	CommunityName string
+	RootPostTitle string
+	Body          string
 	// ImageRefs are the comment's images to classify; ImagesSkipped counts
 	// image slots that yield no ref.
 	ImageRefs     []ImageRef

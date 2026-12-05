@@ -9,6 +9,7 @@ import (
 
 // PostFields are the classified fields of a post record.
 type PostFields struct {
+	CommunityName string
 	Title         string
 	Body          string
 	ExternalURI   string
@@ -65,17 +66,57 @@ type Content struct {
 	Images        []Image
 }
 
-// NewPostContent builds the classifier content for a post: the non-empty
+// NewPostContent builds the classifier content for a post: an optional
+// community context line (cleaned by contextLine) followed by the non-empty
 // parts title, body, external title and external URI joined by blank lines,
-// cut to charLimit runes. TextTruncated reports that runes were dropped.
+// cut to charLimit runes. TextTruncated reports that runes were dropped by
+// that final cut.
 func NewPostContent(fields PostFields, charLimit int) Content {
-	return joinedContent([]string{fields.Title, fields.Body, fields.ExternalTitle, fields.ExternalURI}, charLimit)
+	parts := make([]string, 0, 5)
+	if community := contextLine(fields.CommunityName); community != "" {
+		parts = append(parts, "Community: "+community)
+	}
+	parts = append(parts, fields.Title, fields.Body, fields.ExternalTitle, fields.ExternalURI)
+	return joinedContent(parts, charLimit)
 }
 
-// NewCommentContent builds the classifier content for a comment: its body,
-// cut to charLimit runes.
-func NewCommentContent(body string, charLimit int) Content {
-	return joinedContent([]string{body}, charLimit)
+// CommentFields are the classified fields of a comment.
+type CommentFields struct {
+	CommunityName string
+	PostTitle     string
+	Body          string
+}
+
+// NewCommentContent builds the classifier content for a comment: optional
+// community and root post title context lines (each cleaned by contextLine)
+// followed by its body, joined by blank lines and cut to charLimit runes.
+// TextTruncated reports that runes were dropped by that final cut.
+func NewCommentContent(fields CommentFields, charLimit int) Content {
+	parts := make([]string, 0, 3)
+	if community := contextLine(fields.CommunityName); community != "" {
+		parts = append(parts, "Community: "+community)
+	}
+	if postTitle := contextLine(fields.PostTitle); postTitle != "" {
+		parts = append(parts, "Post title: "+postTitle)
+	}
+	parts = append(parts, fields.Body)
+	return joinedContent(parts, charLimit)
+}
+
+// contextLineRuneLimit caps a context line's value in runes, so that a long
+// community name or post title cannot crowd the body out of the charLimit cut.
+const contextLineRuneLimit = 300
+
+// contextLine cleans a context value: every run of whitespace becomes one
+// space, so a newline in the value cannot fake another context line, and the
+// trimmed result is cut to contextLineRuneLimit runes. Cutting here does not
+// set TextTruncated.
+func contextLine(value string) string {
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	if len(runes) > contextLineRuneLimit {
+		runes = runes[:contextLineRuneLimit]
+	}
+	return string(runes)
 }
 
 // CommunityFields are the classified fields of a community profile.

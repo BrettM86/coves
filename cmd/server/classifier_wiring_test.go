@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"io"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -118,6 +121,7 @@ func TestStartClassifierJob_CycleDeadlineCoversABatchAndEndsBeforeTheLease(t *te
 func TestBuildClassificationOperationsWithClassifierDisabled(t *testing.T) {
 	a := &application{cfg: &config.Config{}}
 
+	require.NoError(t, a.buildClassifier())
 	require.NoError(t, a.buildClassificationOperations())
 
 	require.NotNil(t, a.classificationReenqueue, "the re-enqueue service is built with the classifier disabled")
@@ -226,4 +230,81 @@ func TestBuildClassifierWorkerInstallsScoreAlerts(t *testing.T) {
 	require.True(t, metricsPause.IsValid(), "MetricsService has no authPause field")
 	assert.Equal(t, reflect.ValueOf(a.classificationAuthPause).Pointer(), metricsPause.Pointer(),
 		"the metrics must report the worker's pause")
+}
+
+// TestBuildClassificationRefusesMissingPolicyFile: the review and operations
+// services use the policy whether or not the classifier is enabled, so a
+// CLASSIFIER_POLICY_FILE that does not exist fails building with the
+// classifier disabled (B6).
+func TestBuildClassificationRefusesMissingPolicyFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-policy.json")
+	a := &application{cfg: &config.Config{Classifier: config.ClassifierConfig{PolicyFile: missing}}}
+
+	err := buildClassificationSteps(a)
+
+	require.Error(t, err, "a missing policy file must fail building")
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestBuildClassificationRefusesUnloadedPolicy: the review and operations
+// services need the policy buildClassifier loads, so building either before
+// any policy was loaded (a zero Policy on the application) is an error rather
+// than a service with no questions.
+func TestBuildClassificationRefusesUnloadedPolicy(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func(a *application) error
+	}{
+		{name: "review", build: (*application).buildClassificationReview},
+		{name: "operations", build: (*application).buildClassificationOperations},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			a := &application{cfg: &config.Config{}}
+
+			err := test.build(a)
+
+			assert.Error(t, err, "building %s before buildClassifier loaded a policy must fail", test.name)
+		})
+	}
+}
+
+// TestBuildClassificationSharesOnePolicyFromTheFile: with a policy file the
+// classifier evaluation carries the file's version, and the worker, the review
+// service and the summary service all use the file's questions. The file is
+// read once: deleting it after the first build step changes nothing (B6).
+func TestBuildClassificationSharesOnePolicyFromTheFile(t *testing.T) {
+	for _, key := range []string{"TELEGRAM_ALERTS_ENABLED", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_TIMEOUT_SECONDS", "TELEGRAM_ALERT_REASONS"} {
+		t.Setenv(key, "")
+	}
+	path := writeWiringPolicyFile(t, "private-test-1", "sexual_explicit", "sexual_minors", "private_only")
+	want := classification.Policy{Version: "private-test-1", Questions: []classification.Question{
+		{Key: "sexual_explicit", Type: "noul", Instructions: "Private wording for sexual_explicit."},
+		{Key: "sexual_minors", Type: "noul", Instructions: "Private wording for sexual_minors."},
+		{Key: "private_only", Type: "noul", Instructions: "Private wording for private_only."},
+	}}
+	a := &application{cfg: classifierPolicyWiringConfig(path, false)}
+
+	require.NoError(t, a.buildClassifier())
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, a.buildClassificationReview())
+	require.NoError(t, a.buildClassificationOperations())
+
+	assert.Equal(t, "private-test-1", a.classificationEvaluation.PolicyVersion)
+
+	policyType := reflect.TypeFor[classification.Policy]()
+	require.NotNil(t, a.newClassificationWorker)
+	workerPolicy := unexportedField(reflect.ValueOf(a.newClassificationWorker()).Elem(), policyType)
+	require.True(t, workerPolicy.IsValid(), "Worker has no Policy field")
+	assert.Equal(t, want, workerPolicy.Interface(), "the worker must ask the file's questions")
+
+	require.NotNil(t, a.classificationReview)
+	reviewPolicy := unexportedField(reflect.ValueOf(a.classificationReview).Elem(), policyType)
+	require.True(t, reviewPolicy.IsValid(), "ReviewService has no Policy field")
+	assert.Equal(t, want, reviewPolicy.Interface(), "the review service must use the file's policy")
+
+	require.NotNil(t, a.classificationSummary)
+	summaryPolicy := unexportedField(reflect.ValueOf(a.classificationSummary).Elem(), policyType)
+	require.True(t, summaryPolicy.IsValid(), "SummaryService has no Policy field")
+	assert.Equal(t, want, summaryPolicy.Interface(), "the summary service must use the file's policy")
 }

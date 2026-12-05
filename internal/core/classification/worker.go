@@ -726,9 +726,13 @@ func (w *Worker) loadSubjectByKind(ctx context.Context, job *ClaimedJob) (subjec
 		}
 		job.CommunityDID = comment.CommunityDID
 		return subject{
-			visibility:    comment.Visibility,
-			cid:           comment.CID,
-			content:       NewCommentContent(comment.Body, w.cfg.TextCharLimit),
+			visibility: comment.Visibility,
+			cid:        comment.CID,
+			content: NewCommentContent(CommentFields{
+				CommunityName: comment.CommunityName,
+				PostTitle:     comment.RootPostTitle,
+				Body:          comment.Body,
+			}, w.cfg.TextCharLimit),
 			imageRefs:     comment.ImageRefs,
 			imagesSkipped: comment.ImagesSkipped,
 		}, nil

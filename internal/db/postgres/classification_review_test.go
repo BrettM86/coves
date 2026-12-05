@@ -191,7 +191,7 @@ type classificationReview struct {
 func newClassificationReview(t *testing.T) *classificationReview {
 	t.Helper()
 	db := testkit.DB(t)
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
 	clock := &classificationClock{now: classificationReviewT0}
 	return &classificationReview{
@@ -511,6 +511,7 @@ func TestClassificationReviewListViews(t *testing.T) {
 				Visibility: classification.VisibilityVisible,
 				CurrentCID: "bafypostv23lclsrvwview1",
 				Post: &classification.PostFields{
+					CommunityName: "Test Community",
 					Title:         "Reviewed gannet survey",
 					Body:          "Counting gannets on the cliffs",
 					ExternalURI:   "https://example.com/article",
@@ -526,7 +527,11 @@ func TestClassificationReviewListViews(t *testing.T) {
 			want: classification.SubjectView{
 				Visibility: classification.VisibilityVisible,
 				CurrentCID: "bafycmt3lclsrvwvcmt1",
-				Comment:    &classification.CommentFields{Body: "A reviewed reply about gannets"},
+				Comment: &classification.CommentFields{
+					CommunityName: "Test Community",
+					PostTitle:     "Reviewed gannet survey",
+					Body:          "A reviewed reply about gannets",
+				},
 			},
 		},
 		{
@@ -551,7 +556,7 @@ func TestClassificationReviewListViews(t *testing.T) {
 			want: classification.SubjectView{
 				Visibility: classification.VisibilityHidden,
 				CurrentCID: "bafypostv23lclsrvwhid01",
-				Post:       &classification.PostFields{Title: "Removed tern"},
+				Post:       &classification.PostFields{CommunityName: "Test Community", Title: "Removed tern"},
 			},
 		},
 		{
@@ -993,28 +998,28 @@ func TestClassificationReviewPrecision(t *testing.T) {
 
 	createdAt := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	seed := func(subject reviewSubject, label, modelID, policyVersion string, spam, hate float64) int64 {
-		resultSeed := subject.result(label, map[string]float64{"spam_scam": spam, "hate_harassment": hate}, createdAt)
+		resultSeed := subject.result(label, map[string]float64{"fraud_scam": spam, "hate_harassment": hate}, createdAt)
 		resultSeed.modelID, resultSeed.policyVersion = modelID, policyVersion
 		return seedClassificationResult(t, db, resultSeed)
 	}
-	e1 := seed(post1, "e1-post", reviewModelOne, "v4", 0.9, 0.2)
-	e2 := seed(comment, "e2-comment", reviewModelOne, "v4", 0.6, 0.7)
-	e3 := seed(community, "e3-community", reviewModelOne, "v4", 0.5, 0.1)
-	e4 := seed(post2, "e4-two-admins", reviewModelOne, "v4", 0.8, 0.6)
-	seed(post3, "e5-unverdicted", reviewModelOne, "v4", 0.95, 0.95)
-	e6 := seed(post4, "e6-edited", reviewModelOne, "v4", 0.9, 0.9)
-	e7 := seed(post5, "e7-deleted", reviewModelOne, "v4", 0.1, 0.9)
-	e8 := seed(post6, "e8-greater-admin-later", reviewModelOne, "v4", 0.7, 0.8)
-	e9 := seed(editedComment, "e9-edited-comment", reviewModelOne, "v4", 0.9, 0.9)
-	e10 := seed(editedCommunity, "e10-edited-community", reviewModelOne, "v4", 0.9, 0.9)
-	otherModel := seed(post1, "decoy-model", reviewModelTwo, "v4", 0.9, 0.9)
+	e1 := seed(post1, "e1-post", reviewModelOne, "public-1", 0.9, 0.2)
+	e2 := seed(comment, "e2-comment", reviewModelOne, "public-1", 0.6, 0.7)
+	e3 := seed(community, "e3-community", reviewModelOne, "public-1", 0.5, 0.1)
+	e4 := seed(post2, "e4-two-admins", reviewModelOne, "public-1", 0.8, 0.6)
+	seed(post3, "e5-unverdicted", reviewModelOne, "public-1", 0.95, 0.95)
+	e6 := seed(post4, "e6-edited", reviewModelOne, "public-1", 0.9, 0.9)
+	e7 := seed(post5, "e7-deleted", reviewModelOne, "public-1", 0.1, 0.9)
+	e8 := seed(post6, "e8-greater-admin-later", reviewModelOne, "public-1", 0.7, 0.8)
+	e9 := seed(editedComment, "e9-edited-comment", reviewModelOne, "public-1", 0.9, 0.9)
+	e10 := seed(editedCommunity, "e10-edited-community", reviewModelOne, "public-1", 0.9, 0.9)
+	otherModel := seed(post1, "decoy-model", reviewModelTwo, "public-1", 0.9, 0.9)
 	otherPolicy := seed(post1, "decoy-policy", reviewModelOne, "v0", 0.9, 0.9)
 
 	record := func(resultID int64, adminDID string, at time.Time, spam, hate bool) {
 		t.Helper()
 		r.clock.Set(at)
 		_, err := r.service.RecordVerdict(ctx, classification.VerdictRequest{
-			ResultID: resultID, AdminDID: adminDID, Present: map[string]bool{"spam_scam": spam, "hate_harassment": hate},
+			ResultID: resultID, AdminDID: adminDID, Present: map[string]bool{"fraud_scam": spam, "hate_harassment": hate},
 		})
 		require.NoErrorf(t, err, "recording a verdict on result %d", resultID)
 	}
@@ -1038,10 +1043,10 @@ func TestClassificationReviewPrecision(t *testing.T) {
 	editReviewSubject(t, db, editedComment, "bafyclsprecisioncommentedited")
 	editReviewSubject(t, db, editedCommunity, "bafyclsprecisioncommunityedited")
 
-	report, err := r.service.Precision(ctx, classification.PrecisionRequest{ModelID: reviewModelOne, PolicyVersion: "v4", Threshold: 0.5})
+	report, err := r.service.Precision(ctx, classification.PrecisionRequest{ModelID: reviewModelOne, PolicyVersion: "public-1", Threshold: 0.5})
 	require.NoError(t, err)
 	assert.Equal(t, reviewModelOne, report.ModelID)
-	assert.Equal(t, "v4", report.PolicyVersion)
+	assert.Equal(t, "public-1", report.PolicyVersion)
 	assert.InDelta(t, 0.5, report.Threshold, 1e-9)
 	assert.Equal(t, 5, report.VerdictedCount, "e1-e4 and e8 are verdicted and reviewable")
 	assert.Equal(t, 4, report.UnreviewableCount,
@@ -1053,18 +1058,19 @@ func TestClassificationReviewPrecision(t *testing.T) {
 		atOrAbove, present, truePositive int
 		precision, recall                *float64
 	}
-	// spam_scam: e1 0.9 T, e2 0.6 F, e3 0.5 T (at the threshold), e4 0.8 T
+	// fraud_scam: e1 0.9 T, e2 0.6 F, e3 0.5 T (at the threshold), e4 0.8 T
 	// (admin A's later verdict), e8 0.7 T (admin Z's later verdict).
 	// hate_harassment: e1 0.2 F, e2 0.7 T, e3 0.1 T, e4 0.6 T, e8 0.8 F.
 	want := []questionRow{
+		{question: "commercial_spam"},
+		{question: "fraud_scam", atOrAbove: 5, present: 4, truePositive: 4, precision: ratio(0.8), recall: ratio(1)},
 		{question: "graphic_violence"},
 		{question: "hate_harassment", atOrAbove: 3, present: 3, truePositive: 2, precision: ratio(2.0 / 3.0), recall: ratio(2.0 / 3.0)},
 		{question: "sexual_explicit"},
 		{question: "sexual_minors"},
 		{question: "sexual_suggestive"},
-		{question: "spam_scam", atOrAbove: 5, present: 4, truePositive: 4, precision: ratio(0.8), recall: ratio(1)},
 	}
-	require.Len(t, report.Questions, len(want), "the current policy's six questions")
+	require.Len(t, report.Questions, len(want), "the current policy's seven questions")
 	for index, wantRow := range want {
 		got := report.Questions[index]
 		assert.Equal(t, wantRow.question, got.Question, "row %d", index)

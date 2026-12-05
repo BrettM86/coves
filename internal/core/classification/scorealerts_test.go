@@ -153,7 +153,7 @@ func TestRenderScoreAlert(t *testing.T) {
 // keys, each threshold in (0, 1]; anything else is an error naming the
 // setting and the offending entry (B3).
 func TestParseScoreAlerts(t *testing.T) {
-	policy, err := classification.LoadPolicy()
+	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
 
 	t.Run("valid", func(t *testing.T) {
@@ -164,10 +164,10 @@ func TestParseScoreAlerts(t *testing.T) {
 		}{
 			{
 				name: "two pairs with spaces",
-				raw:  "sexual_minors:0.3, spam_scam:0.9",
+				raw:  "sexual_minors:0.3, fraud_scam:0.9",
 				want: []classification.ScoreAlertThreshold{
 					{QuestionKey: "sexual_minors", Threshold: 0.3},
-					{QuestionKey: "spam_scam", Threshold: 0.9},
+					{QuestionKey: "fraud_scam", Threshold: 0.9},
 				},
 			},
 			{

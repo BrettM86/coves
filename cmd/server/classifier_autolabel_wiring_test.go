@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -139,6 +142,97 @@ func TestBuildClassifierWorkerInstallsAutoLabeler(t *testing.T) {
 			require.True(t, metricsFailures.IsValid() && !metricsFailures.IsNil(), "the metrics service has no auto-label failure counter")
 			assert.Equal(t, workerFailures.Pointer(), metricsFailures.Pointer(),
 				"the metrics must report the failures the worker counts")
+		})
+	}
+}
+
+// classifierPolicyWiringConfig is an enabled classifier configuration reading
+// its policy from policyFile, with a score alert on sexual_minors, a question
+// every policy fixture below asks.
+func classifierPolicyWiringConfig(policyFile string, autoLabel bool) *config.Config {
+	return &config.Config{Classifier: config.ClassifierConfig{
+		Enabled:                  true,
+		AccountID:                "acct-123",
+		APIToken:                 "cf-workers-ai-token-wiring",
+		TextModelID:              "@cf/cloudflare/clef-flash",
+		ImageModelID:             "@cf/cloudflare/clef",
+		DailyRequestCap:          5000,
+		WorkerInterval:           30 * time.Second,
+		Concurrency:              2,
+		TextCharLimit:            8000,
+		AttemptLimit:             5,
+		RetryBaseDelay:           time.Minute,
+		PendingDeferral:          10 * time.Minute,
+		ScoreAlerts:              "sexual_minors:0.3",
+		ScoreAlertAttemptLimit:   8,
+		ScoreAlertRetryBaseDelay: time.Minute,
+		ScoreAlertSweepInterval:  5 * time.Minute,
+		AutoLabelEnabled:         autoLabel,
+		PolicyFile:               policyFile,
+	}, OAuth: config.OAuthConfig{PublicURL: "https://appview.wiring.test"}}
+}
+
+// writeWiringPolicyFile writes a policy file asking the given question keys,
+// each a noul question, and returns its path.
+func writeWiringPolicyFile(t *testing.T, version string, keys ...string) string {
+	t.Helper()
+	policy := classification.Policy{Version: version}
+	for _, key := range keys {
+		policy.Questions = append(policy.Questions, classification.Question{
+			Key: key, Type: "noul", Instructions: "Private wording for " + key + ".",
+		})
+	}
+	raw, err := json.Marshal(policy)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "policy.json")
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
+	return path
+}
+
+// buildClassificationSteps runs the classification build steps in the order
+// buildApplication runs them and returns the first error.
+func buildClassificationSteps(a *application) error {
+	if err := a.buildClassifier(); err != nil {
+		return err
+	}
+	if err := a.buildClassificationReview(); err != nil {
+		return err
+	}
+	return a.buildClassificationOperations()
+}
+
+// TestBuildClassifierAutoLabelRequiresTheNSFWQuestions: the automatic nsfw
+// label rule reads sexual_explicit and sexual_suggestive, so with
+// CLASSIFIER_AUTO_LABEL_ENABLED a policy file that does not ask one of them
+// fails startup naming it. With automatic labels off such a policy loads.
+func TestBuildClassifierAutoLabelRequiresTheNSFWQuestions(t *testing.T) {
+	for _, key := range []string{"TELEGRAM_ALERTS_ENABLED", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_TIMEOUT_SECONDS", "TELEGRAM_ALERT_REASONS"} {
+		t.Setenv(key, "")
+	}
+	tests := []struct {
+		name      string
+		keys      []string
+		autoLabel bool
+		wantError string // empty means the build succeeds
+	}{
+		{name: "auto-label without sexual_explicit", keys: []string{"sexual_suggestive", "sexual_minors"}, autoLabel: true, wantError: "sexual_explicit"},
+		{name: "auto-label without sexual_suggestive", keys: []string{"sexual_explicit", "sexual_minors"}, autoLabel: true, wantError: "sexual_suggestive"},
+		{name: "auto-label with both", keys: []string{"sexual_explicit", "sexual_suggestive", "sexual_minors"}, autoLabel: true},
+		{name: "auto-label off without either", keys: []string{"sexual_minors"}, autoLabel: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeWiringPolicyFile(t, "private-test-1", test.keys...)
+			a := &application{cfg: classifierPolicyWiringConfig(path, test.autoLabel)}
+
+			err := buildClassificationSteps(a)
+
+			if test.wantError == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err, "the policy lacks %s", test.wantError)
+			assert.ErrorContains(t, err, test.wantError)
 		})
 	}
 }
