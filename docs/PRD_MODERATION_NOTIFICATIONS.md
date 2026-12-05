@@ -35,6 +35,7 @@ And the action row does not carry what the user needs to see: ban actions store 
 - Telling a reporter their report was acted on.
 - Appeals of community bans or removals.
 - A notification when a timed ban lapses on its own (no action is logged).
+- A notification when an edited post fails automatic re-acceptance (`AcceptanceEngine.remove`). That removal is the system's, logs no action, and is out of scope.
 - Role notifications ("you were made a moderator", "you were removed as moderator"). Recorded as a possible follow-up, not built.
 - Moving `communityInvitation` or `communityReport` onto the new mapping. They are not outcomes of an action on the recipient, and they keep their own writers.
 - A general reason registry. `IsModerationOutcome` is extended to the six reasons and stays the one check that list, preferences and visibility use.
@@ -65,7 +66,7 @@ Only an effective change to the user's current state notifies. The caller that a
 
 ### 4.2 Snapshot
 
-`banReason`, `banExpiresAt`, `removalCode` and `removalReason` are copied into the row from the record the caller is applying, never re-read from the index (the index may already hold a later change). Free text is truncated to the lexicon's limits. An instance action's admin-only `private_note` never goes into a notification; `removalReason` comes only from the community record's `reason` or an instance action's public `reason`. A later unban or edit does not rewrite an earlier row.
+`banReason`, `banExpiresAt`, `removalCode` and `removalReason` are copied into the row from the record the caller is applying, never re-read from the index (the index may already hold a later change). Free text is cut to the lexicon's limits, both `maxGraphemes` and the UTF-8 byte `maxLength`, and NUL bytes are stripped first (as the post removal path already does), so a hostile firehose record cannot fail the ban or removal transaction. An instance action's admin-only `private_note` never goes into a notification; `removalReason` comes only from the community record's `reason` or an instance action's public `reason`. A later unban or edit does not rewrite an earlier row.
 
 Ban and removal records are public records on the community's PDS, so the reason is not secret. What the notification adds is delivery: it puts the reason in front of the one user it is about.
 
@@ -82,7 +83,7 @@ For `contentRemoved` and `contentRestored` only, the subject is visible to its r
 Exceptions, which keep the current rules:
 
 - an author delete wins: the subject reads `deleted`, no text;
-- **withheld content.** While the subject has any active removal coded doxing or illegal content (community codes `doxing` / `illegal-content`, instance reasons `#reasonDoxing` / `#reasonIllegalContent`), every row about it, from any reason and any earlier event, carries no title, excerpt, thumbnail or `removalReason`. The check is live, so a later withheld removal also strips an earlier ordinary row. This keeps the notification from re-displaying content removed for being harmful;
+- **withheld content.** While the subject has any active removal coded doxing or illegal content (community codes `doxing` / `illegal-content`, instance reasons `#reasonDoxing` / `#reasonIllegalContent`), every row about it, from any reason and any earlier event, carries no title, excerpt, thumbnail, thumbnail alt text or `removalReason`. The check is live, so a later withheld removal also strips an earlier ordinary row. This keeps the notification from re-displaying content removed for being harmful;
 - a comment whose root post has an active instance removal reads the root's status, as today.
 - **instance removals.** Instance-removed content is hidden from everyone, its author included ([MODERATION.md](MODERATION.md), `postNotHiddenSQL`). The exemption does not override that: while the subject has an active instance removal, an instance-scope row (Q1) and any community-scope row about it show the status and no title or excerpt.
 
