@@ -65,7 +65,7 @@ Only an effective change to the user's current state notifies. The caller that a
 
 ### 4.2 Snapshot
 
-`banReason`, `banExpiresAt`, `removalCode` and `removalReason` are copied into the row from the record the caller is applying, never re-read from the index (the index may already hold a later change). Free text is truncated to the lexicon's limits. A later unban or edit does not rewrite an earlier row.
+`banReason`, `banExpiresAt`, `removalCode` and `removalReason` are copied into the row from the record the caller is applying, never re-read from the index (the index may already hold a later change). Free text is truncated to the lexicon's limits. An instance action's admin-only `private_note` never goes into a notification; `removalReason` comes only from the community record's `reason` or an instance action's public `reason`. A later unban or edit does not rewrite an earlier row.
 
 Ban and removal records are public records on the community's PDS, so the reason is not secret. What the notification adds is delivery: it puts the reason in front of the one user it is about.
 
@@ -84,6 +84,7 @@ Exceptions, which keep the current rules:
 - an author delete wins: the subject reads `deleted`, no text;
 - **withheld content.** While the subject has any active removal coded doxing or illegal content (community codes `doxing` / `illegal-content`, instance reasons `#reasonDoxing` / `#reasonIllegalContent`), every row about it, from any reason and any earlier event, carries no title, excerpt, thumbnail or `removalReason`. The check is live, so a later withheld removal also strips an earlier ordinary row. This keeps the notification from re-displaying content removed for being harmful;
 - a comment whose root post has an active instance removal reads the root's status, as today.
+- **instance removals.** Instance-removed content is hidden from everyone, its author included ([MODERATION.md](MODERATION.md), `postNotHiddenSQL`). The exemption does not override that: while the subject has an active instance removal, an instance-scope row (Q1) and any community-scope row about it show the status and no title or excerpt.
 
 ### 4.4 Restore wording
 
