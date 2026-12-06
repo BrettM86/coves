@@ -510,6 +510,18 @@ pds.coves.me, coves.me {
         }
     }
 
+    # Passwords are typed on this host's sign-in page. These files tie the
+    # app to it, so a password the app saved at sign-up is offered here (iOS
+    # webcredentials, Android get_login_creds). Same files as coves.social.
+    handle /.well-known/apple-app-site-association {
+        root * /srv
+        file_server
+    }
+    handle /.well-known/assetlinks.json {
+        root * /srv
+        file_server
+    }
+
     reverse_proxy pds:3000 {
         # Health check
         health_uri /xrpc/_health
