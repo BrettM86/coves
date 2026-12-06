@@ -213,3 +213,37 @@ func TestParseScoreAlerts(t *testing.T) {
 		})
 	})
 }
+
+// A text-scoped question has its own key: CLASSIFIER_SCORE_ALERTS can give
+// sexual_minors_text its own threshold beside sexual_minors, a result with
+// only the text score over its threshold meets only sexual_minors_text, and
+// the alert names that key (textScope B4).
+func TestScoreAlerts_TextScopedQuestionHasItsOwnThreshold(t *testing.T) {
+	policy := classification.Policy{
+		Version: "test-text-scope-alerts-1",
+		Questions: []classification.Question{
+			{Key: "sexual_minors", Type: "noul", Instructions: "Give the probability that the image matches test question A.", RequiresImage: true, ImageOnly: true},
+			{Key: "sexual_minors_text", Type: "noul", Instructions: "Give the probability that the text matches test question B.", TextScope: classification.TextScopeImagePosts},
+		},
+	}
+
+	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.25,sexual_minors_text:0.4", policy)
+	require.NoError(t, err)
+	assert.Equal(t, []classification.ScoreAlertThreshold{
+		{QuestionKey: "sexual_minors", Threshold: 0.25},
+		{QuestionKey: "sexual_minors_text", Threshold: 0.4},
+	}, thresholds)
+
+	met := classification.MetScoreAlerts(map[string]float64{"sexual_minors": 0.1, "sexual_minors_text": 0.5}, thresholds)
+	assert.Equal(t, []string{"sexual_minors_text"}, met)
+
+	assert.Equal(t, "Classifier score alert: result 4220, question sexual_minors_text, subject post\n"+
+		"URI: at://did:plc:alertauthor/social.coves.community.postv2/3kalertpost2\n"+
+		"Open: https://coves.social/c/did:plc:alertcommunity/post/did:plc:alertauthor/3kalertpost2",
+		classification.RenderScoreAlert(classification.ScoreAlert{
+			ID: 10, ResultID: 4220, JobID: 78, QuestionKey: "sexual_minors_text", Attempts: 1,
+			SubjectKind:  classification.SubjectKindPost,
+			SubjectURI:   "at://did:plc:alertauthor/social.coves.community.postv2/3kalertpost2",
+			CommunityDID: "did:plc:alertcommunity",
+		}, "https://coves.social"))
+}

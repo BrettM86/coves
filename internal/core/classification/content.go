@@ -2,6 +2,7 @@ package classification
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"Coves/internal/atproto/embedblobs"
@@ -68,16 +69,33 @@ type Content struct {
 
 // NewPostContent builds the classifier content for a post: an optional
 // community context line (cleaned by contextLine) followed by the non-empty
-// parts title, body, external title and external URI joined by blank lines,
-// cut to charLimit runes. TextTruncated reports that runes were dropped by
-// that final cut.
+// parts title, body (without a leading Lemmy cross-post line, see
+// withoutCrossPostLine), external title and external URI joined by blank
+// lines, cut to charLimit runes. TextTruncated reports that runes were dropped
+// by that final cut.
 func NewPostContent(fields PostFields, charLimit int) Content {
 	parts := make([]string, 0, 5)
 	if community := contextLine(fields.CommunityName); community != "" {
 		parts = append(parts, "Community: "+community)
 	}
-	parts = append(parts, fields.Title, fields.Body, fields.ExternalTitle, fields.ExternalURI)
+	parts = append(parts, fields.Title, withoutCrossPostLine(fields.Body), fields.ExternalTitle, fields.ExternalURI)
 	return joinedContent(parts, charLimit)
+}
+
+// crossPostLine matches, case-insensitively, a Lemmy "cross-posted from:
+// <link>" line at the very start of a body, after optional whitespace,
+// together with the whitespace that follows it. The line must hold exactly one
+// Lemmy post link after the colon (http or https, an ASCII host with an
+// optional port, then /post/ and a number); any other line is kept.
+var crossPostLine = regexp.MustCompile(`(?i)\A\s*cross-posted from:[ \t]*https?://[a-z0-9.-]+(?::[0-9]+)?/post/[0-9]+[ \t]*(?:\r?\n|\z)\s*`)
+
+// withoutCrossPostLine drops a leading Lemmy cross-post line from body,
+// leaving the rest of the body unchanged.
+func withoutCrossPostLine(body string) string {
+	if location := crossPostLine.FindStringIndex(body); location != nil {
+		return body[location[1]:]
+	}
+	return body
 }
 
 // CommentFields are the classified fields of a comment.

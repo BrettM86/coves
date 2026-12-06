@@ -38,8 +38,17 @@ type deadlineRepository struct {
 	// the job's CID.
 	postVisibility classification.SubjectVisibility
 	postCID        string
+	// postTitle, when set, overrides the post subject's title.
+	postTitle string
 	// commentSubject, when non-zero, is returned by LoadCommentSubject.
 	commentSubject classification.CommentSubject
+	// communitySubject is returned by LoadCommunitySubject.
+	communitySubject classification.CommunitySubject
+	// reservedModels are the models of the reserved requests, in order.
+	reservedModels []string
+	// batchHistory is every batch StoreBatchProgress was given, in order;
+	// unlike batches, storing or discarding the result does not clear it.
+	batchHistory []classification.BatchProgress
 	// closeReasons are the reasons the job was closed with.
 	closeReasons []string
 	// batches is the job's stored batch progress; batchStoredAt the now each
@@ -82,10 +91,14 @@ func (r *deadlineRepository) LoadPostSubject(ctx context.Context, _ string) (cla
 	if r.postCID != "" {
 		cid = r.postCID
 	}
+	title := "Harbor seals"
+	if r.postTitle != "" {
+		title = r.postTitle
+	}
 	return classification.PostSubject{
 		Visibility:    visibility,
 		CID:           cid,
-		Fields:        classification.PostFields{Title: "Harbor seals"},
+		Fields:        classification.PostFields{Title: title},
 		ImageRefs:     r.postImages,
 		ImagesSkipped: r.postImagesSkipped,
 	}, nil
@@ -100,8 +113,13 @@ func (r *deadlineRepository) LoadCommentSubject(ctx context.Context, _ string) (
 	return r.commentSubject, nil
 }
 
-func (r *deadlineRepository) LoadCommunitySubject(context.Context, string) (classification.CommunitySubject, error) {
-	return classification.CommunitySubject{}, nil
+func (r *deadlineRepository) LoadCommunitySubject(ctx context.Context, _ string) (classification.CommunitySubject, error) {
+	if err := ctx.Err(); err != nil {
+		return classification.CommunitySubject{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.communitySubject, nil
 }
 
 func (r *deadlineRepository) CloseSuperseded(ctx context.Context, _ classification.ClaimedJob) (bool, error) {
@@ -179,6 +197,7 @@ func (r *deadlineRepository) ReserveRequest(ctx context.Context, modelID string,
 	}
 	r.requests[usageKey{modelID: modelID, date: date}]++
 	r.reservedAt = append(r.reservedAt, now)
+	r.reservedModels = append(r.reservedModels, modelID)
 	return true, nil
 }
 
@@ -261,6 +280,7 @@ func (r *deadlineRepository) StoreBatchProgress(ctx context.Context, _ int64, pr
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batches = append(r.batches, progress)
+	r.batchHistory = append(r.batchHistory, progress)
 	r.batchStoredAt = append(r.batchStoredAt, now)
 	r.inputTokens += progress.InputTokens
 	return true, nil
@@ -467,28 +487,41 @@ type recordedRequest struct {
 	images []string
 }
 
-// recordingClassifier records every Classify call and answers it with the
-// image model; onCall, when set, runs during the call with its 1-based number.
+// recordingClassifier records every Classify call, with the question keys it
+// was asked in questions, and answers it with the image model: with answer's
+// scores when answer is set, else spam 0.1. onCall, when set, runs during the
+// call with its 1-based number.
 type recordingClassifier struct {
-	mu       sync.Mutex
-	requests []recordedRequest
-	onCall   func(call int)
+	mu        sync.Mutex
+	requests  []recordedRequest
+	questions [][]string
+	onCall    func(call int)
+	answer    func(content classification.Content, questions []classification.Question) map[string]float64
 }
 
-func (c *recordingClassifier) Classify(_ context.Context, content classification.Content, _ []classification.Question) (classification.Classification, error) {
+func (c *recordingClassifier) Classify(_ context.Context, content classification.Content, questions []classification.Question) (classification.Classification, error) {
 	images := make([]string, 0, len(content.Images))
 	for _, image := range content.Images {
 		images = append(images, string(image.Data))
 	}
+	keys := make([]string, 0, len(questions))
+	for _, question := range questions {
+		keys = append(keys, question.Key)
+	}
 	c.mu.Lock()
 	c.requests = append(c.requests, recordedRequest{text: content.Text, images: images})
+	c.questions = append(c.questions, keys)
 	call := len(c.requests)
 	c.mu.Unlock()
 	if c.onCall != nil {
 		c.onCall(call)
 	}
+	probabilities := map[string]float64{"spam": 0.1}
+	if c.answer != nil {
+		probabilities = c.answer(content, questions)
+	}
 	return classification.Classification{
-		ModelID: "image-model", Probabilities: map[string]float64{"spam": 0.1}, InputTokens: 10,
+		ModelID: "image-model", Probabilities: probabilities, InputTokens: 10,
 	}, nil
 }
 

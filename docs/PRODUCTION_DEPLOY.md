@@ -258,6 +258,39 @@ The classifier policy (the questions and their wording) is private. Production k
 
 Install the file before deploying a build that mounts it. The private source copy is kept outside the public repository.
 
+#### Image-only questions
+
+A policy question may set `"imageOnly": true`. When the policy has at least one such question, a post with images is classified in two kinds of request, whether or not the image proxy is on:
+
+- One request per batch of up to four images, to `CLASSIFIER_IMAGE_MODEL_ID`, carrying only the images (no title, body or community line) and asking only the image-only questions. A batch whose images all fail to fetch, or every batch when the image proxy is off, sends nothing and its images count as skipped.
+- One more request per post, to `CLASSIFIER_TEXT_MODEL_ID`, carrying the post's text and no image, asking every question that is neither image-only nor `requiresImage`. When no image of the post could be sent, it also asks the image-only questions that do not require an image, so such a post is scored like a text-only post.
+
+The stored result is still each question's highest answer across the requests, with the image model as its model when any image was sent. When an image was sent, a post's sexual scores, and the automatic NSFW label decided from them, come from the images alone, and the post costs one more text-model request against `CLASSIFIER_DAILY_REQUEST_CAP` than before. The requests are stored per batch, so a post stopped by the cap continues with the unfinished ones, the text request included, the next UTC day. The post is checked again before its text request, so a post hidden or edited during its image requests gets no text request. A post whose final request fails stores a partial result (see Partial results) that has only the questions of the requests that were answered: when the text request is the one that failed, the result has only the image-only scores. Comments, communities and posts without images are classified as before (one request per image batch carrying the text and every question, or one text request), apart from `textScope` questions (below). A policy with no image-only question behaves exactly as before. A policy that marks any question image-only must mark every `requiresImage` question image-only too, or the AppView refuses to start. Adding or removing `imageOnly` changes what a version asks, so give the policy a new `version` (step 2 above).
+
+A text question in a policy with an image-only question may also set `"textScope"`, which limits where it is asked:
+
+- Absent: asked on every text request, as before.
+- `"imagePosts"`: asked only on the text request of a post with images. That includes a post none of whose images could be fetched and every post with images while the image proxy is off, since those posts still get their text request. It is not asked of text-only posts, comments or communities.
+- `"postsAndComments"`: asked on the text request of a post with images and also on every request of a text-only post or a comment (a comment's requests carry its text, with or without images). Never asked of communities.
+
+Neither value is asked on a split post's image requests. A comment is never split: each of its requests, with or without images, carries its text and asks the `"postsAndComments"` questions. The AppView refuses to start when a `textScope` is any other value (an empty string, `null`, a boolean or a number included), when the question is also `imageOnly` or `requiresImage`, or when the policy has no image-only question. The error names the policy version and the question key. Adding or changing a `textScope` changes what a version asks, so give the policy a new `version`.
+
+A text-scoped question has its own key, stored and thresholded separately from the image-only question it accompanies. For example, a policy with an image-only `sexual_minors` and a `textScope` question `sexual_minors_text` can alert on each at its own threshold:
+
+```
+CLASSIFIER_SCORE_ALERTS=sexual_minors:0.25,sexual_minors_text:0.4
+```
+
+The keys are checked against the loaded policy at startup, and each alert message names the question key that met its threshold. Cost: one more question on the text request (text model) of each post with images, and with `"postsAndComments"` also on every request of each text-only post and comment. When the policy already has another question for the text request, the number of requests does not change; a policy whose split text request had nothing to ask gains one text request per post with images.
+
+The build that adds image-only questions also drops a `cross-posted from: <Lemmy post link>` line (`http(s)://<host>/post/<number>`) at the start of a post's body before classifying it, whatever the policy. That changes what the current policy version scores, so deploy it together with policy v6 (v5's wording with `imageOnly` on `sexual_explicit`, `sexual_suggestive` and `sexual_minors`) so the new code and v6 go live in the same restart:
+
+1. Copy the v6 file into place (steps 1 and 2 above) but do not restart the running AppView: the older build refuses a policy file with `imageOnly` and would not start.
+2. Deploy the AppView. Its first start reads v6.
+3. To roll back to an older build, put the v5 file back first.
+
+The stale-evaluation sweep moves jobs still waiting under v5 to v6; results scored under v5 keep v5.
+
 Score alerts go to the Telegram chat configured by `TELEGRAM_ALERTS_ENABLED`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, the same chat as admin report alerts. With Telegram off, alerts are still recorded but nobody is notified; the AppView logs a warning at startup.
 
 ### Cloudflare token
