@@ -35,8 +35,8 @@ services:
     # WARNING: changing this line (or pds's) makes the NEXT `up -d` of any
     # service that depends_on it (caddy, appview) recreate this container too,
     # unless that `up -d` passes --no-deps. Plan a DB restart window when you
-    # bump it. This digest is 15.19, running in prod since 2026-08-26.
-    image: postgres:15@sha256:926f8799aef36e00001cfe15fba7abbd37d3c5224ea57e4c858e4bb670f10561
+    # bump it. This digest is 15.20 (bumped 2026-12-05 from 15.19).
+    image: postgres:15.20@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
     container_name: coves-prod-postgres
     logging: *journald-logging
     restart: unless-stopped
@@ -465,11 +465,11 @@ services:
     # never reused for a Caddyfile that needs it. Never a floating third-party tag:
     # this container holds the Cloudflare tokens and terminates all TLS.
     # Upgrade = bump the Dockerfile pins and the tag below, then `build caddy` +
-    # `up -d caddy`.
+    # `up -d --no-deps caddy`.
     build:
       context: ./docker/caddy
       dockerfile: Dockerfile
-    image: coves/caddy:${CADDY_VERSION:-2.11.7-ratelimit-0.1.0}
+    image: coves/caddy:${CADDY_VERSION:-2.11.9-ratelimit-0.1.0}
     container_name: coves-prod-caddy
     logging: *journald-logging
     restart: unless-stopped

@@ -41,7 +41,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${GOARCH} go build \
     ./cmd/server
 
 # Stage 2: Runtime
-FROM alpine:3.24.1
+FROM alpine:3.24.4
 
 # Install runtime dependencies
 RUN apk add --no-cache ca-certificates tzdata

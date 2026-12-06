@@ -16,15 +16,15 @@
 # `docker buildx imagetools inspect caddy:<ver>` and `caddy:<ver>-builder`),
 # bump the plugin tags if newer ones exist and the CADDY_VERSION default in
 # docker-compose.prod.yml, then `docker compose -f docker-compose.prod.yml build caddy`
-# and `up -d caddy`. Certs/ACME state live in the caddy-data volume and
+# and `up -d --no-deps caddy`. Certs/ACME state live in the caddy-data volume and
 # survive the recreate.
 
-FROM caddy:2.11.7-builder@sha256:a2535ba3f1878ec781a58cf2d6edfecc47633d22e2a92447fa8ca14b3a6bfaff AS builder
+FROM caddy:2.11.9-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS builder
 
 RUN GOTOOLCHAIN=go1.27.4 xcaddy build \
     --with github.com/caddy-dns/cloudflare@v0.2.4 \
     --with github.com/mholt/caddy-ratelimit@v0.1.0
 
-FROM caddy:2.11.7@sha256:685ae3d7c34d9b5f8caeddc5d14051db7bbd88ff1f5a2fa0c16bd8ca328fb7af
+FROM caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
 
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
