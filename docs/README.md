@@ -7,6 +7,7 @@ Start with the [project README](../README.md) and [CONTRIBUTING.md](../CONTRIBUT
 ## Working on the code
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): package layering, server startup, config loading, migrations.
+- [Production architecture diagram](architecture/README.md): hosts, services, and external dependencies at a glance.
 - [LOCAL_DEVELOPMENT.md](LOCAL_DEVELOPMENT.md): the dev stack, ports, and local PLC/PDS identity.
 - [TEST_ARCHITECTURE.md](TEST_ARCHITECTURE.md): test tiers, the testkit, and what `make ci` enforces.
 - [LEXICON_PUBLISHING.md](LEXICON_PUBLISHING.md): publishing `social.coves.*` schemas. A test checks this runbook.

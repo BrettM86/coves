@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1910" height="1420" viewBox="0 0 1910 1420">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#353b45"/></marker></defs>
+<rect width="1910" height="1420" fill="#ffffff"/>
+<text x="30" y="78.0" font-size="20" font-weight="600" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Coves</text>
+<text x="30" y="101.2" font-size="18" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">production architecture</text>
+<text x="30" y="123.7" font-size="18" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">as of 6 Dec 2026</text>
+<rect x="250" y="20" width="1180" height="160" rx="5" fill="#fdf0e2" stroke="#f38020" stroke-width="1.2"/>
+<text x="840.0" y="38.1" font-size="15" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Cloudflare</text>
+<path d="M323.2,74.5 C274.2,74.5 262.0,107.0 301.2,113.5 C262.0,127.8 306.1,159.0 337.9,146.0 C360.0,172.0 433.5,172.0 458.0,146.0 C507.0,146.0 507.0,120.0 476.4,107.0 C507.0,81.0 458.0,55.0 415.1,68.0 C384.5,48.5 335.5,48.5 323.2,74.5 Z" fill="#f9a54f" stroke="#c06a14" stroke-width="1.3"/>
+<text x="384.5" y="101.0" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">DNS</text>
+<text x="384.5" y="116.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">coves.social · coves.me · tdpl.io</text>
+<text x="384.5" y="131.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">(all DNS-only except img)</text>
+<path d="M580.8,74.5 C529.8,74.5 517.0,107.0 557.8,113.5 C517.0,127.8 562.9,159.0 596.0,146.0 C619.0,172.0 695.5,172.0 721.0,146.0 C772.0,146.0 772.0,120.0 740.1,107.0 C772.0,81.0 721.0,55.0 676.4,68.0 C644.5,48.5 593.5,48.5 580.8,74.5 Z" fill="#f9a54f" stroke="#c06a14" stroke-width="1.3"/>
+<text x="644.5" y="101.0" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">CDN + CSAM Scanning</text>
+<text x="644.5" y="116.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">img.coves.social</text>
+<text x="644.5" y="131.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">(the only proxied host)</text>
+<path d="M833.2,74.5 C792.2,74.5 782.0,107.0 814.8,113.5 C782.0,127.8 818.9,159.0 845.5,146.0 C864.0,172.0 925.5,172.0 946.0,146.0 C987.0,146.0 987.0,120.0 961.4,107.0 C987.0,81.0 946.0,55.0 910.1,68.0 C884.5,48.5 843.5,48.5 833.2,74.5 Z" fill="#f9a54f" stroke="#c06a14" stroke-width="1.3"/>
+<text x="884.5" y="108.5" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Turnstile</text>
+<text x="884.5" y="124.2" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">sign-up bot check</text>
+<path d="M1048.2,74.5 C1007.2,74.5 997.0,107.0 1029.8,113.5 C997.0,127.8 1033.9,159.0 1060.5,146.0 C1079.0,172.0 1140.5,172.0 1161.0,146.0 C1202.0,146.0 1202.0,120.0 1176.4,107.0 C1202.0,81.0 1161.0,55.0 1125.1,68.0 C1099.5,48.5 1058.5,48.5 1048.2,74.5 Z" fill="#f9a54f" stroke="#c06a14" stroke-width="1.3"/>
+<text x="1099.5" y="108.5" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Workers AI</text>
+<text x="1099.5" y="124.2" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Clef classifier</text>
+<path d="M1263.2,74.5 C1222.2,74.5 1212.0,107.0 1244.8,113.5 C1212.0,127.8 1248.9,159.0 1275.5,146.0 C1294.0,172.0 1355.5,172.0 1376.0,146.0 C1417.0,146.0 1417.0,120.0 1391.4,107.0 C1417.0,81.0 1376.0,55.0 1340.1,68.0 C1314.5,48.5 1273.5,48.5 1263.2,74.5 Z" fill="#f9a54f" stroke="#c06a14" stroke-width="1.3"/>
+<text x="1314.5" y="108.5" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Cache purge API</text>
+<text x="1314.5" y="124.2" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">image removals</text>
+<rect x="20" y="545" width="210" height="125" rx="5" fill="#ffffff" stroke="#7a7f87" stroke-width="1.2"/>
+<text x="125.0" y="588.9" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Web browsers</text>
+<text x="125.0" y="604.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Coves mobile app</text>
+<text x="125.0" y="619.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">(iOS + Android)</text>
+<text x="125.0" y="634.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">other atproto clients</text>
+<path d="M68.2,891.2 C23.2,891.2 12.0,922.5 48.0,928.8 C12.0,942.5 52.5,972.5 81.8,960.0 C102.0,985.0 169.5,985.0 192.0,960.0 C237.0,960.0 237.0,935.0 208.9,922.5 C237.0,897.5 192.0,872.5 152.6,885.0 C124.5,866.2 79.5,866.2 68.2,891.2 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="124.5" y="916.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Fediverse</text>
+<text x="124.5" y="932.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Lemmy · PieFed</text>
+<text x="124.5" y="947.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">instances</text>
+<rect x="280" y="210" width="1150" height="975" rx="5" fill="#e1e3e8" stroke="#9ea3ab" stroke-width="1.2"/>
+<text x="1075" y="242.9" font-size="16" font-weight="600" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">prod server · OVH dedicated</text>
+<text x="1075" y="261.1" font-size="14" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Epyc 16c/32t · 256 GB RAM · NVMe RAID</text>
+<text x="1075" y="278.6" font-size="14" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Docker Compose · journald logs</text>
+<rect x="305" y="500" width="155" height="200" rx="5" fill="#ffffff" stroke="#7a7f87" stroke-width="1.2"/>
+<text x="382.5" y="558.9" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Caddy</text>
+<text x="382.5" y="574.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">TLS · rate limits</text>
+<text x="382.5" y="589.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif"></text>
+<text x="382.5" y="604.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">coves.social</text>
+<text x="382.5" y="619.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">img.coves.social</text>
+<text x="382.5" y="634.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">pds.coves.me</text>
+<text x="382.5" y="649.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">tdpl.io</text>
+<rect x="500" y="245" width="545" height="530" rx="5" fill="#eef0f3" stroke="#9ea3ab" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="512" y="262.6" font-size="13" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">coves stack</text>
+<rect x="530" y="290" width="220" height="70" rx="5" fill="#ff8f8f" stroke="#b65b5b" stroke-width="1.2"/>
+<text x="640.0" y="321.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">frontend</text>
+<text x="640.0" y="337.1" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">SvelteKit SSR (Node)</text>
+<rect x="790" y="290" width="220" height="70" rx="5" fill="#ff8f8f" stroke="#b65b5b" stroke-width="1.2"/>
+<text x="900.0" y="321.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">PDS (pds.coves.me)</text>
+<text x="900.0" y="337.1" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">user + community repos</text>
+<rect x="790" y="360" width="220" height="34" rx="5" fill="#4fc15a" stroke="#2f8a39" stroke-width="1.2"/>
+<text x="900.0" y="380.3" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">SQLite repos · signing keys</text>
+<rect x="530" y="460" width="220" height="80" rx="5" fill="#ff8f8f" stroke="#b65b5b" stroke-width="1.2"/>
+<text x="640.0" y="496.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">AppView (Go)</text>
+<text x="640.0" y="512.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">XRPC API · OAuth · feeds</text>
+<rect x="530" y="540" width="220" height="26" rx="5" fill="#ffffff" stroke="#7a7f87" stroke-width="1.2"/>
+<text x="640.0" y="556.3" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">image proxy + 10 GB disk cache</text>
+<rect x="530" y="566" width="220" height="26" rx="5" fill="#ffffff" stroke="#7a7f87" stroke-width="1.2"/>
+<text x="640.0" y="582.3" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">labeler (subscribeLabels)</text>
+<rect x="530" y="592" width="220" height="26" rx="5" fill="#ffffff" stroke="#7a7f87" stroke-width="1.2"/>
+<text x="640.0" y="608.3" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">classifier + moderation jobs</text>
+<rect x="530" y="680" width="220" height="70" rx="5" fill="#4fc15a" stroke="#2f8a39" stroke-width="1.2"/>
+<text x="640.0" y="711.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Postgres 15</text>
+<text x="640.0" y="727.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">AppView index</text>
+<rect x="500" y="805" width="545" height="355" rx="5" fill="#eef0f3" stroke="#9ea3ab" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="512" y="822.6" font-size="13" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">tidepool stack</text>
+<rect x="530" y="845" width="220" height="95" rx="5" fill="#f8992e" stroke="#b5690f" stroke-width="1.2"/>
+<text x="640.0" y="881.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Tidepool bridge (Go)</text>
+<text x="640.0" y="897.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">ActivityPub ⇄ atproto</text>
+<text x="640.0" y="912.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">bridge PDS tdpl.io · handle DNS</text>
+<rect x="530" y="1060" width="180" height="60" rx="5" fill="#4fc15a" stroke="#2f8a39" stroke-width="1.2"/>
+<text x="620.0" y="1086.3" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Postgres 16</text>
+<text x="620.0" y="1102.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">bridge state</text>
+<rect x="790" y="845" width="220" height="60" rx="5" fill="#f8992e" stroke="#b5690f" stroke-width="1.2"/>
+<text x="900.0" y="871.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">relay (indigo)</text>
+<text x="900.0" y="887.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">crawls our two PDS hosts</text>
+<rect x="790" y="950" width="220" height="55" rx="5" fill="#f8992e" stroke="#b5690f" stroke-width="1.2"/>
+<text x="900.0" y="981.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Jetstream</text>
+<rect x="1075" y="545" width="330" height="180" rx="5" fill="#eef0f3" stroke="#9ea3ab" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="1087" y="562.6" font-size="13" font-weight="400" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">aggregators (cron containers)</text>
+<rect x="1095" y="580" width="290" height="38" rx="5" fill="#ffe23f" stroke="#b39e12" stroke-width="1.2"/>
+<text x="1240.0" y="602.9" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">kagi-news</text>
+<rect x="1095" y="623" width="290" height="38" rx="5" fill="#ffe23f" stroke="#b39e12" stroke-width="1.2"/>
+<text x="1240.0" y="645.9" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">bluesky-topics</text>
+<rect x="1095" y="666" width="290" height="38" rx="5" fill="#ffe23f" stroke="#b39e12" stroke-width="1.2"/>
+<text x="1240.0" y="688.6" font-size="13" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">reddit-highlights (kept, idle)</text>
+<rect x="1075" y="760" width="330" height="125" rx="5" fill="#ffffff" stroke="#7a7f87" stroke-width="1.2"/>
+<text x="1240.0" y="811.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">nightly backups (systemd timers)</text>
+<text x="1240.0" y="827.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Coves + Tidepool pg_dump</text>
+<text x="1240.0" y="842.0" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">PDS SQLite + signing keys</text>
+<path d="M1520.0,235.8 C1480.0,235.8 1470.0,259.5 1502.0,264.2 C1470.0,274.7 1506.0,297.5 1532.0,288.0 C1550.0,307.0 1610.0,307.0 1630.0,288.0 C1670.0,288.0 1670.0,269.0 1645.0,259.5 C1670.0,240.5 1630.0,221.5 1595.0,231.0 C1570.0,216.8 1530.0,216.8 1520.0,235.8 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="1570.0" y="259.7" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Comail SMTP</text>
+<text x="1570.0" y="275.4" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">sign-up codes · resets</text>
+<path d="M1740.0,235.8 C1700.0,235.8 1690.0,259.5 1722.0,264.2 C1690.0,274.7 1726.0,297.5 1752.0,288.0 C1770.0,307.0 1830.0,307.0 1850.0,288.0 C1890.0,288.0 1890.0,269.0 1865.0,259.5 C1890.0,240.5 1850.0,221.5 1815.0,231.0 C1790.0,216.8 1750.0,216.8 1740.0,235.8 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="1790.0" y="259.7" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Telegram</text>
+<text x="1790.0" y="275.4" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">operator alerts</text>
+<path d="M1545.0,407.5 C1481.0,407.5 1465.0,445.0 1516.2,452.5 C1465.0,469.0 1522.6,505.0 1564.2,490.0 C1593.0,520.0 1689.0,520.0 1721.0,490.0 C1785.0,490.0 1785.0,460.0 1745.0,445.0 C1785.0,415.0 1721.0,385.0 1665.0,400.0 C1625.0,377.5 1561.0,377.5 1545.0,407.5 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="1625.0" y="432.4" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Bluesky network</text>
+<text x="1625.0" y="448.1" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">bsky.network relays + Jetstream</text>
+<text x="1625.0" y="463.1" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">microcosm relay + Jetstream</text>
+<text x="1625.0" y="478.1" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">(fire.hose.cam)</text>
+<path d="M1540.0,602.5 C1480.0,602.5 1465.0,630.0 1513.0,635.5 C1465.0,647.6 1519.0,674.0 1558.0,663.0 C1585.0,685.0 1675.0,685.0 1705.0,663.0 C1765.0,663.0 1765.0,641.0 1727.5,630.0 C1765.0,608.0 1705.0,586.0 1652.5,597.0 C1615.0,580.5 1555.0,580.5 1540.0,602.5 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="1615.0" y="630.8" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Kagi News · Anthropic API</text>
+<text x="1615.0" y="646.4" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">public.api.bsky.app</text>
+<path d="M1530.0,995.0 C1478.0,995.0 1465.0,1025.0 1506.6,1031.0 C1465.0,1044.2 1511.8,1073.0 1545.6,1061.0 C1569.0,1085.0 1647.0,1085.0 1673.0,1061.0 C1725.0,1061.0 1725.0,1037.0 1692.5,1025.0 C1725.0,1001.0 1673.0,977.0 1627.5,989.0 C1595.0,971.0 1543.0,971.0 1530.0,995.0 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="1595.0" y="1011.1" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">PLC directory</text>
+<text x="1595.0" y="1026.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">plc.directory</text>
+<text x="1595.0" y="1041.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">DID writes: shared budget</text>
+<text x="1595.0" y="1056.8" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">(PDS + Tidepool, 5/min)</text>
+<path d="M1530.0,1112.5 C1478.0,1112.5 1465.0,1140.0 1506.6,1145.5 C1465.0,1157.6 1511.8,1184.0 1545.6,1173.0 C1569.0,1195.0 1647.0,1195.0 1673.0,1173.0 C1725.0,1173.0 1725.0,1151.0 1692.5,1140.0 C1725.0,1118.0 1673.0,1096.0 1627.5,1107.0 C1595.0,1090.5 1543.0,1090.5 1530.0,1112.5 Z" fill="#ffffff" stroke="#7a7f87" stroke-width="1.3"/>
+<text x="1595.0" y="1140.8" font-size="14" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">OVH Object Storage (S3)</text>
+<text x="1595.0" y="1156.5" font-size="12" font-weight="400" text-anchor="middle" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">PDS blobs · Tidepool blobs</text>
+<text x="295" y="1234.1" font-size="15" font-weight="600" text-anchor="start" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Legend</text>
+<rect x="295" y="1248" width="26" height="16" rx="3" fill="#ff8f8f" stroke="#b65b5b"/>
+<text x="330" y="1261" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Coves services</text>
+<rect x="295" y="1272" width="26" height="16" rx="3" fill="#f8992e" stroke="#b5690f"/>
+<text x="330" y="1285" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">Tidepool (fediverse bridge)</text>
+<rect x="295" y="1296" width="26" height="16" rx="3" fill="#4fc15a" stroke="#2f8a39"/>
+<text x="330" y="1309" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">databases / storage</text>
+<rect x="295" y="1320" width="26" height="16" rx="3" fill="#ffe23f" stroke="#b39e12"/>
+<text x="330" y="1333" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">scheduled bots</text>
+<rect x="295" y="1344" width="26" height="16" rx="3" fill="#ffffff" stroke="#7a7f87"/>
+<text x="330" y="1357" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">proxy / support</text>
+<line x1="295" y1="1376" x2="321" y2="1376" stroke="#2b313b" stroke-width="3.2"/>
+<text x="330" y="1380" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">main request path</text>
+<line x1="295" y1="1398" x2="321" y2="1398" stroke="#353b45" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="330" y="1402" font-size="13" fill="#1f2329" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">ops / admin</text>
+<polyline points="230,600 305,600" fill="none" stroke="#353b45" stroke-width="3.2" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="125,545 125,192 560,192 560,166" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="720,166 720,230 340,230 340,500" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="320,500 320,166" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<polyline points="460,515 485,515 485,325 530,325" fill="none" stroke="#353b45" stroke-width="3.2" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="460,560 530,560" fill="none" stroke="#353b45" stroke-width="3.2" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="450,500 450,270 900,270 900,290" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="420,700 420,865 530,865" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="640,360 640,460" fill="none" stroke="#353b45" stroke-width="3.2" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="640,618 640,680" fill="none" stroke="#353b45" stroke-width="3.2" stroke-linejoin="round" marker-start="url(#a)" marker-end="url(#a)"/>
+<polyline points="720,460 720,440 850,440 850,394" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="530,579 515,579 515,895 530,895" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1010,340 1045,340 1045,430 1480,430" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1010,340 1045,340 1045,875 1010,875" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="750,875 790,875" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="900,905 900,950" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="790,977 770,977 770,612 750,612" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1480,455 760,455 760,485 750,485" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="640,940 640,1060" fill="none" stroke="#353b45" stroke-width="3.2" stroke-linejoin="round" marker-start="url(#a)" marker-end="url(#a)"/>
+<polyline points="530,925 235,925" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-start="url(#a)" marker-end="url(#a)"/>
+<polyline points="125,862 125,780 350,780 350,700" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="720,940 720,1025 1475,1025" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="740,940 740,1135 1475,1135" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1010,385 1060,385 1060,1135 1475,1135" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1075,585 750,585" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1405,630 1475,630" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="750,510 780,510 780,200 1790,200 1790,222" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="885,200 885,168" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1100,200 1100,168" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1315,200 1315,168" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1570,200 1570,222" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<polyline points="1010,315 1450,315 1450,260 1480,260" fill="none" stroke="#353b45" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="246.2" y="579" width="41.5" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="267" y="592" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">HTTPS</text>
+<rect x="146.1" y="183" width="47.8" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="170" y="196" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">images</text>
+<rect x="544.6" y="221" width="110.8" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="600" y="234" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">img.coves.social</text>
+<rect x="330.4" y="291" width="79.3" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="370" y="304" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">ACME DNS-01</text>
+<rect x="597.2" y="261" width="85.6" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="640" y="274" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">pds.coves.me</text>
+<rect x="424.1" y="843" width="91.9" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="470" y="856" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">/ap · tdpl.io</text>
+<rect x="584.6" y="401" width="110.8" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="640" y="414" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">SSR + /api/proxy</text>
+<rect x="725.1" y="416" width="129.7" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="790" y="429" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">repo writes (OAuth)</text>
+<rect x="464.1" y="731" width="47.8" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="488" y="744" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">labels</text>
+<rect x="1198.3" y="421" width="123.4" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1260" y="434" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">firehose (crawled)</text>
+<rect x="730.4" y="781" width="79.3" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="770" y="794" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">"self" feed</text>
+<rect x="1157.3" y="446" width="205.3" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1260" y="459" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">"bsky" + "fire" Jetstream feeds</text>
+<rect x="286.8" y="916" width="186.4" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="380" y="929" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">ActivityPub fetch + delivery</text>
+<rect x="181.4" y="771" width="117.1" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="240" y="784" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">inbox · webfinger</text>
+<rect x="1223.5" y="1016" width="73.0" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1260" y="1029" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">DID writes</text>
+<rect x="879.2" y="1126" width="41.5" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="900" y="1139" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">blobs</text>
+<rect x="880.9" y="576" width="98.2" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="930" y="589" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">posts via XRPC</text>
+<rect x="944.6" y="191" width="110.8" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1000" y="204" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">AppView outbound</text>
+<rect x="1216.7" y="306" width="66.7" height="18" rx="3" fill="#ffffff" fill-opacity="0.92"/>
+<text x="1250" y="319" font-size="11.5" text-anchor="middle" fill="#30353d" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">PDS email</text>
+</svg>
