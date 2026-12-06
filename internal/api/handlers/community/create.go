@@ -1,14 +1,24 @@
 package community
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"Coves/internal/api/middleware"
 	"Coves/internal/api/reqbody"
 	"Coves/internal/api/xrpc"
+	"Coves/internal/atproto/pds"
 	"Coves/internal/core/communities"
 )
+
+// creatorSubscribeTimeout bounds the best-effort subscribe of a community's
+// creator after the community is created.
+const creatorSubscribeTimeout = 10 * time.Second
 
 // CreateHandler handles community creation, gated by the instance's
 // community creation policy.
@@ -84,6 +94,8 @@ func (h *CreateHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.subscribeCreator(r, community, userDID)
+
 	// Return success response matching lexicon output
 	response := map[string]interface{}{
 		"uri":    community.RecordURI,
@@ -98,5 +110,58 @@ func (h *CreateHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		// Log encoding errors but don't return error response (headers already sent)
 		// This follows Go's standard practice for HTTP handlers
 		_ = err
+	}
+}
+
+// subscribeCreator subscribes the creator to the community they just created.
+// It is best effort: the community exists either way, so a failure is logged
+// and the create still succeeds.
+func (h *CreateHandler) subscribeCreator(r *http.Request, community *communities.Community, creatorDID string) {
+	// SubscribeToCommunity refuses every private community, so trying would
+	// only log a misleading failure.
+	if community.Visibility == "private" {
+		return
+	}
+	communityDID := community.DID
+
+	session := middleware.GetOAuthSession(r)
+	if session == nil {
+		log.Printf("[COMMUNITY_CREATE] no OAuth session to subscribe creator %s to community %s", creatorDID, communityDID)
+		return
+	}
+
+	// Detached from the request: a client that disconnects once the community
+	// exists must not lose the creator's subscription.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), creatorSubscribeTimeout)
+	defer cancel()
+
+	if _, err := h.service.SubscribeToCommunity(ctx, session, communityDID, 0 /* omitted: service default */, nil); err != nil {
+		// The error text can embed the OAuth session ID, so it is redacted.
+		message := err.Error()
+		if session.SessionID != "" {
+			message = strings.ReplaceAll(message, session.SessionID, "[redacted]")
+		}
+		log.Printf("[COMMUNITY_CREATE] failed to subscribe creator %s to community %s (%s): %s",
+			creatorDID, communityDID, subscribeFailureClass(err), message)
+	}
+}
+
+// subscribeFailureClass names the kind of a subscribe failure.
+func subscribeFailureClass(err error) string {
+	switch {
+	case errors.Is(err, pds.ErrSessionExpired):
+		return "OAuth session expired"
+	case errors.Is(err, pds.ErrSessionBusy):
+		return "OAuth session busy"
+	case errors.Is(err, communities.ErrUnauthorized), pds.IsAuthError(err):
+		return "unauthorized"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, communities.ErrCommunityNotFound):
+		return "community not found"
+	case errors.Is(err, communities.ErrCommunityRemoved):
+		return "community removed"
+	default:
+		return "subscribe error"
 	}
 }

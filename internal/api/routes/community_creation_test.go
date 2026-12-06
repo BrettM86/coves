@@ -3,6 +3,7 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,14 +16,17 @@ import (
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
 
+	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // creationRecordingService is a communities.Service that records whether
-// CreateCommunity was reached. Every other method is the nil embedded
-// interface and panics if called.
+// CreateCommunity was reached. SubscribeToCommunity, which a successful create
+// calls to subscribe the creator, refuses, so the 200 also proves that a failed
+// auto-subscribe does not fail the create. Every other method is the nil
+// embedded interface and panics if called.
 type creationRecordingService struct {
 	communities.Service
 	createCalls atomic.Int32
@@ -31,6 +35,10 @@ type creationRecordingService struct {
 func (s *creationRecordingService) CreateCommunity(_ context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {
 	s.createCalls.Add(1)
 	return &communities.Community{DID: "did:plc:createdcommunity", Handle: "c-" + req.Name + ".coves.social"}, nil
+}
+
+func (s *creationRecordingService) SubscribeToCommunity(context.Context, *oauth.ClientSessionData, string, int, *bool) (*communities.Subscription, error) {
+	return nil, errors.New("creationRecordingService: subscribe refused")
 }
 
 // TestCommunityCreateRoute_InstanceAdminsPolicy drives

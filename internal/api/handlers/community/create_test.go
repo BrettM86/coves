@@ -4,21 +4,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"Coves/internal/api/middleware"
+	"Coves/internal/atproto/pds"
 	"Coves/internal/core/communities"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockCommunityService implements communities.Service for testing
 type mockCommunityService struct {
-	createFunc func(ctx context.Context, req communities.CreateCommunityRequest) (*communities.Community, error)
+	createFunc    func(ctx context.Context, req communities.CreateCommunityRequest) (*communities.Community, error)
+	subscribeFunc func(ctx context.Context, session *oauth.ClientSessionData, communityIdentifier string, contentVisibility int, favorite *bool) (*communities.Subscription, error)
 }
 
 func (m *mockCommunityService) CreateCommunity(ctx context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {
@@ -54,6 +62,9 @@ func (m *mockCommunityService) SearchCommunities(ctx context.Context, req commun
 }
 
 func (m *mockCommunityService) SubscribeToCommunity(ctx context.Context, session *oauth.ClientSessionData, communityIdentifier string, contentVisibility int, favorite *bool) (*communities.Subscription, error) {
+	if m.subscribeFunc != nil {
+		return m.subscribeFunc(ctx, session, communityIdentifier, contentVisibility, favorite)
+	}
 	return nil, nil
 }
 
@@ -239,24 +250,46 @@ func createdBy(t *testing.T, userDID string, body map[string]any) (communities.C
 	t.Helper()
 
 	var forwarded communities.CreateCommunityRequest
-	handler := NewCreateHandler(&mockCommunityService{
+	service := &mockCommunityService{
 		createFunc: func(_ context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {
 			forwarded = req
-			return &communities.Community{
-				DID:       "did:plc:created",
-				Handle:    "c-" + req.Name + ".coves.social",
-				RecordURI: "at://did:plc:created/social.coves.community.profile/self",
-				RecordCID: "bafycreated",
-				// Seeded so the response assertion can prove the handler serves
-				// a hand-built envelope rather than the entity — see
-				// assertRecordWriteEnvelope in update_test.go. A community
-				// created through the service really does carry these.
-				PDSPassword:     "hunter2",
-				PDSAccessToken:  "access-jwt",
-				PDSRefreshToken: "refresh-jwt",
-			}, nil
+			return createdCommunity(req), nil
 		},
-	}, communities.CreationAnyone, adminSet{})
+	}
+
+	ctx := context.Background()
+	if userDID != "" {
+		ctx = context.WithValue(ctx, middleware.UserDIDKey, userDID)
+	}
+	// Serve first: Go leaves the order of a return list's operand reads and
+	// calls unspecified, so forwarded must be read after the call.
+	rec := serveCreate(t, ctx, service, body)
+	return forwarded, rec
+}
+
+// createdCommunity is the community the fake service answers a create with.
+func createdCommunity(req communities.CreateCommunityRequest) *communities.Community {
+	return &communities.Community{
+		DID:       "did:plc:created",
+		Handle:    "c-" + req.Name + ".coves.social",
+		RecordURI: "at://did:plc:created/social.coves.community.profile/self",
+		RecordCID: "bafycreated",
+		// Seeded so the response assertion can prove the handler serves
+		// a hand-built envelope rather than the entity — see
+		// assertRecordWriteEnvelope in update_test.go. A community
+		// created through the service really does carry these.
+		PDSPassword:     "hunter2",
+		PDSAccessToken:  "access-jwt",
+		PDSRefreshToken: "refresh-jwt",
+	}
+}
+
+// serveCreate sends one create request carrying body on ctx through a handler
+// over service, under the anyone creation policy, and returns the recorder.
+func serveCreate(t *testing.T, ctx context.Context, service *mockCommunityService, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+
+	handler := NewCreateHandler(service, communities.CreationAnyone, adminSet{})
 
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -264,13 +297,11 @@ func createdBy(t *testing.T, userDID string, body map[string]any) (communities.C
 	}
 	req := httptest.NewRequest(http.MethodPost, "/xrpc/social.coves.community.create", bytes.NewReader(encoded))
 	req.Header.Set("Content-Type", "application/json")
-	if userDID != "" {
-		req = req.WithContext(context.WithValue(req.Context(), middleware.UserDIDKey, userDID))
-	}
+	req = req.WithContext(ctx)
 
 	w := httptest.NewRecorder()
 	handler.HandleCreate(w, req)
-	return forwarded, w
+	return w
 }
 
 func TestCreateHandler_DerivesTheCreatorFromTheSession(t *testing.T) {
@@ -355,6 +386,177 @@ func TestCreateHandler_SuccessResponse(t *testing.T) {
 		"did":    "did:plc:created",
 		"handle": "c-gaming.coves.social",
 	})
+}
+
+// subscribeCall is one SubscribeToCommunity call the fake service saw.
+type subscribeCall struct {
+	ctxErr            error
+	hasDeadline       bool
+	session           *oauth.ClientSessionData
+	community         string
+	contentVisibility int
+	favorite          *bool
+}
+
+// TestCreateHandler_SubscribesTheCreator pins the creator auto-subscribe: a
+// successful create subscribes the creator to the new community with their own
+// OAuth session, default content visibility and no favorite. The subscribe is
+// best effort — when it fails, or there is no OAuth session to write it with,
+// the community still exists, so the create still answers its exact 200
+// envelope.
+func TestCreateHandler_SubscribesTheCreator(t *testing.T) {
+	t.Parallel()
+
+	const creatorDID = "did:plc:author"
+	session := createTestOAuthSession(creatorDID)
+
+	tests := []struct {
+		name               string
+		session            *oauth.ClientSessionData
+		visibility         string
+		subscribeErr       error
+		wantSubscribeCalls int
+	}{
+		{name: "subscribes the creator with their session", session: session, wantSubscribeCalls: 1},
+		// The service refuses every subscribe to a private community, so the
+		// handler must not attempt one.
+		{name: "a private community does not subscribe the creator", session: session, visibility: "private", wantSubscribeCalls: 0},
+		{name: "a failed subscribe still answers the create", session: session, subscribeErr: errors.New("PDS refused the subscription record"), wantSubscribeCalls: 1},
+		{name: "no OAuth session still answers the create", session: nil, wantSubscribeCalls: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu    sync.Mutex
+				calls []subscribeCall
+			)
+			service := &mockCommunityService{
+				createFunc: func(_ context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {
+					created := createdCommunity(req)
+					created.Visibility = tc.visibility
+					return created, nil
+				},
+				subscribeFunc: func(ctx context.Context, s *oauth.ClientSessionData, community string, contentVisibility int, favorite *bool) (*communities.Subscription, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					calls = append(calls, subscribeCall{session: s, community: community, contentVisibility: contentVisibility, favorite: favorite})
+					if tc.subscribeErr != nil {
+						return nil, tc.subscribeErr
+					}
+					return &communities.Subscription{UserDID: creatorDID, CommunityDID: community}, nil
+				},
+			}
+
+			ctx := middleware.SetTestUserDID(context.Background(), creatorDID)
+			if tc.session != nil {
+				ctx = middleware.SetTestOAuthSession(ctx, tc.session)
+			}
+			requestVisibility := tc.visibility
+			if requestVisibility == "" {
+				requestVisibility = "public"
+			}
+			w := serveCreate(t, ctx, service, map[string]any{"name": "gaming", "visibility": requestVisibility})
+
+			require.Equalf(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+			assertRecordWriteEnvelope(t, w, map[string]string{
+				"uri":    "at://did:plc:created/social.coves.community.profile/self",
+				"cid":    "bafycreated",
+				"did":    "did:plc:created",
+				"handle": "c-gaming.coves.social",
+			})
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, calls, tc.wantSubscribeCalls, "SubscribeToCommunity calls")
+			for _, call := range calls {
+				assert.Same(t, tc.session, call.session, "the creator's own OAuth session writes the subscription")
+				assert.Equal(t, "did:plc:created", call.community, "the subscription targets the created community's DID")
+				assert.Equal(t, 0, call.contentVisibility, "contentVisibility")
+				assert.Nil(t, call.favorite, "favorite")
+			}
+		})
+	}
+}
+
+// TestCreateHandler_SubscribeFailureLogRedactsTheSessionID pins that a failed
+// creator subscribe is logged with the operator-useful detail of the error but
+// never with the OAuth session ID the error text can embed. It swaps the
+// standard logger's output, so it is not parallel.
+func TestCreateHandler_SubscribeFailureLogRedactsTheSessionID(t *testing.T) {
+	const (
+		creatorDID = "did:plc:author"
+		sessionID  = "sess-7f3a9c2e-redact-me-41b8"
+	)
+	session := createTestOAuthSession(creatorDID)
+	session.SessionID = sessionID
+
+	var logged bytes.Buffer
+	previousOutput := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previousOutput) })
+
+	service := &mockCommunityService{
+		createFunc: func(_ context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {
+			return createdCommunity(req), nil
+		},
+		subscribeFunc: func(context.Context, *oauth.ClientSessionData, string, int, *bool) (*communities.Subscription, error) {
+			return nil, fmt.Errorf("failed to create PDS client: failed to resume OAuth session for DID=%s, sessionID=%s: %w",
+				creatorDID, sessionID, pds.ErrSessionExpired)
+		},
+	}
+
+	ctx := middleware.SetTestOAuthSession(middleware.SetTestUserDID(context.Background(), creatorDID), session)
+	w := serveCreate(t, ctx, service, map[string]any{"name": "gaming", "visibility": "public"})
+	require.Equalf(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+
+	output := logged.String()
+	assert.NotContains(t, output, sessionID, "the log leaked the OAuth session ID")
+	assert.Contains(t, output, "did:plc:created", "the log names the created community")
+	assert.Contains(t, output, "failed to resume OAuth session", "the log keeps the non-secret detail of the error")
+}
+
+// TestCreateHandler_SubscribeOutlivesTheClientDisconnect pins that once the
+// community exists, a client that drops the connection does not lose the
+// creator's subscription: the subscribe runs on a context the request's
+// cancellation does not reach, but one that still has a deadline.
+func TestCreateHandler_SubscribeOutlivesTheClientDisconnect(t *testing.T) {
+	t.Parallel()
+
+	const creatorDID = "did:plc:author"
+
+	requestCtx, disconnect := context.WithCancel(context.Background())
+	t.Cleanup(disconnect)
+
+	var (
+		mu    sync.Mutex
+		calls []subscribeCall
+	)
+	service := &mockCommunityService{
+		createFunc: func(_ context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {
+			// The client goes away after the community was written.
+			disconnect()
+			return createdCommunity(req), nil
+		},
+		subscribeFunc: func(ctx context.Context, s *oauth.ClientSessionData, community string, contentVisibility int, favorite *bool) (*communities.Subscription, error) {
+			_, hasDeadline := ctx.Deadline()
+			mu.Lock()
+			defer mu.Unlock()
+			calls = append(calls, subscribeCall{ctxErr: ctx.Err(), hasDeadline: hasDeadline, session: s, community: community})
+			return &communities.Subscription{UserDID: creatorDID, CommunityDID: community}, nil
+		},
+	}
+
+	ctx := middleware.SetTestOAuthSession(middleware.SetTestUserDID(requestCtx, creatorDID), createTestOAuthSession(creatorDID))
+	serveCreate(t, ctx, service, map[string]any{"name": "gaming", "visibility": "public"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, calls, 1, "SubscribeToCommunity calls")
+	assert.NoError(t, calls[0].ctxErr, "the subscribe context was canceled with the client's request")
+	assert.True(t, calls[0].hasDeadline, "the subscribe context must carry a bounded deadline")
 }
 
 func TestCreateHandler_MalformedBody(t *testing.T) {
