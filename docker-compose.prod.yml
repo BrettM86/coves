@@ -422,6 +422,11 @@ services:
       # Rate limits. Empty (the default) leaves them off. Measure AppView-to-PDS
       # request volume before enabling (docs/PRODUCTION_DEPLOY.md).
       PDS_RATE_LIMITS_ENABLED: ${PDS_RATE_LIMITS_ENABLED:-}
+      # Addresses exempt from every PDS rate limit, comma-separated exact IPs
+      # (the PDS drops any /cidr suffix). Set it to the coves-prod-network
+      # gateway: the AppView reaches the PDS through Caddy at its public URL, so
+      # all its traffic arrives from that one address.
+      PDS_RATE_LIMIT_BYPASS_IPS: ${PDS_RATE_LIMIT_BYPASS_IPS:-}
 
       # Production mode
       PDS_DEV_MODE: "false"
@@ -478,8 +483,13 @@ services:
     logging: *journald-logging
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      # IPv4 only. Docker presents IPv6 clients as the coves-prod-network
+      # gateway (172.18.0.1), which PDS_RATE_LIMIT_BYPASS_IPS exempts from
+      # every PDS limit, so an IPv6 listener would let anyone skip them. No
+      # DNS record points at this host over IPv6 (img.coves.social's AAAA
+      # records are Cloudflare's), so nothing needs IPv6 ingress.
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
     environment:
       # Required for wildcard SSL via DNS challenge
       # Create at: Cloudflare Dashboard → My Profile → API Tokens → Create Token
