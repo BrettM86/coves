@@ -110,6 +110,8 @@ coves.social {
     # Serve .well-known files for DID verification
     handle /.well-known/* {
         header Access-Control-Allow-Origin "*"
+        # The file has no extension; Apple expects it as JSON.
+        header /.well-known/apple-app-site-association Content-Type application/json
         root * /srv
         file_server
     }
@@ -514,6 +516,7 @@ pds.coves.me, coves.me {
     # app to it, so a password the app saved at sign-up is offered here (iOS
     # webcredentials, Android get_login_creds). Same files as coves.social.
     handle /.well-known/apple-app-site-association {
+        header Content-Type application/json
         root * /srv
         file_server
     }
