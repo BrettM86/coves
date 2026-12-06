@@ -1,6 +1,6 @@
 # PRD: Community moderators mark posts and comments NSFW
 
-**Status:** Draft 2, 2026-12-05, revised after a `/second-opinion` review of draft 1 (§ 13). Nothing is built. Open questions in § 9 need Bretton's answers before the build.
+**Status:** Approved for planning, 2026-12-05. Bretton answered § 9 the same day. Draft 2 was revised after a `/second-opinion` review of draft 1 (§ 13). Nothing is built. This build covers the AppView and web; mobile and Tidepool are separate work (Q5, Q8).
 
 **Scope:** Coves AppView (`coves`), web client (`coves-frontend`), mobile client (`coves-mobile`). Tidepool only as a consumer contract (§ 7).
 
@@ -18,7 +18,7 @@ Audited 2026-12-05 against coves `origin/main` `ccef6a90`, coves-frontend `origi
 | Storage | `moderation_decisions` already allows `kind = 'label'` with `scope_kind = 'community'` and a `scope_community_did` (migration 050). Nothing writes such a row. |
 | Served views | Post views (an inline subquery in `post_repo.go`) and comment views (`comment_repo.go` `ActiveLabelsByURIs`) build `moderation.contentLabels[].sources` from every active label decision, whatever its value, with `scope.kind` and `scope.communityDid`. A community-scope `nsfw` decision would be served with no change to these reads. |
 | Web | Every sensitivity check (`isSensitivePost`: post and comment blur, notification rows, profile comments, RSS) treats any active `nsfw` content label as sensitive, whatever its source. `labelAttribution` already maps a `community` source to "Labeled by community moderators." The Appeal button is offered only for the `instance` origin. |
-| Mobile | `Post.isSensitive` blurs on any `nsfw` content label, whatever its source, so old installs would blur a community mark. Mobile has no "Labeled by…" line yet (the NSFW PRD's chunk 7 mobile part is not built). The mobile moderators PRD lists "no moderator NSFW marking" as a carried-over decision. |
+| Mobile | The MacBook's local `main` (`f42d68f`, not yet on `origin/main`) blurs posts and comments on any `nsfw` content label, shows "Labeled by the author.", "Labeled by Coves moderation." and "Labeled by community moderators." lines, each with a circled ! button that opens a sheet explaining the label, offers Appeal there for a Coves moderation label, and renders `contentLabeled` and `appealResolved` rows. It has no report queue. The moderators branch (`ce2f7c4`) predates that commit, and its PRD lists "no moderator NSFW marking" as a carried-over decision. |
 | Appeals | `createReport` with `#reasonAppeal` accepts only an active instance `nsfw` label (`activeInstanceNSFWLabelTx`); a community-scope label is `NoActiveLabel`. Appeals are admin-only and excluded from community queues. Uniqueness is keyed on `target_uri` and `(target_uri, subject_cid)` only (migration 104). |
 | Rate limits | Community actions have separate budgets: `RemovalLimits` (counts `remove` and `apply-removal`) and `BanLimits`. Nothing would count a label. |
 | Notifications | `contentLabeled` fires only for automatic instance labels. Manual admin labels notify nobody. |
@@ -156,7 +156,7 @@ Fits the approved moderation outcome notifications PRD's one mapping (its § 5.1
 - A community row names the moderator when the action has an actor (`moderatorDid` in `moderation_detail`), and only the community for an actorless inherited record, exactly as that PRD's § 4.5 does for removals and bans.
 - The recipient is the indexed author (`posts.author_did`, `comments.commenter_did`), not the subject URI's repo DID, which for a legacy v1 post is the community.
 - Its effect rules apply (its § 4.1): a held mark notifies once when it applies, not when it is held; no row for a superseded change, a demote or re-apply, an inherited record outside the freshness window, or a moderator marking their own content.
-- Build after that PRD's backend chunks (Q8), so this is two mapping rows and two call sites.
+- Build after that PRD's backend chunks (Q8), so this is three mapping rows and their call sites.
 
 Manual instance labels still notify nobody (§ 12).
 
@@ -167,7 +167,7 @@ Manual instance labels still notify nobody (§ 12).
 - **Content authored on Lemmy** cannot be marked there by anyone but its creator (§ 1). A Coves mark on it stays local: Coves readers see a blur, the home instance does not. Lemmy moderators have no equivalent action.
 - **Bridged communities** cannot be marked through Coves (§ 4.4).
 - The record's `moderator` field is never sent to Lemmy.
-- Recommended: no Tidepool work in this PRD. Add marks to R5's scope when R5 is built, and record this contract in Tidepool's native community federation PRD. Until then, marks are local to Coves, as instance labels are today.
+- Decided (Q5): no Tidepool work in this build; it is done independently against the contract in § 7. Until then, marks are local to Coves servers, as instance labels are today.
 
 ## 5. Web
 
@@ -180,13 +180,13 @@ On `main` (moderator tools merged at `a456ac2f`):
 - Modlog (Q4): community label entries.
 - Strings in `en.json`.
 
-## 6. Mobile
+## 6. Mobile (separate work, Q8)
 
 On `prd/prd_mobile_community_moderators` after its current chunks:
 
 - Post and comment menus: Mark NSFW / Remove NSFW label from `communityModeration`, with the act-as choice.
 - Appeal (Q2), report-queue appeal entries (Q2), notification rows (Q3, through the outcome row the notifications PRD adds) and modlog entries (Q4).
-- The "Labeled by…" line is Q9.
+- The "Labeled by community moderators." line and its ! sheet already exist (§ 1). The sheet needs community copy and, with Q2, the Appeal button for a community mark. Bretton noted on 2026-12-05 that the ! button may not be an obvious entry point; that is for the mobile work to weigh.
 - Old installs keep working: they blur on any `nsfw` content label and ignore the new tokens.
 
 ## 7. Contracts and lexicons
@@ -208,17 +208,20 @@ On `prd/prd_mobile_community_moderators` after its current chunks:
 - A mark is public in the protocol sense: its record is in the community's repo.
 - Hostile records from another host: the key check rejects mismatched records, unknown values create no decision, and the record carries no free text.
 
-## 9. Open questions for Bretton
+## 9. Decisions
 
-- **Q1. Mechanism.** A record in the community repo (§ 4.1 option 1)? Recommended: yes. It keeps the 2026-10-19 "community decisions are records" rule and shows the community, not Coves, as the decision's author to every consumer.
-- **Q2. Appeals.** Who handles an appeal of a moderator's mark? Recommended: the community's own moderators, through their report queue, with admins acting through the same queue (§ 4.7). Smaller alternative: no appeal in this release; "Learn more" points the author at the community's moderators.
-- **Q3. Notify the author?** Recommended: yes on a mark and on a community appeal outcome, naming the moderator per the notifications PRD's § 4.5; no on a retraction, matching the instance behaviour.
-- **Q4. Modlog.** Recommended: community marks in the public community modlog, instance labels still withheld (§ 4.8). Alternative: a moderator-only query.
-- **Q5. Federation.** Recommended: no Tidepool work now; marks join NSFW PRD R5 when it is built and reach Lemmy only for Coves-authored content.
-- **Q6. Classifier.** Should an active community mark stop the automatic instance label? Recommended: no (§ 4.6): suppression opens a mark-then-retract hole and needs a re-score hook to close it. The cost is a redundant second label.
-- **Q7. Comments too?** Recommended: yes, posts and comments together. Instance labels already cover both, and comment images are where Lemmy content most often arrives flagged.
-- **Q8. Build order.** Recommended: the notifications PRD's backend first, then this backend, then web on `main`, then mobile on its moderators branch.
-- **Q9. Mobile "Labeled by…" line.** Mobile has no attribution line for any label source (the NSFW PRD's chunk 7 mobile part). Without it a mobile reader sees a blur with no source and no Appeal entry point. Recommended: build it in this PRD's mobile chunk, for all three sources (about 1 day: a widget under the blur banner reading `contentLabels[].sources` and `record.labels`, plus widget tests). Alternative: leave it to the NSFW PRD's mobile loop, and ship mobile mark controls without an appeal entry point.
+Decided by Bretton on 2026-12-05. Each line keeps the question and the option chosen.
+
+
+- **Q1. Mechanism.** A record in the community repo (§ 4.1 option 1)? Decided as recommended: yes. It keeps the 2026-10-19 "community decisions are records" rule and shows the community, not Coves, as the decision's author to every consumer.
+- **Q2. Appeals.** Who handles an appeal of a moderator's mark? Decided as recommended: the community's own moderators, through their report queue, with admins acting through the same queue (§ 4.7). Smaller alternative: no appeal in this release; "Learn more" points the author at the community's moderators.
+- **Q3. Notify the author?** Decided as recommended: yes on a mark and on a community appeal outcome, naming the moderator per the notifications PRD's § 4.5; no on a retraction, matching the instance behaviour. Notifying on a retraction is filed as a follow-up in the central backlog (§ 12).
+- **Q4. Modlog.** Decided as recommended: community marks in the public community modlog, instance labels still withheld (§ 4.8). Alternative: a moderator-only query.
+- **Q5. Federation.** Decided: no Tidepool work in this build. The Tidepool work (§ 4.10) is done independently, on its own schedule; marks reach Lemmy only for Coves-authored content.
+- **Q6. Classifier.** Should an active community mark stop the automatic instance label? Decided as recommended: no (§ 4.6): suppression opens a mark-then-retract hole and needs a re-score hook to close it. The cost is a redundant second label.
+- **Q7. Comments too?** Decided as recommended: yes, posts and comments together. Instance labels already cover both, and comment images are where Lemmy content most often arrives flagged.
+- **Q8. Build order.** Decided: the notifications PRD's backend first, then this backend, then web on `main`. Mobile is separate work, like Tidepool, and is not part of this build.
+- **Q9. Mobile "Labeled by…" line.** Not needed: draft 2 asked this from a stale branch. Mobile already has the line and its ! sheet (§ 1).
 
 ## 10. Chunks
 
@@ -227,10 +230,10 @@ On `prd/prd_mobile_community_moderators` after its current chunks:
 3. Backend: notification mapping rows and `labelScope` (Q3).
 4. Backend: community appeals (Q2): migration, procedure, queue entry, grant on deactivation, deny, appeal notifications.
 5. Web: menus, "Learn more" copy, appeal and queue entry, notification rows, modlog entries.
-6. Mobile: menus, appeal and queue entry, notification rows, modlog entries, attribution line (Q9).
+6. Mobile, separate work (Q8): menus, sheet copy and Appeal for a community mark, notification rows, modlog entries.
 7. Live QA on the local stack with real moderator, owner, admin and author accounts: mark, blur on web (Firefox) and the emulator, retract, appeal and both resolutions, firehose copy and replay, a record written directly to a community repo (valid, mismatched key, unknown value), a removed and a deleted subject, a comment moved between communities, admin acting for the community.
 
-Chunks 1, 2 and 5 deliver marking on web. Chunks 1-2 alone make marks visible to every reader but leave marking API-only.
+This build is chunks 1-5 and 7 (web only in 7). Chunks 1, 2 and 5 deliver marking on web. Chunks 1-2 alone make marks visible to every reader but leave marking API-only.
 
 ## 11. Testing
 
@@ -250,6 +253,8 @@ Real infrastructure only, per TEST_ARCHITECTURE.md.
 
 - **Manual instance labels notify nobody.** Only automatic ones do. Making admin labels notify is one mapping row in the notifications PRD; raised because community marks would otherwise be the only manual label that notifies.
 - **Option 5 label projection** of community marks for third-party labeler-aware apps, unchanged from the moderators PRD.
+- **Notifying the author when a mark is retracted** (Q3). Filed in the central backlog on 2026-12-05.
+- **Appeals from an author on another Coves server.** `appealContentLabel` takes Coves sessions on the hosting server only. Accepting service auth, as `createReport` does, would let another server's author appeal to the host.
 - **A community `nsfw` warning blurring its posts** (NSFW PRD Q7). Until it changes, marking posts one by one is how moderators blur an NSFW community's posts.
 
 ## 13. Review record
