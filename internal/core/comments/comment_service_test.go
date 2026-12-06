@@ -2876,6 +2876,10 @@ func (*mockCommunityRepo) SaveProvisioningAccount(context.Context, *communities.
 	return nil
 }
 
+func (*mockCommunityRepo) ReserveProvisioningAccount(context.Context, *communities.ProvisioningAccount, communities.CreationLimits) error {
+	return nil
+}
+
 func (*mockCommunityRepo) GetProvisioningAccountByHandle(context.Context, string) (*communities.ProvisioningAccount, error) {
 	return nil, communities.ErrProvisioningAccountNotFound
 }

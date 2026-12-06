@@ -4,9 +4,11 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,15 +156,7 @@ func TestCommunityRepository_ProvisioningAccounts(t *testing.T) {
 
 	id := testkit.UniqueIDWithPrefix(t, "prov")
 	handle := "c-" + id + ".communities.coves.local"
-	account := &communities.ProvisioningAccount{
-		Handle:       handle,
-		Name:         id,
-		CreatedByDID: "did:plc:creator" + id,
-		HostedByDID:  "did:web:coves.local",
-		PDSURL:       testkit.Endpoints().PDS.BaseURL,
-		PDSEmail:     "c-" + id + "@communities.coves.local",
-		PDSPassword:  "generated-password-" + id,
-	}
+	account := newProvisioningAccount(id, "did:plc:creator"+id, "did:web:coves.local")
 
 	if err := repo.SaveProvisioningAccount(ctx, account); err != nil {
 		t.Fatalf("SaveProvisioningAccount: %v", err)
@@ -206,5 +200,441 @@ func TestCommunityRepository_ProvisioningAccounts(t *testing.T) {
 	}
 	if _, err := repo.GetProvisioningAccountByHandle(ctx, handle); !errors.Is(err, communities.ErrProvisioningAccountNotFound) {
 		t.Errorf("GetProvisioningAccountByHandle after delete error = %v, want %v", err, communities.ErrProvisioningAccountNotFound)
+	}
+}
+
+// newProvisioningAccount is the provisioning account fixture for handle
+// "c-<id>.communities.coves.local", created by createdBy and hosted by hostedBy.
+func newProvisioningAccount(id, createdBy, hostedBy string) *communities.ProvisioningAccount {
+	return &communities.ProvisioningAccount{
+		Handle:       "c-" + id + ".communities.coves.local",
+		Name:         id,
+		CreatedByDID: createdBy,
+		HostedByDID:  hostedBy,
+		PDSURL:       testkit.Endpoints().PDS.BaseURL,
+		PDSEmail:     "c-" + id + "@communities.coves.local",
+		PDSPassword:  "generated-password-" + id,
+	}
+}
+
+// creationLimitThisHost is the instance DID the creation-limit fixtures host
+// their communities on.
+const creationLimitThisHost = "did:web:coves.local"
+
+// creationLimitRow is one row a creation-limit count may see: either a
+// finished community or a pending provisioning account, aged by the database
+// clock.
+type creationLimitRow struct {
+	// id makes the handle "c-<id>.communities.coves.local"; rows sharing an id
+	// share a handle (a finished community with a leftover provisioning row).
+	id        string
+	createdBy string
+	// hostedBy defaults to creationLimitThisHost.
+	hostedBy string
+	// community is true for a communities row, false for a provisioning row.
+	community bool
+	// uncredentialed makes a communities row without stored PDS credentials:
+	// the row the firehose consumer indexes from a profile record, which
+	// anyone on the instance's domain can publish. Communities rows have
+	// credentials (are hosted by this instance) unless this is set.
+	uncredentialed bool
+	// age is a Postgres interval subtracted from now(), e.g. "23 hours".
+	age string
+}
+
+// seedCreationLimitRows writes rows and backdates their created_at against
+// the database clock.
+func seedCreationLimitRows(t *testing.T, ctx context.Context, db *sql.DB, repo communities.Repository, rows []creationLimitRow) {
+	t.Helper()
+	for _, row := range rows {
+		hostedBy := row.hostedBy
+		if hostedBy == "" {
+			hostedBy = creationLimitThisHost
+		}
+		account := newProvisioningAccount(row.id, row.createdBy, hostedBy)
+		if !row.community {
+			if err := repo.SaveProvisioningAccount(ctx, account); err != nil {
+				t.Fatalf("seed provisioning row %s: %v", row.id, err)
+			}
+			if _, err := db.ExecContext(ctx,
+				`UPDATE community_provisioning_accounts SET created_at = now() - $2::interval WHERE handle = $1`,
+				account.Handle, row.age); err != nil {
+				t.Fatalf("backdate provisioning row %s: %v", row.id, err)
+			}
+			continue
+		}
+		did := "did:plc:limit" + row.id
+		community := &communities.Community{
+			DID:          did,
+			Handle:       account.Handle,
+			Name:         row.id,
+			OwnerDID:     did,
+			CreatedByDID: row.createdBy,
+			HostedByDID:  hostedBy,
+			Visibility:   "public",
+			CreatedAt:    time.Now(),
+			UpdatedAt:    time.Now(),
+		}
+		if !row.uncredentialed {
+			community.PDSEmail = account.PDSEmail
+			community.PDSPassword = account.PDSPassword
+			community.PDSAccessToken = "access-token-" + row.id
+			community.PDSRefreshToken = "refresh-token-" + row.id
+			community.PDSURL = account.PDSURL
+		}
+		if _, err := repo.Create(ctx, community); err != nil {
+			t.Fatalf("seed community row %s: %v", row.id, err)
+		}
+		if _, err := db.ExecContext(ctx,
+			`UPDATE communities SET created_at = now() - $2::interval WHERE did = $1`,
+			did, row.age); err != nil {
+			t.Fatalf("backdate community row %s: %v", row.id, err)
+		}
+	}
+}
+
+// assertCreationLimitRefusal checks err is a *CreationLimitError with the
+// given code and limit, and that the refused account was not saved.
+func assertCreationLimitRefusal(t *testing.T, ctx context.Context, repo communities.Repository, err error, account *communities.ProvisioningAccount, wantCode communities.CreationLimitCode, wantLimit int) {
+	t.Helper()
+	var limitErr *communities.CreationLimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("ReserveProvisioningAccount error = %v, want *CreationLimitError %q", err, wantCode)
+	}
+	if limitErr.Code != wantCode || limitErr.Limit != wantLimit {
+		t.Errorf("CreationLimitError = {Code: %q, Limit: %d}, want {Code: %q, Limit: %d}", limitErr.Code, limitErr.Limit, wantCode, wantLimit)
+	}
+	if _, getErr := repo.GetProvisioningAccountByHandle(ctx, account.Handle); !errors.Is(getErr, communities.ErrProvisioningAccountNotFound) {
+		t.Errorf("refused account lookup error = %v, want %v (nothing persisted)", getErr, communities.ErrProvisioningAccountNotFound)
+	}
+}
+
+// assertReservationSaved checks the reservation succeeded and the account is
+// readable with its credentials intact.
+func assertReservationSaved(t *testing.T, ctx context.Context, repo communities.Repository, err error, account *communities.ProvisioningAccount) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("ReserveProvisioningAccount: %v", err)
+	}
+	got, getErr := repo.GetProvisioningAccountByHandle(ctx, account.Handle)
+	if getErr != nil {
+		t.Fatalf("GetProvisioningAccountByHandle after reserve: %v", getErr)
+	}
+	have := [6]string{got.Name, got.CreatedByDID, got.HostedByDID, got.PDSURL, got.PDSEmail, got.PDSPassword}
+	want := [6]string{account.Name, account.CreatedByDID, account.HostedByDID, account.PDSURL, account.PDSEmail, account.PDSPassword}
+	if have != want {
+		t.Errorf("reserved account = %q, want %q", have, want)
+	}
+}
+
+// TestCommunityRepository_ReserveProvisioningAccount_AccountWeekly covers the
+// per-account limit: finished local communities and pending provisioning rows
+// the creator made in the last 7 days both count, a finished community with
+// a leftover provisioning row counts once, and old rows, other creators' rows
+// and communities hosted elsewhere do not count.
+func TestCommunityRepository_ReserveProvisioningAccount_AccountWeekly(t *testing.T) {
+	t.Parallel()
+	const creator = "did:plc:limitcreator"
+	const other = "did:plc:limitother"
+
+	tests := []struct {
+		name   string
+		rows   []creationLimitRow
+		limits communities.CreationLimits
+		// wantCode empty means the reservation must succeed.
+		wantCode  communities.CreationLimitCode
+		wantLimit int
+	}{
+		{
+			name: "two communities and one pending at limit three refuse",
+			rows: []creationLimitRow{
+				{id: "acct-c1", createdBy: creator, community: true, age: "2 hours"},
+				{id: "acct-c2", createdBy: creator, community: true, age: "3 days"},
+				{id: "acct-p1", createdBy: creator, age: "6 days"},
+			},
+			limits:    communities.CreationLimits{PerAccountPerWeek: 3, InstancePerHour: 1000},
+			wantCode:  communities.CreationLimitAccountWeekly,
+			wantLimit: 3,
+		},
+		{
+			name: "account limit is checked before the instance limit",
+			rows: []creationLimitRow{
+				{id: "both-c1", createdBy: creator, community: true, age: "10 minutes"},
+				{id: "both-p1", createdBy: creator, age: "20 minutes"},
+			},
+			limits:    communities.CreationLimits{PerAccountPerWeek: 2, InstancePerHour: 2},
+			wantCode:  communities.CreationLimitAccountWeekly,
+			wantLimit: 2,
+		},
+		{
+			name: "old rows other creators and other hosts do not count",
+			rows: []creationLimitRow{
+				{id: "under-c1", createdBy: creator, community: true, age: "3 hours"},
+				{id: "under-p1", createdBy: creator, age: "1 hour"},
+				{id: "under-oldc", createdBy: creator, community: true, age: "8 days"},
+				{id: "under-oldp", createdBy: creator, age: "8 days"},
+				{id: "under-otherc", createdBy: other, community: true, age: "1 hour"},
+				{id: "under-otherp", createdBy: other, age: "1 hour"},
+				{id: "under-remote", createdBy: creator, hostedBy: "did:web:elsewhere.example", community: true, age: "1 hour"},
+			},
+			limits: communities.CreationLimits{PerAccountPerWeek: 3, InstancePerHour: 1000},
+		},
+		{
+			name: "rows just inside seven days count",
+			rows: []creationLimitRow{
+				{id: "edge-c1", createdBy: creator, community: true, age: "6 days 23 hours"},
+				{id: "edge-p1", createdBy: creator, age: "6 days 23 hours"},
+			},
+			limits:    communities.CreationLimits{PerAccountPerWeek: 2, InstancePerHour: 1000},
+			wantCode:  communities.CreationLimitAccountWeekly,
+			wantLimit: 2,
+		},
+		{
+			name: "rows just past seven days do not count",
+			rows: []creationLimitRow{
+				{id: "edgeold-c1", createdBy: creator, community: true, age: "7 days 1 hour"},
+				{id: "edgeold-p1", createdBy: creator, age: "7 days 1 hour"},
+			},
+			limits: communities.CreationLimits{PerAccountPerWeek: 1, InstancePerHour: 1000},
+		},
+		{
+			name: "a finished community with a leftover provisioning row counts once",
+			rows: []creationLimitRow{
+				{id: "dedupe-c1", createdBy: creator, community: true, age: "2 hours"},
+				{id: "dedupe-c2", createdBy: creator, community: true, age: "3 hours"},
+				{id: "dedupe-c2", createdBy: creator, age: "3 hours"},
+			},
+			limits: communities.CreationLimits{PerAccountPerWeek: 3, InstancePerHour: 1000},
+		},
+		{
+			name: "a local-claiming community without credentials does not count",
+			rows: []creationLimitRow{
+				{id: "forged-c1", createdBy: creator, community: true, uncredentialed: true, age: "1 hour"},
+			},
+			limits: communities.CreationLimits{PerAccountPerWeek: 1, InstancePerHour: 1000},
+		},
+		{
+			name: "a pending row with an uncredentialed community of its handle counts once",
+			rows: []creationLimitRow{
+				{id: "race-c1", createdBy: creator, community: true, uncredentialed: true, age: "30 minutes"},
+				{id: "race-c1", createdBy: creator, age: "30 minutes"},
+			},
+			limits:    communities.CreationLimits{PerAccountPerWeek: 1, InstancePerHour: 1000},
+			wantCode:  communities.CreationLimitAccountWeekly,
+			wantLimit: 1,
+		},
+		{
+			name: "a zero account limit is not enforced",
+			rows: []creationLimitRow{
+				{id: "zeroacct-c1", createdBy: creator, community: true, age: "2 hours"},
+				{id: "zeroacct-p1", createdBy: creator, age: "3 hours"},
+			},
+			limits: communities.CreationLimits{PerAccountPerWeek: 0, InstancePerHour: 1000},
+		},
+		{
+			name: "a zero instance limit is not enforced",
+			rows: []creationLimitRow{
+				{id: "zeroinst-c1", createdBy: other, community: true, age: "10 minutes"},
+				{id: "zeroinst-p1", createdBy: other, age: "20 minutes"},
+			},
+			limits: communities.CreationLimits{PerAccountPerWeek: 1000, InstancePerHour: 0},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+			ctx := context.Background()
+			seedCreationLimitRows(t, ctx, db, repo, tc.rows)
+
+			account := newProvisioningAccount("acct-new", creator, creationLimitThisHost)
+			err := repo.ReserveProvisioningAccount(ctx, account, tc.limits)
+			if tc.wantCode != "" {
+				assertCreationLimitRefusal(t, ctx, repo, err, account, tc.wantCode, tc.wantLimit)
+				return
+			}
+			assertReservationSaved(t, ctx, repo, err, account)
+		})
+	}
+}
+
+// TestCommunityRepository_ReserveProvisioningAccount_InstanceHourly covers the
+// instance-wide limit: every creator's local communities and pending
+// provisioning rows from the last hour count; older rows and communities
+// hosted elsewhere do not.
+func TestCommunityRepository_ReserveProvisioningAccount_InstanceHourly(t *testing.T) {
+	t.Parallel()
+	const newCreator = "did:plc:limitnewcreator"
+
+	tests := []struct {
+		name      string
+		rows      []creationLimitRow
+		wantCode  communities.CreationLimitCode
+		wantLimit int
+	}{
+		{
+			name: "three rows from several creators in the last hour refuse",
+			rows: []creationLimitRow{
+				{id: "inst-a", createdBy: "did:plc:limita", community: true, age: "10 minutes"},
+				{id: "inst-b", createdBy: "did:plc:limitb", age: "20 minutes"},
+				{id: "inst-c", createdBy: "did:plc:limitc", community: true, age: "50 minutes"},
+			},
+			wantCode:  communities.CreationLimitInstanceHourly,
+			wantLimit: 3,
+		},
+		{
+			name: "rows older than an hour and remote communities do not count",
+			rows: []creationLimitRow{
+				{id: "instu-a", createdBy: "did:plc:limita", community: true, age: "10 minutes"},
+				{id: "instu-b", createdBy: "did:plc:limitb", age: "20 minutes"},
+				{id: "instu-oldc", createdBy: "did:plc:limitc", community: true, age: "70 minutes"},
+				{id: "instu-oldp", createdBy: "did:plc:limitd", age: "70 minutes"},
+				{id: "instu-remote", createdBy: "did:plc:limite", hostedBy: "did:web:elsewhere.example", community: true, age: "10 minutes"},
+			},
+		},
+		{
+			name: "rows just inside an hour count",
+			rows: []creationLimitRow{
+				{id: "instedge-a", createdBy: "did:plc:limita", community: true, age: "59 minutes"},
+				{id: "instedge-b", createdBy: "did:plc:limitb", age: "59 minutes"},
+				{id: "instedge-c", createdBy: "did:plc:limitc", community: true, age: "59 minutes"},
+			},
+			wantCode:  communities.CreationLimitInstanceHourly,
+			wantLimit: 3,
+		},
+		{
+			name: "rows just past an hour do not count",
+			rows: []creationLimitRow{
+				{id: "instedgeold-a", createdBy: "did:plc:limita", community: true, age: "61 minutes"},
+				{id: "instedgeold-b", createdBy: "did:plc:limitb", age: "61 minutes"},
+				{id: "instedgeold-c", createdBy: "did:plc:limitc", community: true, age: "61 minutes"},
+			},
+		},
+		{
+			name: "local-claiming communities without credentials do not count",
+			rows: []creationLimitRow{
+				{id: "instf-a", createdBy: "did:plc:limita", community: true, age: "10 minutes"},
+				{id: "instf-b", createdBy: "did:plc:limitb", age: "20 minutes"},
+				{id: "instf-forged", createdBy: "did:plc:limitforger", community: true, uncredentialed: true, age: "10 minutes"},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+			ctx := context.Background()
+			seedCreationLimitRows(t, ctx, db, repo, tc.rows)
+
+			account := newProvisioningAccount("inst-new", newCreator, creationLimitThisHost)
+			err := repo.ReserveProvisioningAccount(ctx, account, communities.CreationLimits{PerAccountPerWeek: 1000, InstancePerHour: 3})
+			if tc.wantCode != "" {
+				assertCreationLimitRefusal(t, ctx, repo, err, account, tc.wantCode, tc.wantLimit)
+				return
+			}
+			assertReservationSaved(t, ctx, repo, err, account)
+		})
+	}
+}
+
+// TestCommunityRepository_ReserveProvisioningAccount_DuplicateHandle checks a
+// reservation under the limits still refuses a handle already being
+// provisioned.
+func TestCommunityRepository_ReserveProvisioningAccount_DuplicateHandle(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+	repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+	ctx := context.Background()
+	seedCreationLimitRows(t, ctx, db, repo, []creationLimitRow{
+		{id: "dup", createdBy: "did:plc:limitfirst", age: "5 minutes"},
+	})
+
+	account := newProvisioningAccount("dup", "did:plc:limitsecond", creationLimitThisHost)
+	err := repo.ReserveProvisioningAccount(ctx, account, communities.CreationLimits{PerAccountPerWeek: 1000, InstancePerHour: 1000})
+	if !errors.Is(err, communities.ErrProvisioningAccountExists) {
+		t.Errorf("ReserveProvisioningAccount for a held handle error = %v, want %v", err, communities.ErrProvisioningAccountExists)
+	}
+}
+
+// TestCommunityRepository_ReserveProvisioningAccount_Concurrent checks that
+// concurrent reservations cannot overshoot either limit: with a limit of one
+// and six callers (more than the test pool's connections), exactly one
+// reservation succeeds and the rest are refused with the limit's code.
+func TestCommunityRepository_ReserveProvisioningAccount_Concurrent(t *testing.T) {
+	t.Parallel()
+	const reservations = 6
+
+	tests := []struct {
+		name string
+		// sameCreator makes every reservation come from one creator; otherwise
+		// each comes from a different creator.
+		sameCreator bool
+		limits      communities.CreationLimits
+		wantCode    communities.CreationLimitCode
+	}{
+		{
+			name:        "one creator against the account limit",
+			sameCreator: true,
+			limits:      communities.CreationLimits{PerAccountPerWeek: 1, InstancePerHour: 1000},
+			wantCode:    communities.CreationLimitAccountWeekly,
+		},
+		{
+			name:     "many creators against the instance limit",
+			limits:   communities.CreationLimits{PerAccountPerWeek: 1000, InstancePerHour: 1},
+			wantCode: communities.CreationLimitInstanceHourly,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+			ctx := context.Background()
+
+			start := make(chan struct{})
+			errs := make([]error, reservations)
+			var wg sync.WaitGroup
+			for i := range reservations {
+				creator := "did:plc:limitconcurrent"
+				if !tc.sameCreator {
+					creator = fmt.Sprintf("did:plc:limitconcurrent%d", i)
+				}
+				account := newProvisioningAccount(fmt.Sprintf("concurrent-%d", i), creator, creationLimitThisHost)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					errs[i] = repo.ReserveProvisioningAccount(ctx, account, tc.limits)
+				}()
+			}
+			close(start)
+			wg.Wait()
+
+			succeeded, refused := 0, 0
+			for i, err := range errs {
+				var limitErr *communities.CreationLimitError
+				switch {
+				case err == nil:
+					succeeded++
+				case errors.As(err, &limitErr) && limitErr.Code == tc.wantCode:
+					refused++
+				default:
+					t.Errorf("reservation %d error = %v, want nil or *CreationLimitError %q", i, err, tc.wantCode)
+				}
+			}
+			if succeeded != 1 || refused != 5 {
+				t.Errorf("reservations succeeded/refused = %d/%d, want 1/5", succeeded, refused)
+			}
+
+			var stored int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM community_provisioning_accounts`).Scan(&stored); err != nil {
+				t.Fatalf("count provisioning rows: %v", err)
+			}
+			if stored != 1 {
+				t.Errorf("provisioning rows stored = %d, want 1", stored)
+			}
+		})
 	}
 }

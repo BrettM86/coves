@@ -58,6 +58,13 @@ type communityService struct {
 	roles      RoleRepository
 	authorizer RoleAuthorizer
 
+	// creationLimitExemption names the instance admins the creation limits do
+	// not apply to (WithCreationLimitExemption).
+	creationLimitExemption InstanceAdminChecker
+	// creationLimits caps how many communities a new create may add
+	// (WithCreationLimits). The zero value enforces no limits.
+	creationLimits CreationLimits
+
 	// OAuth client for user PDS authentication (DPoP-based)
 	oauthClient      *oauthclient.OAuthClient
 	pdsClientFactory PDSClientFactory // Optional, for testing. If nil, uses OAuth.
@@ -147,6 +154,9 @@ func NewCommunityService(
 		refreshMutexes:   make(map[string]*sync.Mutex),
 		roles:            cfg.roles,
 		authorizer:       cfg.roleAuthorizer,
+
+		creationLimits:         cfg.creationLimits,
+		creationLimitExemption: cfg.creationLimitExemption,
 	}
 }
 
@@ -179,6 +189,9 @@ func NewCommunityServiceWithPDSFactory(
 		refreshMutexes:   make(map[string]*sync.Mutex),
 		roles:            cfg.roles,
 		authorizer:       cfg.roleAuthorizer,
+
+		creationLimits:         cfg.creationLimits,
+		creationLimitExemption: cfg.creationLimitExemption,
 	}
 }
 
@@ -522,7 +535,7 @@ func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context
 		if !errors.Is(lookupErr, ErrCommunityNotFound) {
 			return nil, false, fmt.Errorf("failed to check whether community handle %s is taken: %w", prepared.Handle, lookupErr)
 		}
-		saveErr := s.repo.SaveProvisioningAccount(ctx, &ProvisioningAccount{
+		saveErr := s.saveNewProvisioningAccount(ctx, &ProvisioningAccount{
 			Handle:       prepared.Handle,
 			Name:         req.Name,
 			CreatedByDID: req.CreatedByDID,

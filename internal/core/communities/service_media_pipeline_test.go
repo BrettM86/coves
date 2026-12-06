@@ -86,9 +86,15 @@ type communityMediaHarness struct {
 	// failingCollections answer every write to the collection with a 500.
 	failingCollections map[string]bool
 	writeCount         int
+	// refuseSessions answers every createSession with the PDS's refusal of
+	// the identifier and password, as when an interrupted create never made
+	// the account.
+	refuseSessions bool
 }
 
-func newCommunityMediaHarness(t *testing.T) *communityMediaHarness {
+// newCommunityMediaHarness builds the service against the recording PDS; the
+// options are appended to the ones every harness service gets.
+func newCommunityMediaHarness(t *testing.T, options ...communities.PDSClientOption) *communityMediaHarness {
 	t.Helper()
 	h := &communityMediaHarness{
 		repo: newFakeCommunityRepo(), blobs: &recordingMediaBlobs{},
@@ -120,6 +126,11 @@ func newCommunityMediaHarness(t *testing.T) *communityMediaHarness {
 		defer h.mu.Unlock()
 		h.requests = append(h.requests, mediaPDSRequest{path: r.URL.Path, body: body, authorization: r.Header.Get("Authorization")})
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/xrpc/com.atproto.server.createSession" && h.refuseSessions {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "AuthenticationRequired", "message": "Invalid identifier or password"})
+			return
+		}
 		switch r.URL.Path {
 		case "/xrpc/com.atproto.server.createAccount", "/xrpc/com.atproto.server.createSession":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -157,7 +168,7 @@ func newCommunityMediaHarness(t *testing.T) *communityMediaHarness {
 	h.service = communities.NewCommunityService(
 		h.repo, server.URL, fakeInstanceDID, fakeInstanceDomain,
 		communities.NewPDSAccountProvisioner(fakeInstanceDomain, server.URL, communities.PrivateHostOptions(true)...),
-		nil, h.blobs, pipeline, append(communities.PrivateHostOptions(true), h.authz.option())...,
+		nil, h.blobs, pipeline, append(append(communities.PrivateHostOptions(true), h.authz.option()), options...)...,
 	)
 	h.pdsURL = server.URL
 	h.stored = h.repo.seed(&communities.Community{

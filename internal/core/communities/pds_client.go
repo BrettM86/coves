@@ -45,6 +45,12 @@ type pdsClientConfig struct {
 	// them.
 	roles          RoleRepository
 	roleAuthorizer RoleAuthorizer
+
+	// creationLimits and creationLimitExemption are the community creation
+	// limits and the instance admins exempt from them (WithCreationLimits,
+	// WithCreationLimitExemption). Only the service constructors read them.
+	creationLimitExemption InstanceAdminChecker
+	creationLimits         CreationLimits
 }
 
 // PDSClientOption configures the HTTP client this package's xrpc calls go

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"Coves/internal/core/communities"
 
@@ -15,19 +16,106 @@ import (
 // violation.
 const pqUniqueViolation = "23505"
 
+// communityCreationLimitLockKeySQL is the transaction-scoped advisory lock
+// every creation-limit reservation takes, namespaced away from other advisory
+// lock users. One key for all creators, because the instance limit counts them
+// all.
+const communityCreationLimitLockKeySQL = "hashtext('community-creation-limits')"
+
+// ReserveProvisioningAccount saves a provisioning account like
+// SaveProvisioningAccount, unless the creator has created limits.PerAccountPerWeek
+// communities in the last 7 days or the instance limits.InstancePerHour in the
+// last hour; then it saves nothing and returns *communities.CreationLimitError,
+// the per-account limit checked first. A limit of zero or less is not enforced.
+// A create counts once whether it is a community this instance hosts or a
+// pending provisioning account. Reservations hold one advisory lock while they
+// count and insert, so concurrent reservations cannot overshoot either limit.
+func (r *postgresCommunityRepo) ReserveProvisioningAccount(ctx context.Context, account *communities.ProvisioningAccount, limits communities.CreationLimits) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin community creation reservation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+communityCreationLimitLockKeySQL+`)`); err != nil {
+		return fmt.Errorf("failed to lock community creation limits: %w", err)
+	}
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return fmt.Errorf("failed to read the database clock: %w", err)
+	}
+
+	// Only communities with stored credentials count: hosted_by_did and
+	// created_at come from records anyone can publish. Provisioning rows are
+	// always this instance's own.
+	var createdByAccount, createdOnInstance int
+	err = tx.QueryRowContext(ctx, `
+		WITH recent AS (
+			SELECT created_by_did, created_at
+			FROM communities
+			WHERE hosted_by_did = $2
+			  AND pds_refresh_token_encrypted IS NOT NULL
+			  AND created_at > $3::timestamptz - interval '7 days'
+			UNION ALL
+			SELECT p.created_by_did, p.created_at
+			FROM community_provisioning_accounts p
+			WHERE p.created_at > $3::timestamptz - interval '7 days'
+			  AND NOT EXISTS (
+				SELECT 1 FROM communities c
+				WHERE c.handle = p.handle AND c.pds_refresh_token_encrypted IS NOT NULL
+			  )
+		)
+		SELECT
+			count(*) FILTER (WHERE created_by_did = $1),
+			count(*) FILTER (WHERE created_at > $3::timestamptz - interval '1 hour')
+		FROM recent`,
+		account.CreatedByDID, account.HostedByDID, now,
+	).Scan(&createdByAccount, &createdOnInstance)
+	if err != nil {
+		return fmt.Errorf("failed to count recent community creates: %w", err)
+	}
+	switch {
+	case limits.PerAccountPerWeek > 0 && createdByAccount >= limits.PerAccountPerWeek:
+		return &communities.CreationLimitError{Code: communities.CreationLimitAccountWeekly, Limit: limits.PerAccountPerWeek}
+	case limits.InstancePerHour > 0 && createdOnInstance >= limits.InstancePerHour:
+		return &communities.CreationLimitError{Code: communities.CreationLimitInstanceHourly, Limit: limits.InstancePerHour}
+	}
+
+	if err := r.insertProvisioningAccount(ctx, tx, account); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit community creation reservation: %w", err)
+	}
+	return nil
+}
+
 // SaveProvisioningAccount stores a community PDS account's generated
 // credentials before createAccount is called. A second account for one handle
 // is refused with ErrProvisioningAccountExists.
 func (r *postgresCommunityRepo) SaveProvisioningAccount(ctx context.Context, account *communities.ProvisioningAccount) error {
+	return r.insertProvisioningAccount(ctx, r.db, account)
+}
+
+// provisioningAccountWriter is a *sql.DB or a *sql.Tx.
+type provisioningAccountWriter interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertProvisioningAccount seals the account's password and inserts it
+// through db, mapping a held handle to ErrProvisioningAccountExists. created_at
+// is the clock time of the insert, which a reservation's window counts compare
+// against.
+func (r *postgresCommunityRepo) insertProvisioningAccount(ctx context.Context, db provisioningAccountWriter, account *communities.ProvisioningAccount) error {
 	passwordCiphertext, err := r.cipher.Encrypt(account.PDSPassword, communityProvisioningPasswordCredentialContext(account.Handle))
 	if err != nil {
 		return fmt.Errorf("failed to encrypt community provisioning password: %w", err)
 	}
 
-	_, err = r.db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO community_provisioning_accounts (
-			handle, name, created_by_did, hosted_by_did, pds_url, pds_email, pds_password_encrypted
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			handle, name, created_by_did, hosted_by_did, pds_url, pds_email, pds_password_encrypted, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())`,
 		account.Handle, account.Name, account.CreatedByDID, account.HostedByDID,
 		account.PDSURL, account.PDSEmail, passwordCiphertext)
 	if err != nil {

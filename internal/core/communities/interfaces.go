@@ -42,6 +42,12 @@ type Repository interface {
 	// Provisioning accounts hold the generated credentials of a community PDS
 	// account from before createAccount until the community row stores them.
 	SaveProvisioningAccount(ctx context.Context, account *ProvisioningAccount) error
+	// ReserveProvisioningAccount saves a provisioning account like
+	// SaveProvisioningAccount after checking the creation limits, refusing
+	// with *CreationLimitError when one is reached. The per-account limit is
+	// checked before the instance limit, so a create over both is refused
+	// with the per-account code.
+	ReserveProvisioningAccount(ctx context.Context, account *ProvisioningAccount, limits CreationLimits) error
 	GetProvisioningAccountByHandle(ctx context.Context, handle string) (*ProvisioningAccount, error)
 	DeleteProvisioningAccount(ctx context.Context, handle string) error
 	// AttachHostedCredentials stores credentials on an existing credential-less

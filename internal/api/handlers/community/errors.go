@@ -1,6 +1,7 @@
 package community
 
 import (
+	"errors"
 	"net/http"
 
 	"Coves/internal/api/xrpc"
@@ -18,6 +19,8 @@ var errorMapper = xrpc.NewMapper("community",
 	// Ahead of the generic conflict rule, which matches this sentinel too.
 	xrpc.Sentinel(communities.ErrHandleTaken, http.StatusConflict,
 		"NameTaken", "Community handle is already taken"),
+
+	creationLimitRefusal,
 
 	xrpc.Sentinel(communities.ErrSubscriptionConflict, http.StatusConflict,
 		"SubscriptionConflict", "The subscription changed while it was being updated; try again"),
@@ -40,6 +43,20 @@ var errorMapper = xrpc.NewMapper("community",
 	xrpc.MatchDetail(communities.IsConflict, http.StatusConflict, "AlreadyExists"),
 	xrpc.MatchDetail(communities.IsValidationError, http.StatusBadRequest, "InvalidRequest"),
 )
+
+// creationLimitRefusal answers a create refused by a community creation limit
+// with 429, named after the limit that was reached.
+func creationLimitRefusal(err error) (xrpc.Mapping, bool) {
+	var limitErr *communities.CreationLimitError
+	if !errors.As(err, &limitErr) {
+		return xrpc.Mapping{}, false
+	}
+	code := "RateLimitExceeded"
+	if limitErr.Code == communities.CreationLimitAccountWeekly {
+		code = "TooManyCommunities"
+	}
+	return xrpc.Mapping{Status: http.StatusTooManyRequests, Code: code, Message: limitErr.Error()}, true
+}
 
 // writeError writes an XRPC error response.
 func writeError(w http.ResponseWriter, status int, code, message string) {

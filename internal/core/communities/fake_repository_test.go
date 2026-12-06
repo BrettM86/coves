@@ -63,6 +63,10 @@ type fakeCommunityRepo struct {
 	// is consulted.
 	beforeUpdateCredentials func(ctx context.Context)
 
+	// reserveErr, when set, is what every ReserveProvisioningAccount call
+	// answers, as a repository whose creation limits are reached.
+	reserveErr error
+
 	calls []repoCall
 }
 
@@ -485,6 +489,16 @@ func (f *fakeCommunityRepo) SaveProvisioningAccount(_ context.Context, account *
 	}
 	f.provisioning[account.Handle] = account
 	return nil
+}
+
+// ReserveProvisioningAccount records the account and limits it was handed,
+// answers reserveErr when set, and otherwise saves like SaveProvisioningAccount.
+func (f *fakeCommunityRepo) ReserveProvisioningAccount(ctx context.Context, account *communities.ProvisioningAccount, limits communities.CreationLimits) error {
+	f.record("ReserveProvisioningAccount", account, limits)
+	if f.reserveErr != nil {
+		return f.reserveErr
+	}
+	return f.SaveProvisioningAccount(ctx, account)
 }
 
 // GetProvisioningAccountByHandle answers from the accounts saved by the service

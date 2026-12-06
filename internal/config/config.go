@@ -452,6 +452,11 @@ type InstanceConfig struct {
 	// instance-admins; any other value fails Validate.
 	CommunityCreation communities.CreationPolicy
 
+	// CommunityCreationLimits caps community creation per account per
+	// rolling 7 days (COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK) and
+	// instance-wide per rolling hour (COMMUNITY_CREATION_LIMIT_INSTANCE_HOUR).
+	CommunityCreationLimits communities.CreationLimits
+
 	// TrustedBridgePDSHosts may assert bridged vote aggregates
 	// (bridgedStats) for the repos they host. Every other repo is
 	// default-denied so it cannot inflate its own vote counts. Nil means
@@ -1271,11 +1276,26 @@ func (c *Config) loadInstance() error {
 	if communityCreation == "" {
 		communityCreation = communities.CreationInstanceAdmins
 	}
+	creationLimitPerAccount, err := intVar("COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK", 3)
+	if err != nil {
+		return err
+	}
+	if creationLimitPerAccount <= 0 {
+		return fmt.Errorf("COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK must be greater than 0 (got %d)", creationLimitPerAccount)
+	}
+	creationLimitInstance, err := intVar("COMMUNITY_CREATION_LIMIT_INSTANCE_HOUR", 100)
+	if err != nil {
+		return err
+	}
+	if creationLimitInstance <= 0 {
+		return fmt.Errorf("COMMUNITY_CREATION_LIMIT_INSTANCE_HOUR must be greater than 0 (got %d)", creationLimitInstance)
+	}
 
 	c.Instance = InstanceConfig{
 		DID:                     did,
 		Domain:                  domain,
 		CommunityCreation:       communityCreation,
+		CommunityCreationLimits: communities.CreationLimits{PerAccountPerWeek: creationLimitPerAccount, InstancePerHour: creationLimitInstance},
 		TrustedBridgePDSHosts:   csvVar("TRUSTED_BRIDGE_PDS_HOSTS"),
 		SkipDIDWebVerification:  skipDIDWeb,
 		BridgedVotePollInterval: bridgedVotePollInterval,

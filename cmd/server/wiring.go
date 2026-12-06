@@ -799,7 +799,10 @@ func (a *application) buildServices(ctx context.Context) error {
 		provisioner,
 		a.oauthClient,
 		blobService, a.mediaPipeline,
-		append(communityPDSOptions, communities.WithRoleAuthorization(communityRoles, a.communityRoleAuthorizer))...,
+		append(communityPDSOptions,
+			communities.WithRoleAuthorization(communityRoles, a.communityRoleAuthorizer),
+			communities.WithCreationLimits(a.cfg.Instance.CommunityCreationLimits),
+			communities.WithCreationLimitExemption(a.moderationAuthority))...,
 	)
 	communityActions := postgresRepo.NewCommunityActionRepository(a.db, a.communityActionDB)
 	a.communityActionService = moderation.NewCommunityActionService(a.communityActionConfig(communityActions))

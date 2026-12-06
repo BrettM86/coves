@@ -142,7 +142,11 @@
         },
         {
           "name": "TooManyCommunities",
-          "description": "User has reached the maximum number of communities they can create"
+          "description": "The account has reached the number of communities it may create in a rolling 7 days; try again later, or retry an earlier failed create with the same name"
+        },
+        {
+          "name": "RateLimitExceeded",
+          "description": "The instance has reached its hourly community creation limit; try again later"
         }
       ]
     }

@@ -163,6 +163,10 @@ services:
 
       # Who may call community.create: anyone or instance-admins (MODERATION_ADMINS).
       COMMUNITY_CREATION: ${COMMUNITY_CREATION:-instance-admins}
+      # Communities one account may create per 7 days, and the instance per hour
+      # (instance admins exempt). Empty uses the defaults, 3 and 100.
+      COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK: ${COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK:-}
+      COMMUNITY_CREATION_LIMIT_INSTANCE_HOUR: ${COMMUNITY_CREATION_LIMIT_INSTANCE_HOUR:-}
 
       # Trusted aggregators (bypass per-community authorization check)
       # Comma-separated list of DIDs
