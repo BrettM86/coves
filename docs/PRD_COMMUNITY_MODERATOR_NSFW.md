@@ -63,7 +63,7 @@ The 2026-10-19 decision (MODERATION_LABELS.md § Community scope, PRD_COMMUNITY_
 `social.coves.community.contentLabel`, patterned on `community.removal`:
 
 - In the community's repo. A post mark applies when the post is indexed in that community. A comment mark applies when the comment's parent chain reaches a post indexed in that community (the comment-removal rule, MODERATION.md § Community comment removals, not `root_uri`).
-- `key: any`, deterministic: the unpadded lowercase base32 (RFC 4648 `a-z2-7`) encoding of the SHA-256 digest of the subject AT-URI bytes, as `posts.SubjectRkey` hashes them, followed by `#` and the value. Always 52 characters for the digest part. One record per (subject, value) per community. Deleting the record retracts the mark.
+- `key: any`, deterministic: the unpadded lowercase base32 (RFC 4648 `a-z2-7`) encoding of the SHA-256 digest of the bytes of `<subject AT-URI>#<val>`, the encoding `posts.SubjectRkey` uses. Always 52 characters. The `#` appears only in the hash input, never in the key, since `#` is not a valid record-key character. One record per (subject, value) per community. Deleting the record retracts the mark.
 - Fields: `subject` (`com.atproto.repo.strongRef`, required; the CID records the version the moderator saw, and the mark applies to the URI across later edits, as instance labels do), `val` (string, required, open `knownValues: ["nsfw"]`, `maxLength` 128), `createdAt` (required), `moderator` (DID, optional, as on the `community.removal` and `moderation.ban` records community actions write; never used for authorization or attribution).
 - No `reason`. A mark is a classification. Admin labels take an optional public reason class; marks take none in this release, to keep the moderator UI to one tap.
 
