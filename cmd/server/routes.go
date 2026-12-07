@@ -137,6 +137,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	reportSubjectViewer := adminreport.NewReportSubjectViewer(app.postService, app.commentService)
 	routes.RegisterCommunityReportQueueRoutes(r, app.instanceAdminAuth, app.communityReportQueue, reportSubjectViewer)
 	routes.RegisterAppealQueueRoutes(r, app.instanceAdminAuth, app.appealQueue, reportSubjectViewer)
+	routes.RegisterCommunityAppealRoutes(r, app.authMiddleware, app.instanceAdminAuth, app.adminReportService, app.communityAppealDenials)
 	routes.RegisterModerationRoutes(r, app.moderationService, app.instanceAdminAuth)
 	routes.RegisterClassificationAdminRoutes(r, app.classificationReview, app.instanceAdminAuth)
 	routes.RegisterClassificationOperationsRoutes(r, app.classificationReenqueue, app.classificationSummary, app.instanceAdminAuth)
@@ -156,6 +157,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterCommunityRosterRoutes(r, app.instanceAdminAuth, app.communityActionService)
 	routes.RegisterCommunityPostRoutes(r, app.instanceAdminAuth, app.communityActionService)
 	routes.RegisterCommunityCommentRoutes(r, app.instanceAdminAuth, app.communityActionService)
+	routes.RegisterCommunityContentLabelRoutes(r, app.instanceAdminAuth, app.communityActionService)
 	routes.RegisterCommunityBanRoutes(r, app.instanceAdminAuth, app.communityActionService)
 	routes.RegisterCommunityInvitationRoutes(r, app.instanceAdminAuth, app.communityInvitations)
 	routes.RegisterCommunitySuggestionRoutes(r, app.communitySuggestionService,
@@ -329,5 +331,5 @@ func (a *application) communityViewer() moderation.CommunityViewer {
 	if a.communityRoleAuthorizer == nil {
 		return nil
 	}
-	return moderation.NewCommunityViewer(a.communityRoleAuthorizer, postgresRepo.NewCommunityRoleRepository(a.db), a.moderationAuthority)
+	return moderation.NewCommunityViewer(a.communityRoleAuthorizer, postgresRepo.NewCommunityRoleRepository(a.db), a.moderationAuthority, postgresRepo.NewActiveCommunityMarkReader(a.db))
 }

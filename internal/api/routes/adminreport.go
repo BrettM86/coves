@@ -159,3 +159,17 @@ func (l *perDIDRateLimiter) allow(did string, now time.Time) bool {
 	}
 	return false
 }
+
+// RegisterCommunityAppealRoutes registers
+// social.coves.community.appealContentLabel and
+// social.coves.community.denyAppeal. An appeal takes a Coves session only,
+// never a service JWT; a denial takes any authenticated caller, and the
+// service decides community authority.
+func RegisterCommunityAppealRoutes(r chi.Router, sessionAuth *middleware.OAuthAuthMiddleware,
+	adminAuth *middleware.InstanceAdminMiddleware, service adminreports.Service, denials adminreport.CommunityAppealDenier,
+) {
+	appeal := adminreport.NewCommunityAppealHandler(service)
+	deny := adminreport.NewCommunityDenyAppealHandler(denials)
+	r.With(sessionAuth.RequireAuth).Post("/xrpc/social.coves.community.appealContentLabel", appeal.HandleAppealContentLabel)
+	r.With(adminAuth.RequireAuthenticated).Post("/xrpc/social.coves.community.denyAppeal", deny.HandleDenyAppeal)
+}

@@ -104,18 +104,32 @@ func (s *appealQueueService) DenyAppeal(ctx context.Context, req DenyAppealReque
 		return nil, fmt.Errorf("%w: the denying admin is required", ErrInvalidAppeal)
 	}
 
-	appeal, err := s.getAppeal(ctx, req.AppealID)
+	getAppeal := func(ctx context.Context) (*Report, error) { return s.getAppeal(ctx, req.AppealID) }
+	appeal, err := getAppeal(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return denyUndecidedAppeal(ctx, appeal, req.IdempotencyKey, getAppeal,
+		func(ctx context.Context) (bool, error) {
+			return s.repo.DenyOpenAppeal(ctx, req.AppealID, req.AdminDID, req.IdempotencyKey, s.now())
+		})
+}
+
+// denyUndecidedAppeal denies appeal, read by getAppeal, with deny: an appeal
+// no longer undecided answers deniedReplay; after a denial the stored appeal
+// is reread and returned. When another decision resolved it between the read
+// and the denial, the reread answers deniedReplay.
+func denyUndecidedAppeal(ctx context.Context, appeal *Report, key string,
+	getAppeal func(context.Context) (*Report, error), deny func(context.Context) (bool, error),
+) (*Report, error) {
 	if appeal.Status != StatusOpen && appeal.Status != StatusReviewing {
-		return deniedReplay(appeal, req.IdempotencyKey)
+		return deniedReplay(appeal, key)
 	}
-	denied, err := s.repo.DenyOpenAppeal(ctx, req.AppealID, req.AdminDID, req.IdempotencyKey, s.now())
+	denied, err := deny(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("denying appeal %d: %w", req.AppealID, err)
+		return nil, fmt.Errorf("denying appeal %d: %w", appeal.ID, err)
 	}
-	appeal, err = s.getAppeal(ctx, req.AppealID)
+	appeal, err = getAppeal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +137,7 @@ func (s *appealQueueService) DenyAppeal(ctx context.Context, req DenyAppealReque
 		return appeal, nil
 	}
 	// Another decision resolved the appeal between the read and the update.
-	return deniedReplay(appeal, req.IdempotencyKey)
+	return deniedReplay(appeal, key)
 }
 
 // getAppeal reads the appeal with id; an unknown ID or a report that is not

@@ -92,9 +92,14 @@ func commentCommunity(ctx context.Context, querier threadQuerier, commentURI str
 }
 
 // isCommentIntent reports whether the intent is a community comment action's:
-// its subject is a comment.
+// its target is a removal record and its subject a comment. A content label
+// intent on a comment targets a contentLabel record instead.
 func isCommentIntent(intent moderation.CommunityIntent) bool {
 	if intent.SubjectURI == "" {
+		return false
+	}
+	target, err := syntax.ParseATURI(intent.TargetURI)
+	if err != nil || target.Collection().String() != posts.RemovalCollection {
 		return false
 	}
 	uri, err := syntax.ParseATURI(intent.SubjectURI)

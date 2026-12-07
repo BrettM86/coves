@@ -54,6 +54,12 @@ type CommunityActionConfig struct {
 	BanLimits CommunityRemovalLimits
 	// Bans lists a community's indexed bans for ListCommunityBans.
 	Bans CommunityBanLister
+	// LabelLimits bounds non-admin community content labels and retractions,
+	// a budget separate from RemovalLimits.
+	LabelLimits CommunityRemovalLimits
+	// ContentLabels resolves a retraction's community from the subject's
+	// community-scope label decision.
+	ContentLabels CommunityContentLabelResolver
 	// ExpiredIntentSweepLimit is how many intents one SweepExpiredIntents
 	// call settles, and its page size; zero is expiredIntentSweepLimit.
 	ExpiredIntentSweepLimit int
@@ -84,11 +90,11 @@ type CommunityActionService struct {
 	attempts CommunityIntentAttempts
 }
 
-// NewCommunityActionService builds the service. Authorizer, Store, Repos and
-// Now are required and both TTLs must be positive.
+// NewCommunityActionService builds the service. Authorizer, Store, Repos, Now
+// and ContentLabels are required and both TTLs must be positive.
 func NewCommunityActionService(cfg CommunityActionConfig) *CommunityActionService {
-	if cfg.Authorizer == nil || cfg.Store == nil || cfg.Repos == nil || cfg.Now == nil {
-		panic("moderation.NewCommunityActionService: Authorizer, Store, Repos and Now are required")
+	if cfg.Authorizer == nil || cfg.Store == nil || cfg.Repos == nil || cfg.Now == nil || cfg.ContentLabels == nil {
+		panic("moderation.NewCommunityActionService: Authorizer, Store, Repos, Now and ContentLabels are required")
 	}
 	if cfg.IntentTTL <= 0 || cfg.IdempotencyTTL <= 0 {
 		panic("moderation.NewCommunityActionService: IntentTTL and IdempotencyTTL must be positive")
@@ -400,10 +406,17 @@ func intentLock(intent CommunityIntent) CommunityActionLock {
 		accounts = []string{intent.ActorDID}
 		banSubjects = []string{intent.SubjectDID}
 	}
+	erasureGates := []string{intent.AuditActorDID}
+	if isContentLabelIntent(intent) {
+		// A content label's subject DID is the labelled subject's author:
+		// its erasure gate, not its account lock (runLabelAction).
+		accounts = []string{intent.ActorDID}
+		erasureGates = append(erasureGates, intent.SubjectDID)
+	}
 	lock := newCommunityActionLock(intent.CommunityDID, accounts, targets, banSubjects)
 	// An accept's audit actor is its inviter; completing the accept marks the
 	// inviter's invitation accepted.
-	lock.ErasureGateDIDs = sortedUnique([]string{intent.AuditActorDID})
+	lock.ErasureGateDIDs = sortedUnique(erasureGates)
 	return lock
 }
 
@@ -648,10 +661,15 @@ func (s *CommunityActionService) targetRole(ctx context.Context, tx CommunityAct
 // write applies the intent's writes in one ApplyWrites call under the intent's
 // guard commit and, on success, applies the local effect and commits. A
 // swapCommit refusal proves only that this call committed nothing: on a first
-// attempt the intent fails and the caller gets StateConflict; on a retry an
-// earlier attempt may have committed since the head was read, so the intent is
-// settled from the repo. On any other PDS error the outcome is unknown: the
-// action transaction rolls back and the intent stays open for reconciliation.
+// attempt the intent fails and the caller gets StateConflict, except that a
+// content label intent whose record is still as the request found it moves
+// its guard to the new head and writes again, up to
+// contentLabelSwapRetryLimit times (the community repo is also written by
+// post acceptances and instance removals, which take no community lock); on
+// a retry an earlier attempt may have committed since the head was read, so
+// the intent is settled from the repo. On any other PDS error the outcome is
+// unknown: the action transaction rolls back and the intent stays open for
+// reconciliation.
 func (s *CommunityActionService) write(ctx context.Context, tx CommunityActionTx, repo posts.CommunityRepo, intent CommunityIntent, retried bool) (*CommunityActionResult, error) {
 	writes, err := intentWrites(intent)
 	if err != nil {
@@ -661,6 +679,17 @@ func (s *CommunityActionService) write(ctx context.Context, tx CommunityActionTx
 		s.cfg.Hooks.BeforeWrite(ctx)
 	}
 	written, err := repo.ApplyWrites(ctx, writes, intent.GuardCommitCID)
+	for attempt := 0; errors.Is(err, pds.ErrSwapConflict) && !retried && isContentLabelIntent(intent) &&
+		attempt < contentLabelSwapRetryLimit; attempt++ {
+		moved, moveErr := s.moveContentLabelGuard(ctx, repo, &intent)
+		if moveErr != nil {
+			return nil, moveErr
+		}
+		if !moved {
+			break
+		}
+		written, err = repo.ApplyWrites(ctx, writes, intent.GuardCommitCID)
+	}
 	if errors.Is(err, pds.ErrSwapConflict) {
 		if retried {
 			head, err := repo.GetLatestCommit(ctx)
@@ -717,12 +746,15 @@ func roleRecordURI(communityDID, recordKey string) string {
 	return "at://" + communityDID + "/" + communities.RoleCollection + "/" + recordKey
 }
 
-// intentTargetKey is the collection and record key of a role or ban intent's
-// target URI.
+// intentTargetKey is the collection and record key of a role, ban or
+// contentLabel intent's target URI.
 func intentTargetKey(uri string) (string, string, error) {
 	parsed, err := syntax.ParseATURI(uri)
-	if err == nil && parsed.Collection().String() == communities.BanCollection && parsed.RecordKey() != "" {
-		return communities.BanCollection, parsed.RecordKey().String(), nil
+	if err == nil && parsed.RecordKey() != "" {
+		switch collection := parsed.Collection().String(); collection {
+		case communities.BanCollection, ContentLabelCollection:
+			return collection, parsed.RecordKey().String(), nil
+		}
 	}
 	rkey, err := roleRecordKeyOf(uri)
 	return communities.RoleCollection, rkey, err
@@ -1074,6 +1106,10 @@ type CommunityActionStore interface {
 	// SaveIntent stores a new open intent, committed outside any action
 	// transaction (on the request pool) so it is durable before the PDS write.
 	SaveIntent(ctx context.Context, intent CommunityIntent) error
+	// MoveIntentGuard sets an open intent's guard commit and rev, committed
+	// outside any action transaction (on the request pool) so it is durable
+	// before the PDS write it guards; an intent that is not open is an error.
+	MoveIntentGuard(ctx context.Context, intentID, guardCommitCID, guardRev string) error
 	// ExpiredOpenIntents lists up to limit open intents whose ExpiresAt is at
 	// or before now, ordered by ExpiresAt then ID, starting after the intent
 	// after (nil starts from the first).
@@ -1186,6 +1222,13 @@ type CommunityActionTx interface {
 	// since, logged or with an open intent: by actorDID, and in communityDID
 	// by anyone.
 	RecentCommunityBans(ctx context.Context, communityDID, actorDID string, since time.Time) (byActor, byCommunity int, err error)
+	// CommunityLabelSubject reads the subject's community label state for
+	// value in communityDID, the community the action resolved to, under the
+	// action's locks, with the community the subject is shown in now.
+	CommunityLabelSubject(ctx context.Context, subjectURI, value, communityDID string) (CommunityLabelSubjectState, error)
+	// RecentCommunityLabels counts the non-admin local community labels and
+	// retractions since since: by actorDID, and in communityDID by anyone.
+	RecentCommunityLabels(ctx context.Context, communityDID, actorDID string, since time.Time) (byActor, byCommunity int, err error)
 	Commit() error
 	Rollback() error
 }

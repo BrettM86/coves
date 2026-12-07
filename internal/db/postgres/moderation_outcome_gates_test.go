@@ -67,3 +67,11 @@ func TestWriteModerationNotificationRefusesOtherReasons(t *testing.T) {
 		Reason: moderation.NotificationReasonContentLabeled, EventID: "1", RecipientDID: "did:plc:author",
 	}))
 }
+
+// The content label repository writes contentLabeled and community
+// appealResolved notifications when it applies a mark or grants an appeal,
+// so it cannot be built without recipient gates.
+func TestCommunityContentLabelRepositoryRefusesZeroOutcomeGates(t *testing.T) {
+	require.Panics(t, func() { NewCommunityContentLabelRepository(nil, notifications.ModerationOutcomeGates{}) },
+		"the community content label repository")
+}

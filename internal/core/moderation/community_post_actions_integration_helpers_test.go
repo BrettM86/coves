@@ -309,7 +309,7 @@ func localPostAction(action, actorDID string, adminActing bool, postURI, reason 
 
 // postConsumer is the production post consumer over the fixture's database,
 // wired for community-repo acceptance and removal events, including removals
-// whose subject is a comment.
+// whose subject is a comment, and community contentLabel events.
 func (f *communityPostDBFixture) postConsumer() *jetstream.PostEventConsumer {
 	return postConsumerOn(f.db, f.outcomeGates)
 }
@@ -319,6 +319,7 @@ func postConsumerOn(db *sql.DB, gates notifications.ModerationOutcomeGates) *jet
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()), nil, db,
 		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db, gates)),
 		jetstream.WithPostCommunityCommentRemovals(postgres.NewCommunityCommentRemovalRepository(db, gates)),
+		jetstream.WithPostCommunityContentLabels(postgres.NewCommunityContentLabelRepository(db, gates)),
 		jetstream.WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)))
 }
 
@@ -370,15 +371,7 @@ func moderatorRemovalRecordBody(post seededCommunityPost, moderatorDID, code, re
 // instance moderation service.
 func (f *communityPostDBFixture) banAccount(t *testing.T, accountDID string) {
 	t.Helper()
-	service := moderation.NewService(
-		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(f.db), postgres.NewCommentRepository(f.db)),
-		postgres.NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t)),
-		moderation.Config{
-			InstanceDID: rosterInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
-			Communities: postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed()),
-		},
-	)
-	result, err := service.BanAccount(context.Background(), rosterAdmin, moderation.BanAccountRequest{
+	result, err := f.accountModeration().BanAccount(context.Background(), rosterAdmin, moderation.BanAccountRequest{
 		Subject: accountDID, ExpectedVersion: "v0", IdempotencyKey: "post-db-ban-" + accountDID,
 		Reason: postDBReasonSpam,
 	})
@@ -387,6 +380,20 @@ func (f *communityPostDBFixture) banAccount(t *testing.T, accountDID string) {
 	require.Equal(t, moderation.OutcomeApplied, result.Outcome, "fixture: the ban applies")
 	_, err = f.authorizer.Authorize(context.Background(), rosterCommunity, accountDID, communities.RoleModerator)
 	require.Error(t, err, "fixture: the authorizer refuses the banned account")
+}
+
+// accountModeration is the real instance moderation service over the
+// fixture's database, with no community record outbox: account bans and
+// community removals.
+func (f *communityPostDBFixture) accountModeration() moderation.Service {
+	return moderation.NewService(
+		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(f.db), postgres.NewCommentRepository(f.db)),
+		postgres.NewModerationRepository(f.db, f.outcomeGates),
+		moderation.Config{
+			InstanceDID: rosterInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
+			Communities: postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed()),
+		},
+	)
 }
 
 const (

@@ -22,6 +22,22 @@ type CommunityViewer interface {
 	// Roster is the community's effective roster; RosterHoldsRole answers
 	// whether a subject holds a role in it.
 	Roster(ctx context.Context, communityDID string) (communities.Roster, error)
+	// ActiveCommunityMarks returns the active community-scope nsfw label
+	// decisions on these subjects, one entry per (subject, community).
+	ActiveCommunityMarks(ctx context.Context, subjectURIs []string) ([]CommunityMark, error)
+}
+
+// CommunityMark is an active community-scope nsfw label decision on a subject.
+type CommunityMark struct {
+	SubjectURI   string
+	CommunityDID string // the decision's scope community
+}
+
+// ActiveCommunityMarkReader reads active community-scope nsfw label decisions.
+type ActiveCommunityMarkReader interface {
+	// ActiveCommunityMarks returns the active community-scope nsfw label decisions
+	// on these subjects, one entry per (subject, community). One query.
+	ActiveCommunityMarks(ctx context.Context, subjectURIs []string) ([]CommunityMark, error)
 }
 
 // RosterHoldsRole reports whether subjectDID holds a role in roster, the rule
@@ -31,9 +47,9 @@ func RosterHoldsRole(roster communities.Roster, subjectDID string) bool {
 }
 
 // NewCommunityViewer returns the CommunityViewer over the role authorizer, the
-// role index and the instance admin checker the authorizer decides with. It
-// panics on a nil argument.
-func NewCommunityViewer(authorizer communities.RoleAuthorizer, roles communities.RoleReader, admins communities.InstanceAdminChecker) CommunityViewer {
+// role index, the instance admin checker the authorizer decides with, and the
+// active community mark reader. It panics on a nil argument.
+func NewCommunityViewer(authorizer communities.RoleAuthorizer, roles communities.RoleReader, admins communities.InstanceAdminChecker, marks ActiveCommunityMarkReader) CommunityViewer {
 	if authorizer == nil {
 		panic("moderation.NewCommunityViewer: nil role authorizer")
 	}
@@ -43,13 +59,17 @@ func NewCommunityViewer(authorizer communities.RoleAuthorizer, roles communities
 	if admins == nil {
 		panic("moderation.NewCommunityViewer: nil instance admin checker")
 	}
-	return &communityViewer{authorizer: authorizer, roles: roles, admins: admins}
+	if marks == nil {
+		panic("moderation.NewCommunityViewer: nil active community mark reader")
+	}
+	return &communityViewer{authorizer: authorizer, roles: roles, admins: admins, marks: marks}
 }
 
 type communityViewer struct {
 	authorizer communities.RoleAuthorizer
 	roles      communities.RoleReader
 	admins     communities.InstanceAdminChecker
+	marks      ActiveCommunityMarkReader
 }
 
 func (v *communityViewer) ViewerMayModerate(ctx context.Context, viewerDID string) (bool, error) {
@@ -60,6 +80,14 @@ func (v *communityViewer) ViewerMayModerate(ctx context.Context, viewerDID strin
 		return true, nil
 	}
 	return v.authorizer.HasUsableRole(ctx, viewerDID)
+}
+
+func (v *communityViewer) ActiveCommunityMarks(ctx context.Context, subjectURIs []string) ([]CommunityMark, error) {
+	marks, err := v.marks.ActiveCommunityMarks(ctx, subjectURIs)
+	if err != nil {
+		return nil, fmt.Errorf("reading active community marks on %d subjects: %w", len(subjectURIs), err)
+	}
+	return marks, nil
 }
 
 // ViewerAuthority is owner authority for an instance admin in a hosted,

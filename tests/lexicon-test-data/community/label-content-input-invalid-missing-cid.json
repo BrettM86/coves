@@ -1,0 +1,7 @@
+{
+  "$type": "social.coves.community.labelContent#input",
+  "subject": "at://did:plc:labelauthor1/social.coves.community.postv2/3kjzl5kcb2c2v",
+  "labelValue": "nsfw",
+  "expectedVersion": 4,
+  "idempotencyKey": "label-content-1"
+}

@@ -43,11 +43,13 @@ type communityStateOutput struct {
 }
 
 type communityPostState struct {
-	Status string `json:"status"`
+	Status string   `json:"status"`
+	Labels []string `json:"labels"`
 }
 
 type communityCommentState struct {
-	Removed bool `json:"removed"`
+	Removed bool     `json:"removed"`
+	Labels  []string `json:"labels"`
 }
 
 type communityBanState struct {
@@ -96,9 +98,9 @@ func communityStateResponse(state *moderation.CommunityState) communityStateOutp
 	}
 	switch state.Kind {
 	case moderation.CommunitySubjectPost:
-		output.Post = &communityPostState{Status: state.AdmissionStatus}
+		output.Post = &communityPostState{Status: state.AdmissionStatus, Labels: servedLabels(state.ContentLabels)}
 	case moderation.CommunitySubjectComment:
-		output.Comment = &communityCommentState{Removed: state.CommentRemoved}
+		output.Comment = &communityCommentState{Removed: state.CommentRemoved, Labels: servedLabels(state.ContentLabels)}
 	case moderation.CommunitySubjectAccount:
 		if ban := state.Ban; ban != nil {
 			banState := &communityBanState{Reason: ban.Reason, RecordURI: ban.URI()}
@@ -121,6 +123,14 @@ func communityStateResponse(state *moderation.CommunityState) communityStateOutp
 		output.Roster = roster
 	}
 	return output
+}
+
+// servedLabels serves no labels as [], never null.
+func servedLabels(labels []string) []string {
+	if labels == nil {
+		return []string{}
+	}
+	return labels
 }
 
 func writeCommunityStateError(w http.ResponseWriter, err error) {

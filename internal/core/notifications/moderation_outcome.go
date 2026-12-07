@@ -104,7 +104,17 @@ type ModerationDetail struct {
 	RemovalScope  RemovalScope `json:"removalScope,omitempty"`
 	RemovalCode   string       `json:"removalCode,omitempty"`
 	RemovalReason string       `json:"removalReason,omitempty"`
+	LabelScope    LabelScope   `json:"labelScope,omitempty"`
 }
+
+// LabelScope is who applied a contentLabeled label or decided an
+// appealResolved appeal. A stored detail without it is instance scope.
+type LabelScope string
+
+const (
+	LabelScopeCommunity LabelScope = "community"
+	LabelScopeInstance  LabelScope = "instance"
+)
 
 // RemovalScope is the scope of a content removal or restore.
 type RemovalScope string
@@ -185,9 +195,10 @@ type ModerationOutcome struct {
 }
 
 // ModerationOutcomeFor maps a moderation change to its notification, if any.
-// A community ban change maps through communityBanOutcomeFor and a content
-// removal or restore through contentRemovalOutcomeFor. Otherwise only the
-// instance's automatic nsfw label on a post or comment notifies:
+// A community ban change maps through communityBanOutcomeFor, a content
+// removal or restore through contentRemovalOutcomeFor, and a community label
+// through communityLabelOutcomeFor. Otherwise only the instance's automatic
+// nsfw label on a post or comment notifies:
 // contentLabeled to the subject's author, which is AuthorDID when set, else
 // the subject URI's repo DID. A legacy post's URI repo is its community, so a
 // legacy post without AuthorDID notifies nobody, as does an unparsable URI.
@@ -197,6 +208,9 @@ func ModerationOutcomeFor(change ModerationChange) (ModerationOutcome, bool) {
 	}
 	if change.Action == "remove" || change.Action == "restore" {
 		return contentRemovalOutcomeFor(change)
+	}
+	if change.Scope == "community" && change.Action == "label" {
+		return communityLabelOutcomeFor(change)
 	}
 	if change.Scope != "instance" || change.Action != "label" || !change.Automatic || change.LabelValue != "nsfw" {
 		return ModerationOutcome{}, false
@@ -310,6 +324,42 @@ func contentRemovalOutcomeFor(change ModerationChange) (ModerationOutcome, bool)
 		EventID:      change.ActionID,
 		Detail: NewContentRemovalDetail(change.RemovalScope, change.CommunityDID, change.RemovalCode,
 			reasonSnapshot(change.RemovalReason, maxRemovalReasonGraphemes, maxRemovalReasonBytes), change.ActorDID),
+	}, true
+}
+
+// communityLabelOutcomeFor maps a community moderator's nsfw mark on a post
+// or comment to contentLabeled, to the subject's author (as
+// moderationSubjectAuthor finds it), with community label scope, the
+// community and, when the mark has an actor, the moderator. It notifies
+// nothing for another label value, a superseded, held or subject-moved mark,
+// a subject with no known CID, an inherited mark that is stale
+// (inheritedChangeStale), or a moderator marking their own content.
+func communityLabelOutcomeFor(change ModerationChange) (ModerationOutcome, bool) {
+	if change.LabelValue != "nsfw" || (change.SubjectKind != "post" && change.SubjectKind != "comment") {
+		return ModerationOutcome{}, false
+	}
+	if !change.Current || change.Held || change.SubjectMoved || change.CommunityDID == "" {
+		return ModerationOutcome{}, false
+	}
+	if change.SubjectCID == "" || inheritedChangeStale(change) {
+		return ModerationOutcome{}, false
+	}
+	recipient, found := moderationSubjectAuthor(change.SubjectURI, change.AuthorDID)
+	if !found || change.ActorDID == recipient {
+		return ModerationOutcome{}, false
+	}
+	return ModerationOutcome{
+		Reason:       ReasonContentLabeled,
+		RecipientDID: recipient,
+		SubjectURI:   change.SubjectURI,
+		SubjectCID:   change.SubjectCID,
+		RootPostURI:  change.RootPostURI,
+		EventID:      change.ActionID,
+		Detail: ModerationDetail{
+			ModeratorDID: change.ActorDID,
+			CommunityDID: change.CommunityDID,
+			LabelScope:   LabelScopeCommunity,
+		},
 	}, true
 }
 

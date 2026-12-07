@@ -34,8 +34,27 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency key already used for a different subject")
 )
 
+// CommunityQueueEntryType is the kind of a community queue entry.
+type CommunityQueueEntryType string
+
+// Community queue entry types.
+const (
+	CommunityQueueEntryReport CommunityQueueEntryType = "report"
+	CommunityQueueEntryAppeal CommunityQueueEntryType = "appeal"
+)
+
+// CommunityQueueAppeal is the appeal an appeal entry carries.
+type CommunityQueueAppeal struct {
+	AppealID     int64
+	AppellantDID string
+	Reason       string
+	CreatedAt    time.Time
+}
+
 // CommunityQueueEntry is one reported subject in a community's queue.
 type CommunityQueueEntry struct {
+	EntryType       CommunityQueueEntryType
+	Appeal          *CommunityQueueAppeal
 	SubjectURI      string
 	SubjectType     TargetType
 	Reasons         []Reason
@@ -115,7 +134,7 @@ func (s *CommunityQueueService) ListQueue(ctx context.Context, req ListCommunity
 	if limit < 1 || limit > MaxCommunityQueueLimit {
 		return CommunityQueuePage{}, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidQueueRequest, MaxCommunityQueueLimit)
 	}
-	if err := s.authorize(ctx, req.CommunityDID, req.CallerDID); err != nil {
+	if err := authorizeCommunityModerator(ctx, s.authorizer, req.CommunityDID, req.CallerDID); err != nil {
 		return CommunityQueuePage{}, err
 	}
 	page, err := s.repo.ListCommunityQueue(ctx, req.CommunityDID, limit, req.Cursor)
@@ -138,7 +157,7 @@ func (s *CommunityQueueService) Dismiss(ctx context.Context, req DismissCommunit
 	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > MaxDismissIdempotencyKeyBytes {
 		return DismissResult{}, fmt.Errorf("%w: idempotencyKey must be 1 to %d bytes", ErrInvalidQueueRequest, MaxDismissIdempotencyKeyBytes)
 	}
-	if err := s.authorize(ctx, req.CommunityDID, req.CallerDID); err != nil {
+	if err := authorizeCommunityModerator(ctx, s.authorizer, req.CommunityDID, req.CallerDID); err != nil {
 		return DismissResult{}, err
 	}
 	result, err := s.repo.DismissCommunitySubject(ctx, DismissCommunitySubjectRequest{
@@ -160,19 +179,19 @@ func validateCommunityDID(communityDID string) error {
 	return nil
 }
 
-// authorize requires moderator authority in the community; a missing role or
-// a removed community is ErrCommunityQueueForbidden.
-func (s *CommunityQueueService) authorize(ctx context.Context, communityDID, callerDID string) error {
+// authorizeCommunityModerator requires moderator authority in the community;
+// a missing role or a removed community is ErrCommunityQueueForbidden.
+func authorizeCommunityModerator(ctx context.Context, authorizer CommunityAuthorizer, communityDID, callerDID string) error {
 	if callerDID == "" {
 		return fmt.Errorf("%w: no caller", ErrCommunityQueueForbidden)
 	}
-	_, err := s.authorizer.Authorize(ctx, communityDID, callerDID, communities.RoleModerator)
+	_, err := authorizer.Authorize(ctx, communityDID, callerDID, communities.RoleModerator)
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, communities.ErrUnauthorized), errors.Is(err, communities.ErrCommunityRemoved):
 		return fmt.Errorf("%w: %w", ErrCommunityQueueForbidden, err)
 	default:
-		return fmt.Errorf("authorizing the report queue of %s: %w", communityDID, err)
+		return fmt.Errorf("authorizing moderation of %s: %w", communityDID, err)
 	}
 }

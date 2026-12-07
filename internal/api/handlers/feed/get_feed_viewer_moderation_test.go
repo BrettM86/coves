@@ -77,9 +77,9 @@ func TestGetFeed_ServesCommunityViewerModeration(t *testing.T) {
 		{
 			name: "moderator of the post's community", viewer: moderatorDID,
 			want: map[string]want{
-				postInC:        {community: []any{"remove", "ban-author"}},
+				postInC:        {community: []any{"remove", "label", "ban-author"}},
 				postInD:        {},
-				roleAuthorPost: {community: []any{"remove"}},
+				roleAuthorPost: {community: []any{"remove", "label"}},
 			},
 		},
 		{
@@ -93,9 +93,9 @@ func TestGetFeed_ServesCommunityViewerModeration(t *testing.T) {
 		{
 			name: "instance admin who moderates the post's community", viewer: adminDID,
 			want: map[string]want{
-				postInC:        {community: []any{"remove", "ban-author"}, instance: []any{"remove", "label"}},
+				postInC:        {community: []any{"remove", "label", "ban-author"}, instance: []any{"remove", "label"}},
 				postInD:        {instance: []any{"remove", "label"}},
-				roleAuthorPost: {community: []any{"remove"}, instance: []any{"remove", "label"}},
+				roleAuthorPost: {community: []any{"remove", "label"}, instance: []any{"remove", "label"}},
 			},
 		},
 	} {

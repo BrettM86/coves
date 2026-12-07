@@ -148,12 +148,12 @@ func TestGetCommunityStateRoute(t *testing.T) {
 		{
 			name:     "post",
 			subject:  postURI,
-			wantBody: `{"community":"did:plc:communityalpha","subject":"at://did:plc:authoralice/social.coves.community.postv2/3kabcalphapost","kind":"post","version":3,"post":{"status":"accepted"}}`,
+			wantBody: `{"community":"did:plc:communityalpha","subject":"at://did:plc:authoralice/social.coves.community.postv2/3kabcalphapost","kind":"post","version":3,"post":{"status":"accepted","labels":[]}}`,
 		},
 		{
 			name:     "comment",
 			subject:  commentURI,
-			wantBody: `{"community":"did:plc:communityalpha","subject":"at://did:plc:authorbob/social.coves.community.comment/3kabcalphacomment","kind":"comment","version":2,"comment":{"removed":true}}`,
+			wantBody: `{"community":"did:plc:communityalpha","subject":"at://did:plc:authorbob/social.coves.community.comment/3kabcalphacomment","kind":"comment","version":2,"comment":{"removed":true,"labels":[]}}`,
 		},
 		{
 			name:      "banned account",

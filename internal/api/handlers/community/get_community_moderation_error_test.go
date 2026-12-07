@@ -29,6 +29,10 @@ func (v failingCommunityViewer) Roster(context.Context, string) (communities.Ros
 	return communities.Roster{}, v.err
 }
 
+func (v failingCommunityViewer) ActiveCommunityMarks(context.Context, []string) ([]moderation.CommunityMark, error) {
+	return nil, v.err
+}
+
 // TestGetHandler_CommunityModerationReadFailureIsAServerError proves a failed
 // community authority read fails community.get, as its sibling viewer reads
 // do, rather than serving the community without the viewer's actions.

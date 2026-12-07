@@ -76,6 +76,9 @@ var invalidFixtureExpectedErrors = map[string]string{
 	"removal-invalid-missing-code.json":                            "code",
 	"removal-invalid-reason-too-long.json":                         "graphemes",
 	"removal-invalid-moderator-not-did.json":                       "DID syntax didn't validate via regex",
+	"contentLabel-invalid-missing-subject.json":                    "required field missing: subject",
+	"contentLabel-invalid-val-too-long.json":                       "string length outside specified range",
+	"contentLabel-invalid-missing-createdAt.json":                  "required field missing: createdAt",
 	"remove-content-input-invalid-missing-reason.json":             "reason",
 	"remove-content-input-invalid-subject-not-strongref.json":      "cid",
 	"rule-proposal-invalid-status.json":                            "enum",
@@ -124,6 +127,9 @@ var invalidFixtureExpectedErrors = map[string]string{
 	// Community comment procedures (removeComment and restoreComment).
 	"remove-comment-input-invalid-missing-code.json":     "required field missing: code",
 	"restore-comment-input-invalid-missing-subject.json": "required field missing: subject",
+	// Community content label procedures (labelContent and retractContentLabel).
+	"label-content-input-invalid-missing-cid.json":             "required field missing: cid",
+	"retract-content-label-input-invalid-missing-subject.json": "required field missing: subject",
 	// Community invitations (invite, offer, accept, decline and the two lists).
 	"invite-moderator-input-invalid-missing-subject.json":                "required field missing: subject",
 	"invite-moderator-output-invalid-missing-version.json":               "required field missing: version",
@@ -157,6 +163,7 @@ var expectedFixtureFamilies = []string{
 	"acceptance",
 	"actor",
 	"community",
+	"contentLabel",
 	"feed",
 	"interaction",
 	"moderation",
@@ -168,7 +175,7 @@ var expectedFixtureFamilies = []string{
 // familiesRequiringInvalidFixtures lists the families that must also carry at
 // least one rejection case: the records that gate community membership and
 // moderation must prove the validator rejects their malformed forms.
-var familiesRequiringInvalidFixtures = []string{"postv2", "acceptance", "removal", "moderation", "feed"}
+var familiesRequiringInvalidFixtures = []string{"postv2", "acceptance", "removal", "contentLabel", "moderation", "feed"}
 
 // loadFixtureCatalog builds the catalog every fixture is validated against.
 func loadFixtureCatalog(t *testing.T) *lexicon.BaseCatalog {

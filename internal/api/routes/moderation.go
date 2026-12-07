@@ -138,6 +138,16 @@ func RegisterCommunityCommentRoutes(r chi.Router, adminAuth *middleware.Instance
 	authenticated.Post("/xrpc/social.coves.community.restoreComment", commentActions.HandleRestoreComment)
 }
 
+// RegisterCommunityContentLabelRoutes registers
+// social.coves.community.labelContent and
+// social.coves.community.retractContentLabel.
+func RegisterCommunityContentLabelRoutes(r chi.Router, adminAuth *middleware.InstanceAdminMiddleware, service handler.CommunityContentLabelActions) {
+	contentLabels := handler.NewCommunityContentLabelHandler(service)
+	authenticated := r.With(adminAuth.RequireAuthenticated)
+	authenticated.Post("/xrpc/social.coves.community.labelContent", contentLabels.HandleLabelContent)
+	authenticated.Post("/xrpc/social.coves.community.retractContentLabel", contentLabels.HandleRetractContentLabel)
+}
+
 // RegisterCommunityBanRoutes registers social.coves.community.banAccount,
 // unbanAccount and listBans.
 func RegisterCommunityBanRoutes(r chi.Router, adminAuth *middleware.InstanceAdminMiddleware, service handler.CommunityBanActions) {

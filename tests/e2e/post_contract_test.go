@@ -44,6 +44,11 @@ type postView struct {
 	EditedAt  *time.Time     `json:"editedAt,omitempty"`
 	// Viewer is present only for a signed-in reader; see viewerVoteState.
 	Viewer *viewerVoteState `json:"viewer"`
+	// Moderation is the post's public removal or content-label state.
+	Moderation *struct {
+		State         string             `json:"state"`
+		ContentLabels []contentLabelView `json:"contentLabels"`
+	} `json:"moderation"`
 
 	// NotFound is the discriminator of the notFoundPost union member, which
 	// shares the array with postView. The endpoint answers 200 either way (a

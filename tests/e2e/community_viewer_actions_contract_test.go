@@ -115,8 +115,8 @@ func TestCommunityViewerActionsContract(t *testing.T) {
 		return found != nil, err
 	})
 	moderatorViewer, _ := moderatorFeedPost["viewer"].(map[string]any)
-	require.Equal(t, []any{"remove", "ban-author"}, moderatorViewer["communityModeration"],
-		"the moderator may remove the post and ban its author")
+	require.Equal(t, []any{"remove", "label", "ban-author"}, moderatorViewer["communityModeration"],
+		"the moderator may remove the post, mark it nsfw and ban its author")
 
 	strangerFeedPost, err := feedPost(strangerClient)
 	require.NoError(t, err)

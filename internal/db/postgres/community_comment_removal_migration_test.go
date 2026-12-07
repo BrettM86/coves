@@ -119,9 +119,9 @@ func TestMigration067DownRefusesWhileCommentRemovalMappingsExist(t *testing.T) {
 }
 
 // moderation_actions refuses an empty actor_did except on actions that have no
-// actor: the subject-moved system actions, and a community comment removal or
-// its retraction indexed from the community's repo (scope community, origin
-// inherited, any reason).
+// actor: the subject-moved system actions, and a community comment removal,
+// content label (118) or their retractions indexed from the community's repo
+// (scope community, origin inherited, a record subject, any reason).
 func TestModerationActionsEmptyActorOnlyForActorlessCommunityActions(t *testing.T) {
 	t.Parallel()
 
@@ -131,6 +131,8 @@ func TestModerationActionsEmptyActorOnlyForActorlessCommunityActions(t *testing.
 		reason    sql.NullString
 		origin    string // default inherited
 		scopeKind string // default community
+		action    string // default apply-removal
+		account   bool   // an account subject: no collection
 		refused   bool
 	}{
 		{name: "empty actor with no reason on an inherited community removal", actor: ""},
@@ -155,27 +157,51 @@ func TestModerationActionsEmptyActorOnlyForActorlessCommunityActions(t *testing.
 			reason: sql.NullString{String: "social.coves.moderation.defs#reasonSubjectMoved", Valid: true},
 		},
 		{name: "actor DID with no reason", actor: "did:plc:emptyactorcommunity"},
+		{name: "empty actor on an inherited community label", actor: "", action: "label"},
+		{name: "empty actor on an inherited community retract-label", actor: "", action: "retract-label"},
+		{name: "empty actor on a local community label", actor: "", action: "label", origin: "local", refused: true},
+		{
+			name: "empty actor on a local community retract-label", actor: "", action: "retract-label",
+			origin: "local", refused: true,
+		},
+		{name: "empty actor on an instance-scope label", actor: "", action: "label", scopeKind: "instance", refused: true},
+		{
+			name: "empty actor on an instance-scope retract-label", actor: "", action: "retract-label",
+			scopeKind: "instance", refused: true,
+		},
+		{name: "empty actor on an inherited community label of an account", actor: "", action: "label", account: true, refused: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			db := testkit.DB(t)
-			origin, scopeKind := tt.origin, tt.scopeKind
+			origin, scopeKind, action := tt.origin, tt.scopeKind, tt.action
 			if origin == "" {
 				origin = "inherited"
 			}
 			if scopeKind == "" {
 				scopeKind = "community"
 			}
+			if action == "" {
+				action = "apply-removal"
+			}
+			subjectURI := "at://did:plc:emptyactorauthor/social.coves.community.comment/3lsubject"
+			subjectCollection := sql.NullString{String: "social.coves.community.comment", Valid: true}
+			subjectKind := sql.NullString{}
+			if tt.account {
+				subjectURI = "at://did:plc:emptyactorauthor"
+				subjectCollection, subjectKind = sql.NullString{}, sql.NullString{String: "account", Valid: true}
+			}
+			labelValue := sql.NullString{String: "nsfw", Valid: action == "label" || action == "retract-label"}
 			scopeCommunity := sql.NullString{String: "did:plc:emptyactorcommunity", Valid: scopeKind == "community"}
 			_, err := db.ExecContext(context.Background(), `INSERT INTO moderation_actions
 				(id, actor_did, authority_did, scope_kind, scope_community_did, subject_uri, subject_collection,
-				 action, reason, origin, created_at)
+				 subject_kind, action, label_value, reason, origin, created_at)
 				VALUES ('emptyactoraction', $1, 'did:plc:emptyactorcommunity', $3,
-				        $4, 'at://did:plc:emptyactorauthor/social.coves.community.comment/3lsubject',
-				        'social.coves.community.comment', 'apply-removal', $2, $5, NOW())`,
-				tt.actor, tt.reason, scopeKind, scopeCommunity, origin)
+				        $4, $6, $7, $8, $9, $10, $2, $5, NOW())`,
+				tt.actor, tt.reason, scopeKind, scopeCommunity, origin,
+				subjectURI, subjectCollection, subjectKind, action, labelValue)
 
 			if !tt.refused {
 				require.NoError(t, err)

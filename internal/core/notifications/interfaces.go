@@ -152,12 +152,14 @@ type ListedNotification struct {
 	// community of a contentRemoved or contentRestored when still indexed;
 	// nil for other reasons.
 	Community *ListedCommunity
-	// ReportCount is a communityReport's open community-visible report count.
+	// ReportCount is a communityReport's count of open community-visible reports
+	// and undecided community appeals.
 	ReportCount int
 	// AppealOutcome is an appealResolved's outcome: granted or denied.
 	AppealOutcome string
 	// ModerationDetail is a communityBanned's, communityUnbanned's,
-	// contentRemoved's or contentRestored's stored moderation detail.
+	// contentRemoved's, contentRestored's, contentLabeled's or
+	// appealResolved's stored moderation detail.
 	ModerationDetail ModerationDetail
 }
 

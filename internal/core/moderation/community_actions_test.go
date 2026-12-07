@@ -71,6 +71,9 @@ type communityActionFixture struct {
 	clock       *rosterClock
 	removals    communityStateRemovals
 	config      moderation.CommunityActionConfig
+	// contentLabels is the label decision index retractions resolve their
+	// community through; empty until a test seeds it.
+	contentLabels *fakeCommunityContentLabelResolver
 }
 
 // rosterClock is the fixture's injected clock; it starts at rosterClockStart.
@@ -150,6 +153,7 @@ func newCommunityActionFixture(t *testing.T) *communityActionFixture {
 	repo.setRecord(communities.RoleCollection, rosterSecondModeratorKey, rosterSecondModeratorCID)
 	factory := &rosterRepoFactory{repo: repo}
 	removals := communityStateRemovals{rosterRemoved: true}
+	contentLabels := &fakeCommunityContentLabelResolver{communities: map[string]string{}}
 
 	authorizer := communities.NewRoleAuthorizer(communities.RoleAuthorizerConfig{
 		Hosted: &communityStateHosted{hosted: map[string]bool{
@@ -170,6 +174,7 @@ func newCommunityActionFixture(t *testing.T) *communityActionFixture {
 		Now:            now,
 		IntentTTL:      10 * time.Minute,
 		IdempotencyTTL: 24 * time.Hour,
+		ContentLabels:  contentLabels,
 	}
 	service := moderation.NewCommunityActionService(config)
 	invitations := moderation.NewCommunityInvitationService(moderation.CommunityInvitationConfig{
@@ -187,6 +192,7 @@ func newCommunityActionFixture(t *testing.T) *communityActionFixture {
 	return &communityActionFixture{
 		service: service, invitations: invitations, store: store, repo: repo, factory: factory,
 		authorizer: authorizer, clock: clock, removals: removals, config: config,
+		contentLabels: contentLabels,
 	}
 }
 
@@ -589,6 +595,7 @@ func TestNewCommunityActionServiceRequiresDependencies(t *testing.T) {
 		Now:            func() time.Time { return rosterClockStart },
 		IntentTTL:      10 * time.Minute,
 		IdempotencyTTL: 24 * time.Hour,
+		ContentLabels:  f.contentLabels,
 	}
 	tests := []struct {
 		name   string
@@ -598,6 +605,7 @@ func TestNewCommunityActionServiceRequiresDependencies(t *testing.T) {
 		{"nil store", func(c *moderation.CommunityActionConfig) { c.Store = nil }},
 		{"nil repos", func(c *moderation.CommunityActionConfig) { c.Repos = nil }},
 		{"nil clock", func(c *moderation.CommunityActionConfig) { c.Now = nil }},
+		{"nil content label resolver", func(c *moderation.CommunityActionConfig) { c.ContentLabels = nil }},
 		{"zero intent TTL", func(c *moderation.CommunityActionConfig) { c.IntentTTL = 0 }},
 		{"negative idempotency TTL", func(c *moderation.CommunityActionConfig) { c.IdempotencyTTL = -time.Second }},
 	}

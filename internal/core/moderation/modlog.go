@@ -38,9 +38,10 @@ func HiddenActionReasons() []string {
 	return []string{illegalContentReason, doxingReason}
 }
 
-// PublicExcludedActions returns the action kinds the public log never serves.
-// NSFW label applies and retractions are omitted from the public log; the admin
-// log keeps them.
+// PublicExcludedActions returns the action kinds the public log never serves
+// at instance scope. Instance-scope NSFW label applies and retractions are
+// omitted from the public log; community-scope ones are listed like other
+// community entries, and the admin log keeps them all.
 func PublicExcludedActions() []string {
 	return []string{ActionLabel, ActionRetractLabel}
 }
@@ -179,7 +180,10 @@ func NewActionView(action Action) ActionView {
 		if action.SubjectRootWithheld {
 			view.Subject.RootURI = ""
 		}
-		if !action.SubjectAuthorDeleted {
+		// A label or retract-label snapshot is the post's current text, which
+		// the AppView may hide from the public (a pending or removed post);
+		// only the admin log's own contentSnapshot carries it.
+		if !action.SubjectAuthorDeleted && !publicExcludedAction(action.Action) {
 			view.ContentSnapshot = newContentSnapshotView(action.ContentSnapshot)
 		}
 	}
@@ -305,8 +309,8 @@ func listActionPage[T any](ctx context.Context, s *service, params ListActionsPa
 		if query.ExcludeHidden && hiddenAction(row) {
 			return nil, "", fmt.Errorf("%w: list %s actions: store returned hidden action %s despite ExcludeHidden", ErrModerationUnavailable, visibility, row.ID)
 		}
-		if query.ExcludeLabelActions && publicExcludedAction(row.Action) {
-			return nil, "", fmt.Errorf("%w: list %s actions: store returned %s action %s despite ExcludeLabelActions", ErrModerationUnavailable, visibility, row.Action, row.ID)
+		if query.ExcludeInstanceLabelActions && row.ScopeKind != ScopeCommunity && publicExcludedAction(row.Action) {
+			return nil, "", fmt.Errorf("%w: list %s actions: store returned instance-scope %s action %s despite ExcludeInstanceLabelActions", ErrModerationUnavailable, visibility, row.Action, row.ID)
 		}
 	}
 	pageSize := query.Limit - 1
@@ -327,8 +331,10 @@ func (s *service) actionListQuery(ctx context.Context, params ListActionsParams,
 	if err != nil {
 		return ActionListQuery{}, digest, err
 	}
-	if !admin && publicExcludedAction(params.Action) {
-		return ActionListQuery{}, digest, fmt.Errorf("%w: the public log does not serve %s actions", ErrInvalidRequest, params.Action)
+	// The public log lists only community-scope label actions, so a label
+	// action filter must name the community.
+	if !admin && publicExcludedAction(params.Action) && params.Community == "" {
+		return ActionListQuery{}, digest, fmt.Errorf("%w: the public log serves %s actions only with a community filter", ErrInvalidRequest, params.Action)
 	}
 	if s.config.CursorSecret == "" {
 		return ActionListQuery{}, digest, fmt.Errorf("%w: cursor secret is not configured", ErrModerationUnavailable)
@@ -398,7 +404,7 @@ func (s *service) actionListQuery(ctx context.Context, params ListActionsParams,
 	communityAuthority := query.AuthorityDID != "" && query.AuthorityDID != s.config.InstanceDID
 	query.ExcludeHidden = !admin && (params.Subject != "" || params.Collection != "" || params.Community != "" || communityAuthority)
 	query.ExcludeRestricted = query.ExcludeHidden
-	query.ExcludeLabelActions = !admin
+	query.ExcludeInstanceLabelActions = !admin
 	return query, digest, nil
 }
 

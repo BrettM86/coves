@@ -27,8 +27,8 @@ func NewCommunityReportQueueRepository(db *sql.DB) adminreports.CommunityQueueRe
 // communityReportSQL is the predicate that the admin_reports row aliased
 // reportAlias is one of the community-visible open reports of the community
 // bound to communityParam: it is open, its reason is not admin-only (csam,
-// illegal, and appeal, an author contesting an instance label), and its
-// subject satisfies communitySubjectSQL. A community removal resolves these
+// illegal) and not appeal (an author contesting an instance label or a
+// community mark), and its subject satisfies communitySubjectSQL. A community removal resolves these
 // reports (resolveCommunityReportsTx). reportAlias and communityParam are
 // fixed SQL fragments, never caller input.
 func communityReportSQL(reportAlias, communityParam string) string {
@@ -99,14 +99,19 @@ func communityVisibleSubjectSQL(typeExpr, uriExpr, communityParam string) string
 		)`
 }
 
-// communityQueueCursor is the position after the last entry of a page.
+// communityQueueCursor is the position after the last entry of a page. A
+// cursor written before appeal entries existed has no entry type and is a
+// report position.
 type communityQueueCursor struct {
-	LastReportedAt time.Time `json:"t"`
-	SubjectURI     string    `json:"u"`
+	LastReportedAt time.Time                            `json:"t"`
+	SubjectURI     string                               `json:"u"`
+	EntryType      adminreports.CommunityQueueEntryType `json:"k,omitempty"`
 }
 
 func encodeCommunityQueueCursor(entry adminreports.CommunityQueueEntry) (string, error) {
-	raw, err := json.Marshal(communityQueueCursor{LastReportedAt: entry.LastReportedAt.UTC(), SubjectURI: entry.SubjectURI})
+	raw, err := json.Marshal(communityQueueCursor{
+		LastReportedAt: entry.LastReportedAt.UTC(), SubjectURI: entry.SubjectURI, EntryType: entry.EntryType,
+	})
 	if err != nil {
 		return "", fmt.Errorf("encode community report queue cursor: %w", err)
 	}
@@ -125,12 +130,34 @@ func decodeCommunityQueueCursor(cursor string) (*communityQueueCursor, error) {
 	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.SubjectURI == "" || decoded.LastReportedAt.IsZero() {
 		return nil, fmt.Errorf("%w: malformed cursor", adminreports.ErrInvalidQueueRequest)
 	}
+	switch decoded.EntryType {
+	case "":
+		decoded.EntryType = adminreports.CommunityQueueEntryReport
+	case adminreports.CommunityQueueEntryReport, adminreports.CommunityQueueEntryAppeal:
+	default:
+		return nil, fmt.Errorf("%w: malformed cursor", adminreports.ErrInvalidQueueRequest)
+	}
 	return &decoded, nil
 }
 
+// communityAppealEntrySQL is the predicate that the admin_reports row aliased
+// appealAlias is an undecided appeal of the mark of the community bound to
+// communityParam whose subject the queue lists (communitySubjectSQL and
+// communityVisibleSubjectSQL). An appeal is never a community report
+// (communityReportSQL), so dismissals and removals do not resolve it.
+func communityAppealEntrySQL(appealAlias, communityParam string) string {
+	return `(` + appealAlias + `.reason = 'appeal'
+		AND ` + appealAlias + `.status IN ('open', 'reviewing')
+		AND ` + appealAlias + `.community_did = ` + communityParam + `
+		AND ` + communitySubjectSQL(appealAlias+`.target_type`, appealAlias+`.target_uri`, communityParam) + `
+		AND ` + communityVisibleSubjectSQL(appealAlias+`.target_type`, appealAlias+`.target_uri`, communityParam) + `)`
+}
+
 // ListCommunityQueue returns one page of a community's report queue: one
-// entry per reported subject, newest last report first, ties broken by
-// subject URI ascending.
+// report entry per reported subject and one appeal entry per undecided appeal
+// of the community's mark, newest first (a report group by its last report,
+// an appeal by its filing), ties broken by subject URI ascending, then appeal
+// before report.
 func (r *communityReportQueueRepo) ListCommunityQueue(ctx context.Context, communityDID string, limit int, cursor string) (adminreports.CommunityQueuePage, error) {
 	if limit <= 0 {
 		limit = adminreports.DefaultCommunityQueueLimit
@@ -140,16 +167,20 @@ func (r *communityReportQueueRepo) ListCommunityQueue(ctx context.Context, commu
 		return adminreports.CommunityQueuePage{}, err
 	}
 	var afterTime sql.NullTime
-	var afterURI sql.NullString
+	var afterURI, afterType sql.NullString
 	if after != nil {
 		afterTime = sql.NullTime{Time: after.LastReportedAt, Valid: true}
 		afterURI = sql.NullString{String: after.SubjectURI, Valid: true}
+		afterType = sql.NullString{String: string(after.EntryType), Valid: true}
 	}
 
 	query := `
-		SELECT subject_uri, subject_type, reasons, report_count, first_reported_at, last_reported_at
+		SELECT entry_type, appeal_id, appellant_did, appeal_reason,
+		       subject_uri, subject_type, reasons, report_count, first_reported_at, last_reported_at
 		FROM (
-			SELECT r.target_uri AS subject_uri,
+			SELECT 'report' AS entry_type,
+			       NULL::bigint AS appeal_id, NULL::text AS appellant_did, NULL::text AS appeal_reason,
+			       r.target_uri AS subject_uri,
 			       MIN(r.target_type) AS subject_type,
 			       array_agg(DISTINCT r.reason ORDER BY r.reason) AS reasons,
 			       COUNT(*) AS report_count,
@@ -158,13 +189,19 @@ func (r *communityReportQueueRepo) ListCommunityQueue(ctx context.Context, commu
 			FROM admin_reports r
 			WHERE ` + communityVisibleReportSQL("r", "$1") + `
 			GROUP BY r.target_uri
+			UNION ALL
+			SELECT 'appeal', a.id, a.reporter_did, a.explanation,
+			       a.target_uri, a.target_type, ARRAY[]::text[], 0, a.created_at, a.created_at
+			FROM admin_reports a
+			WHERE ` + communityAppealEntrySQL("a", "$1") + `
 		) entries
 		WHERE $3::timestamptz IS NULL
 		   OR last_reported_at < $3::timestamptz
-		   OR (last_reported_at = $3::timestamptz AND subject_uri > $4::text)
-		ORDER BY last_reported_at DESC, subject_uri ASC
+		   OR (last_reported_at = $3::timestamptz
+		       AND (subject_uri > $4::text OR (subject_uri = $4::text AND entry_type > $5::text)))
+		ORDER BY last_reported_at DESC, subject_uri ASC, entry_type ASC
 		LIMIT $2`
-	rows, err := r.db.QueryContext(ctx, query, communityDID, limit+1, afterTime, afterURI)
+	rows, err := r.db.QueryContext(ctx, query, communityDID, limit+1, afterTime, afterURI, afterType)
 	if err != nil {
 		return adminreports.CommunityQueuePage{}, fmt.Errorf("list community report queue: %w", err)
 	}
@@ -173,16 +210,28 @@ func (r *communityReportQueueRepo) ListCommunityQueue(ctx context.Context, commu
 	entries := []adminreports.CommunityQueueEntry{}
 	for rows.Next() {
 		var entry adminreports.CommunityQueueEntry
-		var subjectType string
+		var entryType, subjectType string
+		var appealID sql.NullInt64
+		var appellantDID, appealReason sql.NullString
 		var reasons []string
-		if err := rows.Scan(&entry.SubjectURI, &subjectType, pq.Array(&reasons), &entry.ReportCount,
+		if err := rows.Scan(&entryType, &appealID, &appellantDID, &appealReason,
+			&entry.SubjectURI, &subjectType, pq.Array(&reasons), &entry.ReportCount,
 			&entry.FirstReportedAt, &entry.LastReportedAt); err != nil {
 			return adminreports.CommunityQueuePage{}, fmt.Errorf("scan community report queue entry: %w", err)
 		}
+		entry.EntryType = adminreports.CommunityQueueEntryType(entryType)
 		entry.SubjectType = adminreports.TargetType(subjectType)
 		entry.Reasons = make([]adminreports.Reason, 0, len(reasons))
 		for _, reason := range reasons {
 			entry.Reasons = append(entry.Reasons, adminreports.Reason(reason))
+		}
+		if entry.EntryType == adminreports.CommunityQueueEntryAppeal {
+			entry.Appeal = &adminreports.CommunityQueueAppeal{
+				AppealID:     appealID.Int64,
+				AppellantDID: appellantDID.String,
+				Reason:       appealReason.String,
+				CreatedAt:    entry.LastReportedAt,
+			}
 		}
 		entries = append(entries, entry)
 	}

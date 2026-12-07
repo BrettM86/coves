@@ -70,12 +70,21 @@ func (f communityQueueFixture) list(t *testing.T, communityDID string) []adminre
 }
 
 // communityQueueEntriesUTC renders entry timestamps in UTC so they compare
-// equal to the literal times the reports were backdated to.
+// equal to the literal times the reports and appeals were backdated to, and
+// an entry without reasons as an empty list.
 func communityQueueEntriesUTC(entries []adminreports.CommunityQueueEntry) []adminreports.CommunityQueueEntry {
 	normalized := make([]adminreports.CommunityQueueEntry, 0, len(entries))
 	for _, entry := range entries {
 		entry.FirstReportedAt = entry.FirstReportedAt.UTC()
 		entry.LastReportedAt = entry.LastReportedAt.UTC()
+		if entry.Reasons == nil {
+			entry.Reasons = []adminreports.Reason{}
+		}
+		if entry.Appeal != nil {
+			appeal := *entry.Appeal
+			appeal.CreatedAt = appeal.CreatedAt.UTC()
+			entry.Appeal = &appeal
+		}
 		normalized = append(normalized, entry)
 	}
 	return normalized
@@ -134,6 +143,7 @@ func TestCommunityReportQueue_GroupsOpenReportsBySubject(t *testing.T) {
 	f.report(t, "did:plc:rqreporter4", postURI, adminreports.TargetTypePost, adminreports.ReasonSpam, time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC))
 
 	assert.Equal(t, []adminreports.CommunityQueueEntry{{
+		EntryType:       adminreports.CommunityQueueEntryReport,
 		SubjectURI:      postURI,
 		SubjectType:     adminreports.TargetTypePost,
 		Reasons:         []adminreports.Reason{adminreports.ReasonHarassment, adminreports.ReasonSpam},
@@ -207,6 +217,7 @@ func TestCommunityReportQueue_AdminOnlyReasonsAndClosedReportsDoNotCount(t *test
 	csamOnly := f.report(t, "did:plc:rqreporter9", csamOnlyURI, adminreports.TargetTypePost, adminreports.ReasonCSAM, time.Date(2026, 11, 3, 10, 20, 0, 0, time.UTC))
 
 	assert.Equal(t, []adminreports.CommunityQueueEntry{{
+		EntryType:       adminreports.CommunityQueueEntryReport,
 		SubjectURI:      postURI,
 		SubjectType:     adminreports.TargetTypePost,
 		Reasons:         []adminreports.Reason{adminreports.ReasonHarassment, adminreports.ReasonSpam},
@@ -244,6 +255,7 @@ func TestCommunityReportQueue_CommunityComesFromIndexedContent(t *testing.T) {
 
 	assert.Equal(t, []adminreports.CommunityQueueEntry{
 		{
+			EntryType:       adminreports.CommunityQueueEntryReport,
 			SubjectURI:      secondLevel,
 			SubjectType:     adminreports.TargetTypeComment,
 			Reasons:         []adminreports.Reason{adminreports.ReasonHarassment},
@@ -252,6 +264,7 @@ func TestCommunityReportQueue_CommunityComesFromIndexedContent(t *testing.T) {
 			LastReportedAt:  time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC),
 		},
 		{
+			EntryType:       adminreports.CommunityQueueEntryReport,
 			SubjectURI:      misfiledURI,
 			SubjectType:     adminreports.TargetTypePost,
 			Reasons:         []adminreports.Reason{adminreports.ReasonSpam},
@@ -310,6 +323,7 @@ func TestCommunityReportQueue_DismissIsIdempotentPerKey(t *testing.T) {
 		"a replay does not dismiss a report filed after the original dismissal")
 	assert.Equal(t, []adminreports.CommunityQueueEntry{
 		{
+			EntryType:       adminreports.CommunityQueueEntryReport,
 			SubjectURI:      postURI,
 			SubjectType:     adminreports.TargetTypePost,
 			Reasons:         []adminreports.Reason{adminreports.ReasonSpam},
@@ -318,6 +332,7 @@ func TestCommunityReportQueue_DismissIsIdempotentPerKey(t *testing.T) {
 			LastReportedAt:  time.Date(2026, 11, 3, 11, 0, 0, 0, time.UTC),
 		},
 		{
+			EntryType:       adminreports.CommunityQueueEntryReport,
 			SubjectURI:      otherURI,
 			SubjectType:     adminreports.TargetTypePost,
 			Reasons:         []adminreports.Reason{adminreports.ReasonSpam},

@@ -675,6 +675,18 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	`, did); err != nil {
 		return fmt.Errorf("failed to delete community_post_removal_records for did=%s: %w", did, err)
 	}
+	// Community contentLabel records on the author's posts and comments,
+	// including legacy posts, whose URI authority is the community: those are
+	// found by their indexed author, so this runs before step 10 deletes the
+	// posts. The moderation actions and decisions they made are history and
+	// are kept.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM community_content_label_records
+		WHERE starts_with(subject_uri, 'at://' || $1 || '/')
+		   OR subject_uri IN (SELECT uri FROM posts WHERE author_did = $1)
+	`, did); err != nil {
+		return fmt.Errorf("failed to delete community_content_label_records for did=%s: %w", did, err)
+	}
 
 	// 10. Delete posts (explicit DELETE - fk_author CASCADE removed in migration 034)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE author_did = $1`, did); err != nil {

@@ -61,6 +61,7 @@ func TestUserRepo_Delete_RemovesReportsAndDismissalsOfTheErasedAccount(t *testin
 	assert.Equal(t, otherBefore, erasureRoleRows(t, f.db, "admin_reports", "id = $1", otherReport.ID),
 		"another account's report is untouched")
 	assert.Equal(t, []adminreports.CommunityQueueEntry{{
+		EntryType:       adminreports.CommunityQueueEntryReport,
 		SubjectURI:      reportedPost,
 		SubjectType:     adminreports.TargetTypePost,
 		Reasons:         []adminreports.Reason{adminreports.ReasonSpam},

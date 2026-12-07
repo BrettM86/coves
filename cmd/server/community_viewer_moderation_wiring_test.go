@@ -187,7 +187,7 @@ func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
 	router := chi.NewRouter()
 	registerXRPCRoutes(router, app)
 
-	postActions := []any{"remove", "ban-author"}
+	postActions := []any{"remove", "label", "ban-author"}
 	for _, test := range []struct {
 		name string
 		path string

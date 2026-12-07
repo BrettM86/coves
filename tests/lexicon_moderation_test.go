@@ -718,15 +718,12 @@ func TestLexiconModerationProcedureInputs(t *testing.T) {
 }
 
 // listActionParameterExpectations returns the public or admin action-log
-// filters. They differ only in actionId and in the action filter: the public
-// log never serves label or retract-label actions, so its action
-// filter does not list them. Both logs list the community roster actions
-// (grant-role, remove-role, transfer-ownership).
+// filters. They differ only in actionId. Both action filters list label and
+// retract-label (the public log accepts them only with a community filter,
+// and then serves that community's community-scope label entries) and the
+// community roster actions (grant-role, remove-role, transfer-ownership).
 func listActionParameterExpectations(admin bool) map[string]moderationPropertyExpectation {
-	actionKinds := []string{"remove", "restore", "apply-removal", "retract-removal", "grant-role", "remove-role", "transfer-ownership"}
-	if admin {
-		actionKinds = append(actionKinds, "label", "retract-label")
-	}
+	actionKinds := []string{"remove", "restore", "apply-removal", "retract-removal", "label", "retract-label", "grant-role", "remove-role", "transfer-ownership"}
 	properties := map[string]moderationPropertyExpectation{
 		"limit":      {schemaType: "integer", minimum: 1, maximum: 100, defaultValue: float64(50), hasDefault: true},
 		"cursor":     {schemaType: "string", maxLength: 2048},
@@ -747,7 +744,7 @@ func listActionParameterExpectations(admin bool) map[string]moderationPropertyEx
 }
 
 // TestLexiconModerationQueryParameters pins public/admin filter parity (apart
-// from the admin-only actionId filter and label action kinds) and the required
+// from the admin-only actionId filter) and the required
 // getSubjectState subject, preventing hidden filters or inconsistent
 // pagination bounds from changing what callers can enumerate.
 func TestLexiconModerationQueryParameters(t *testing.T) {

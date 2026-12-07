@@ -57,6 +57,9 @@ type Service interface {
 	// SubmitAppeal validates and stores an appeal of an instance label.
 	SubmitAppeal(ctx context.Context, req AppealRequest) (*Report, error)
 
+	// SubmitCommunityAppeal stores an appeal of a community mark.
+	SubmitCommunityAppeal(ctx context.Context, req AppealRequest) (*Report, error)
+
 	// SubmitOrdinaryReport files an ordinary labeler report on a reportable
 	// subject.
 	SubmitOrdinaryReport(ctx context.Context, req OrdinaryReportRequest) (*Report, error)

@@ -161,6 +161,26 @@ func (r *CommunityActionRepository) SaveIntent(ctx context.Context, intent moder
 	return nil
 }
 
+// MoveIntentGuard sets an open intent's guard commit and rev in its own
+// transaction, so the guard is durable before the PDS write it guards.
+func (r *CommunityActionRepository) MoveIntentGuard(ctx context.Context, intentID, guardCommitCID, guardRev string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE community_write_intents SET guard_commit_cid = $2, guard_rev = $3
+		WHERE id = $1 AND state = 'open'
+	`, intentID, guardCommitCID, guardRev)
+	if err != nil {
+		return fmt.Errorf("move community write intent %s's guard: %w", intentID, err)
+	}
+	moved, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("move community write intent %s's guard: %w", intentID, err)
+	}
+	if moved != 1 {
+		return fmt.Errorf("move community write intent %s's guard: no open intent", intentID)
+	}
+	return nil
+}
+
 // jsonColumn is a JSONB parameter: the body, or NULL when it is empty.
 func jsonColumn(body json.RawMessage) any {
 	if len(body) == 0 {
@@ -443,6 +463,9 @@ func (t *communityActionTransaction) CompleteIntent(ctx context.Context, intent 
 	}
 	if moderation.CommunityIntentState(state) != moderation.CommunityIntentOpen {
 		return moderation.CommunityActionResult{}, fmt.Errorf("complete community write intent %s: intent is %s", intent.ID, state)
+	}
+	if isContentLabelIntent(intent) {
+		return t.completeLabelIntent(ctx, intent, commit, idempotencyTTL)
 	}
 	if isCommentIntent(intent) {
 		return t.completeCommentIntent(ctx, intent, commit, idempotencyTTL)

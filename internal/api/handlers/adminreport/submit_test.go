@@ -17,7 +17,9 @@ import (
 
 // mockService implements adminreports.Service for testing
 type mockService struct {
-	submitReportFunc func(ctx context.Context, req adminreports.SubmitReportRequest) (*adminreports.SubmitReportResult, error)
+	submitReportFunc          func(ctx context.Context, req adminreports.SubmitReportRequest) (*adminreports.SubmitReportResult, error)
+	submitCommunityAppealFunc func(ctx context.Context, req adminreports.AppealRequest) (*adminreports.Report, error)
+	communityAppealRequests   []adminreports.AppealRequest
 }
 
 func (m *mockService) SubmitReport(ctx context.Context, req adminreports.SubmitReportRequest) (*adminreports.SubmitReportResult, error) {
@@ -29,6 +31,14 @@ func (m *mockService) SubmitReport(ctx context.Context, req adminreports.SubmitR
 
 func (m *mockService) SubmitAppeal(ctx context.Context, req adminreports.AppealRequest) (*adminreports.Report, error) {
 	return nil, nil
+}
+
+func (m *mockService) SubmitCommunityAppeal(ctx context.Context, req adminreports.AppealRequest) (*adminreports.Report, error) {
+	m.communityAppealRequests = append(m.communityAppealRequests, req)
+	if m.submitCommunityAppealFunc != nil {
+		return m.submitCommunityAppealFunc(ctx, req)
+	}
+	return nil, errors.New("SubmitCommunityAppeal is not configured")
 }
 
 func (m *mockService) SubmitOrdinaryReport(ctx context.Context, req adminreports.OrdinaryReportRequest) (*adminreports.Report, error) {

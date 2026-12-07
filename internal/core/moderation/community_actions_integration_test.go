@@ -112,6 +112,7 @@ func newCommunityActionDBFixture(t *testing.T) *communityActionDBFixture {
 		Now:            clock.Now,
 		IntentTTL:      10 * time.Minute,
 		IdempotencyTTL: 24 * time.Hour,
+		ContentLabels:  postgres.NewCommunityContentLabelResolver(db),
 	}
 	service := moderation.NewCommunityActionService(config)
 	invitations := moderation.NewCommunityInvitationService(moderation.CommunityInvitationConfig{

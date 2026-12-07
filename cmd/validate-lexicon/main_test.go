@@ -19,6 +19,8 @@ func TestIsRecordSchema(t *testing.T) {
 
 	require.True(t, isRecordSchema(catalog, "social.coves.community.removal"),
 		"a record definition must count toward record coverage")
+	require.True(t, isRecordSchema(catalog, "social.coves.community.contentLabel"),
+		"the community content label record must count toward record coverage")
 	require.False(t, isRecordSchema(catalog, "social.coves.moderation.defs#banView"),
 		"an object definition must not count toward record coverage")
 	require.False(t, isRecordSchema(catalog, "social.coves.moderation.defs#missing"),

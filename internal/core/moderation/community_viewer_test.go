@@ -105,7 +105,7 @@ func TestCommunityViewerViewerAuthority(t *testing.T) {
 			authorizer := communityViewerAuthorizer()
 			viewer := moderation.NewCommunityViewer(
 				failingRoleAuthorizer{RoleAuthorizer: authorizer, brokenCommunity: communityViewerBrokenComm, err: readFailure},
-				&moderationtest.RoleIndex{}, authorizer)
+				&moderationtest.RoleIndex{}, authorizer, &moderationtest.CommunityMarkReader{})
 
 			got, err := viewer.ViewerAuthority(context.Background(), tc.community, tc.viewer)
 			if tc.wantErr != nil {
@@ -136,7 +136,7 @@ func TestCommunityViewerViewerMayModerate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			authorizer := communityViewerAuthorizer()
-			viewer := moderation.NewCommunityViewer(authorizer, &moderationtest.RoleIndex{}, authorizer)
+			viewer := moderation.NewCommunityViewer(authorizer, &moderationtest.RoleIndex{}, authorizer, &moderationtest.CommunityMarkReader{})
 
 			got, err := viewer.ViewerMayModerate(context.Background(), tc.viewer)
 			require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestCommunityViewerViewerMayModerate(t *testing.T) {
 		readFailure := errors.New("role index unavailable")
 		authorizer := communityViewerAuthorizer()
 		viewer := moderation.NewCommunityViewer(failingRoleAuthorizer{RoleAuthorizer: authorizer, err: readFailure},
-			&moderationtest.RoleIndex{}, authorizer)
+			&moderationtest.RoleIndex{}, authorizer, &moderationtest.CommunityMarkReader{})
 		_, err := viewer.ViewerMayModerate(context.Background(), communityViewerNoRole)
 		require.ErrorIs(t, err, readFailure)
 	})
@@ -164,7 +164,7 @@ func TestCommunityViewerRosterHoldsRole(t *testing.T) {
 		},
 	}}
 	authorizer := communityViewerAuthorizer()
-	roster, err := moderation.NewCommunityViewer(authorizer, index, authorizer).Roster(context.Background(), communityViewerCommunityDID)
+	roster, err := moderation.NewCommunityViewer(authorizer, index, authorizer, &moderationtest.CommunityMarkReader{}).Roster(context.Background(), communityViewerCommunityDID)
 	require.NoError(t, err)
 
 	for _, tc := range []struct {
@@ -183,7 +183,7 @@ func TestCommunityViewerRosterHoldsRole(t *testing.T) {
 
 	t.Run("role index read failure", func(t *testing.T) {
 		readFailure := errors.New("role index unavailable")
-		_, err := moderation.NewCommunityViewer(authorizer, failingRoleIndex{err: readFailure}, authorizer).
+		_, err := moderation.NewCommunityViewer(authorizer, failingRoleIndex{err: readFailure}, authorizer, &moderationtest.CommunityMarkReader{}).
 			Roster(context.Background(), communityViewerCommunityDID)
 		require.ErrorIs(t, err, readFailure)
 	})

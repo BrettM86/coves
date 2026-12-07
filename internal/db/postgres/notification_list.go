@@ -237,23 +237,38 @@ func isContentRemoval(reason notifications.Reason) bool {
 // servedCommunityDID is the DID of the community a listed notification
 // serves: the subject community of a communityInvitation, communityReport,
 // communityBanned or communityUnbanned, or the stored community of a
-// contentRemoved or contentRestored. ok is false for other reasons and for a
-// removal row that stored no community.
+// contentRemoved or contentRestored, or of a community-scope contentLabeled or
+// appealResolved. ok is false for other reasons and for a removal or
+// community label row that stored no community.
 func servedCommunityDID(notification notifications.ListedNotification) (did string, ok bool) {
 	if namesCommunity(notification.Reason) {
 		return strings.TrimPrefix(notification.SubjectURI, "at://"), true
 	}
-	if isContentRemoval(notification.Reason) && notification.ModerationDetail.CommunityDID != "" {
+	if servesStoredCommunity(notification) && notification.ModerationDetail.CommunityDID != "" {
 		return notification.ModerationDetail.CommunityDID, true
 	}
 	return "", false
 }
 
+// servesStoredCommunity reports whether a listed notification serves the
+// community its moderation detail stores: a contentRemoved or
+// contentRestored, or a community-scope contentLabeled or appealResolved.
+func servesStoredCommunity(notification notifications.ListedNotification) bool {
+	return isContentRemoval(notification.Reason) ||
+		(isLabelOutcome(notification.Reason) && notification.ModerationDetail.LabelScope == notifications.LabelScopeCommunity)
+}
+
+// isLabelOutcome reports whether reason is contentLabeled or appealResolved.
+func isLabelOutcome(reason notifications.Reason) bool {
+	return reason == notifications.ReasonContentLabeled || reason == notifications.ReasonAppealResolved
+}
+
 // listNotificationCommunities sets the community of each communityInvitation,
 // communityReport, communityBanned, communityUnbanned, contentRemoved and
-// contentRestored in listed, read in the list's snapshot. The visibility
-// predicate admitted only rows naming a community whose community is indexed;
-// a removal row whose community is no longer indexed serves none.
+// contentRestored in listed, and of each community-scope contentLabeled and
+// appealResolved, read in the list's snapshot. The visibility predicate
+// admitted only rows naming a community whose community is indexed; a removal
+// or community label row whose community is no longer indexed serves none.
 func listNotificationCommunities(ctx context.Context, transaction *sql.Tx, listed []notifications.ListedNotification) error {
 	var dids []string
 	for _, notification := range listed {
@@ -287,7 +302,7 @@ func listNotificationCommunities(ctx context.Context, transaction *sql.Tx, liste
 			continue
 		}
 		community, ok := found[did]
-		if !ok && isContentRemoval(notification.Reason) {
+		if !ok && servesStoredCommunity(*notification) {
 			continue
 		}
 		if !ok {
@@ -447,8 +462,8 @@ func listWithheldReferences(ctx context.Context, transaction *sql.Tx, listed []n
 }
 
 // listModerationDetails sets the ModerationDetail of each communityBanned,
-// communityUnbanned, contentRemoved and contentRestored in listed, read in the
-// list's snapshot.
+// communityUnbanned, contentRemoved, contentRestored, contentLabeled and
+// appealResolved in listed, read in the list's snapshot.
 func listModerationDetails(ctx context.Context, transaction *sql.Tx, listed []notifications.ListedNotification) error {
 	var ids []int64
 	for _, notification := range listed {
@@ -494,7 +509,7 @@ func listModerationDetails(ctx context.Context, transaction *sql.Tx, listed []no
 // stored moderation_detail.
 func hasModerationDetail(reason notifications.Reason) bool {
 	return reason == notifications.ReasonCommunityBanned || reason == notifications.ReasonCommunityUnbanned ||
-		isContentRemoval(reason)
+		isContentRemoval(reason) || isLabelOutcome(reason)
 }
 
 func listedReference(state, cid sql.NullString) (notifications.ListedReference, error) {

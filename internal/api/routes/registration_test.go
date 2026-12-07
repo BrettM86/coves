@@ -308,6 +308,12 @@ var declaredRoutes = []declaredRoute{
 	{http.MethodGet, "/xrpc/social.coves.moderation.listAppeals", authRequired, 0, false},
 	{http.MethodPost, "/xrpc/social.coves.moderation.denyAppeal", authRequired, 0, false},
 
+	// RegisterCommunityAppealRoutes — an author's appeal of a community mark
+	// (a Coves session only, never a service JWT) and the community
+	// moderators' denial of it.
+	{http.MethodPost, "/xrpc/social.coves.community.appealContentLabel", authRequired, 0, false},
+	{http.MethodPost, "/xrpc/social.coves.community.denyAppeal", authRequired, 0, false},
+
 	// RegisterLabelRoutes — the standard atProto label query. Public by design:
 	// any AppView or client may read the instance's signed labels.
 	{http.MethodGet, "/xrpc/com.atproto.label.queryLabels", authNone, 0, false},
@@ -536,6 +542,7 @@ var theRouter = sync.OnceValue(func() builtRouter {
 	RegisterCreateReportRoute(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), nil)
 	RegisterModerationRoutes(mux, nil, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil))
 	RegisterAppealQueueRoutes(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), nil, nil)
+	RegisterCommunityAppealRoutes(mux, auth, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), nil, nil)
 	RegisterLabelRoutes(mux, nil)
 	RegisterLabelStreamRoutes(mux, nil)
 	RegisterViewerAuthorityRoute(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), moderation.NewAllowlistAuthority(nil))

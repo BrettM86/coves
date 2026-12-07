@@ -28,6 +28,9 @@ type Report struct {
 	SubjectCID *string `json:"subjectCid,omitempty" db:"subject_cid"`
 	// AppealedActionID is the appealed label action; set only for appeals.
 	AppealedActionID *string `json:"appealedActionId,omitempty" db:"appealed_action_id"`
+	// CommunityDID is the community whose mark the appeal contests; nil for
+	// an instance appeal and for any other report.
+	CommunityDID *string `json:"communityDid,omitempty" db:"community_did"`
 	// AppealOutcome is granted or denied; set only on resolved appeals.
 	AppealOutcome *string `json:"appealOutcome,omitempty" db:"appeal_outcome"`
 	// ResolutionIdempotencyKey is the key a denied appeal was denied with.

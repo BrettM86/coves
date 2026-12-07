@@ -324,7 +324,8 @@ func extractPQError(err error) *pq.Error {
 // of one subject URI.
 const appealLockKeySQL = "hashtext('admin-report-appeal:' || $1)"
 
-// Unique indexes of migration 104 that refuse a duplicate appeal.
+// Unique indexes of migrations 104 and 119 that refuse a duplicate appeal of
+// one authority.
 const (
 	openAppealPerSubjectIndex = "admin_reports_open_appeal_per_subject"
 	appealPerVersionIndex     = "admin_reports_appeal_per_version"
@@ -340,7 +341,8 @@ const (
 // before it.
 //
 // Appeals of one URI serialize on a transaction advisory lock, and an open
-// appeal is checked for under it before inserting. A duplicate at the same
+// instance appeal is checked for under it before inserting; an open community
+// appeal of the subject is independent. A duplicate at the same
 // CID would violate both unique indexes; the check makes "already open" the
 // answer deterministically, also when two appeals race. The unique indexes
 // stay the backstop. An appeal is not a community report, so no community
@@ -349,30 +351,17 @@ func (r *postgresAdminReportRepo) CreateAppeal(ctx context.Context, report *admi
 	if report.SubjectCID == nil || report.AppealedActionID == nil {
 		return fmt.Errorf("%w: an appeal names its subject CID and appealed action", adminreports.ErrInvalidAppeal)
 	}
+	report.CommunityDID = nil
 
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := beginAppealTx(ctx, r.db, report.ReporterDID, report.TargetURI)
 	if err != nil {
-		return fmt.Errorf("begin appeal creation: %w", err)
+		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	erased, err := erasureGateTx(ctx, tx, report.ReporterDID)
+	openAppeal, err := openAppealExistsTx(ctx, tx, report.TargetURI, nil)
 	if err != nil {
-		return fmt.Errorf("check appellant erasure: %w", err)
-	}
-	if erased {
-		return adminreports.ErrReporterErased
-	}
-
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+appealLockKeySQL+`)`, report.TargetURI); err != nil {
-		return fmt.Errorf("lock appeals of subject: %w", err)
-	}
-	var openAppeal bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM admin_reports
-			WHERE reason = 'appeal' AND target_uri = $1 AND status IN ('open', 'reviewing'))
-	`, report.TargetURI).Scan(&openAppeal); err != nil {
-		return fmt.Errorf("check open appeal: %w", err)
+		return err
 	}
 	if openAppeal {
 		return adminreports.ErrAppealAlreadyOpen
@@ -393,18 +382,70 @@ func (r *postgresAdminReportRepo) CreateAppeal(ctx context.Context, report *admi
 		return adminreports.ErrSubjectChanged
 	}
 
+	if err := insertAppealTx(ctx, tx, report); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit appeal: %w", err)
+	}
+	return nil
+}
+
+// beginAppealTx opens the READ COMMITTED transaction that creates an appeal of
+// targetURI: it takes the appellant's shared erasure gate (an erased appellant
+// is ErrReporterErased) and the transaction advisory lock that serializes
+// appeals of the subject, instance and community alike.
+func beginAppealTx(ctx context.Context, db *sql.DB, reporterDID, targetURI string) (*sql.Tx, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("begin appeal creation: %w", err)
+	}
+	erased, err := erasureGateTx(ctx, tx, reporterDID)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("check appellant erasure: %w", err)
+	}
+	if erased {
+		_ = tx.Rollback()
+		return nil, adminreports.ErrReporterErased
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+appealLockKeySQL+`)`, targetURI); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("lock appeals of subject: %w", err)
+	}
+	return tx, nil
+}
+
+// openAppealExistsTx reports whether targetURI has an undecided appeal of the
+// authority communityDID names (nil is the instance).
+func openAppealExistsTx(ctx context.Context, tx *sql.Tx, targetURI string, communityDID *string) (bool, error) {
+	var openAppeal bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM admin_reports
+			WHERE reason = 'appeal' AND target_uri = $1 AND status IN ('open', 'reviewing')
+			  AND community_did IS NOT DISTINCT FROM $2)
+	`, targetURI, communityDID).Scan(&openAppeal); err != nil {
+		return false, fmt.Errorf("check open appeal: %w", err)
+	}
+	return openAppeal, nil
+}
+
+// insertAppealTx inserts report as an open appeal, populating ID, CreatedAt,
+// Reason and Status. A duplicate refused by a unique index of migration 119 is
+// ErrAppealAlreadyOpen or ErrAlreadyAppealed.
+func insertAppealTx(ctx context.Context, tx *sql.Tx, report *adminreports.Report) error {
 	var explanation *string
 	if report.Explanation != "" {
 		explanation = &report.Explanation
 	}
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		INSERT INTO admin_reports (
 			reporter_did, target_uri, target_type, reason, explanation, status,
-			subject_cid, appealed_action_id
-		) VALUES ($1, $2, $3, 'appeal', $4, 'open', $5, $6)
+			subject_cid, appealed_action_id, community_did
+		) VALUES ($1, $2, $3, 'appeal', $4, 'open', $5, $6, $7)
 		RETURNING id, created_at
 	`, report.ReporterDID, report.TargetURI, string(report.TargetType), explanation,
-		*report.SubjectCID, *report.AppealedActionID,
+		*report.SubjectCID, *report.AppealedActionID, report.CommunityDID,
 	).Scan(&report.ID, &report.CreatedAt)
 	if err != nil {
 		if pqErr := extractPQError(err); pqErr != nil && pqErr.Code == "23505" {
@@ -416,9 +457,6 @@ func (r *postgresAdminReportRepo) CreateAppeal(ctx context.Context, report *admi
 			}
 		}
 		return fmt.Errorf("insert appeal: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit appeal: %w", err)
 	}
 	report.Reason = adminreports.ReasonAppeal
 	report.Status = adminreports.StatusOpen
@@ -524,19 +562,19 @@ func activeInstanceNSFWLabelTx(ctx context.Context, tx *sql.Tx, authorityDID, ur
 const appealColumns = `
 	id, reporter_did, target_uri, target_type, reason, explanation, status,
 	resolved_by, resolution_notes, created_at, resolved_at,
-	subject_cid, appealed_action_id, appeal_outcome, resolution_idempotency_key`
+	subject_cid, appealed_action_id, appeal_outcome, resolution_idempotency_key, community_did`
 
 // scanAppeal scans one row of appealColumns.
 func scanAppeal(row rowScanner) (*adminreports.Report, error) {
 	var report adminreports.Report
 	var targetType, reason, status string
 	var explanation, resolvedBy, resolutionNotes sql.NullString
-	var subjectCID, appealedActionID, appealOutcome, idempotencyKey sql.NullString
+	var subjectCID, appealedActionID, appealOutcome, idempotencyKey, communityDID sql.NullString
 	var resolvedAt sql.NullTime
 	if err := row.Scan(
 		&report.ID, &report.ReporterDID, &report.TargetURI, &targetType, &reason, &explanation, &status,
 		&resolvedBy, &resolutionNotes, &report.CreatedAt, &resolvedAt,
-		&subjectCID, &appealedActionID, &appealOutcome, &idempotencyKey,
+		&subjectCID, &appealedActionID, &appealOutcome, &idempotencyKey, &communityDID,
 	); err != nil {
 		return nil, err
 	}
@@ -553,6 +591,7 @@ func scanAppeal(row rowScanner) (*adminreports.Report, error) {
 	report.AppealedActionID = nullStringPointer(appealedActionID)
 	report.AppealOutcome = nullStringPointer(appealOutcome)
 	report.ResolutionIdempotencyKey = nullStringPointer(idempotencyKey)
+	report.CommunityDID = nullStringPointer(communityDID)
 	return &report, nil
 }
 
@@ -585,7 +624,8 @@ func decodeAppealQueueCursor(cursor string) (*appealQueueCursor, error) {
 	return &decoded, nil
 }
 
-// ListOpenAppeals returns a page of undecided (open or reviewing) appeals,
+// ListOpenAppeals returns a page of undecided (open or reviewing) instance
+// appeals (a community appeal is its community's to decide),
 // newest first (created_at, then ID, descending), and the cursor of the next
 // page, empty on the last.
 // A malformed cursor is adminreports.ErrInvalidAppeal.
@@ -606,7 +646,7 @@ func (r *postgresAdminReportRepo) ListOpenAppeals(ctx context.Context, limit int
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT `+appealColumns+`
 		FROM admin_reports
-		WHERE reason = 'appeal' AND status IN ('open', 'reviewing')
+		WHERE reason = 'appeal' AND status IN ('open', 'reviewing') AND community_did IS NULL
 		  AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::bigint))
 		ORDER BY created_at DESC, id DESC
 		LIMIT $1`, limit+1, afterTime, afterID)
@@ -637,10 +677,12 @@ func (r *postgresAdminReportRepo) ListOpenAppeals(ctx context.Context, limit int
 	return appeals, next, nil
 }
 
-// GetAppeal returns the report with the given ID, appeal or not; an unknown
-// ID is adminreports.ErrReportNotFound.
+// GetAppeal returns the report with the given ID, appeal or not, unless it is
+// a community appeal; an unknown ID or a community appeal is
+// adminreports.ErrReportNotFound, so the instance admins never decide a
+// community's appeal.
 func (r *postgresAdminReportRepo) GetAppeal(ctx context.Context, id int64) (*adminreports.Report, error) {
-	appeal, err := scanAppeal(r.db.QueryRowContext(ctx, `SELECT `+appealColumns+` FROM admin_reports WHERE id = $1`, id))
+	appeal, err := scanAppeal(r.db.QueryRowContext(ctx, `SELECT `+appealColumns+` FROM admin_reports WHERE id = $1 AND community_did IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("appeal %d: %w", id, adminreports.ErrReportNotFound)
 	}
@@ -650,10 +692,10 @@ func (r *postgresAdminReportRepo) GetAppeal(ctx context.Context, id int64) (*adm
 	return appeal, nil
 }
 
-// DenyOpenAppeal resolves an undecided (open or reviewing) appeal as denied
-// by adminDID with idempotencyKey at now and, in the same transaction, writes
-// the appellant's appealResolved notification; a failed write leaves the
-// appeal undecided. False when no undecided appeal has the ID.
+// DenyOpenAppeal resolves an undecided (open or reviewing) instance appeal as
+// denied by adminDID with idempotencyKey at now and, in the same transaction,
+// writes the appellant's appealResolved notification; a failed write leaves
+// the appeal undecided. False when no undecided instance appeal has the ID.
 func (r *postgresAdminReportRepo) DenyOpenAppeal(ctx context.Context, id int64, adminDID, idempotencyKey string, now time.Time) (denied bool, err error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -672,7 +714,8 @@ func (r *postgresAdminReportRepo) DenyOpenAppeal(ctx context.Context, id int64, 
 		    resolved_at = $3, resolution_idempotency_key = $4
 		FROM moderation_actions appealed
 		WHERE admin_reports.id = $1 AND admin_reports.status IN ('open', 'reviewing')
-		  AND admin_reports.reason = 'appeal' AND appealed.id = admin_reports.appealed_action_id
+		  AND admin_reports.reason = 'appeal' AND admin_reports.community_did IS NULL
+		  AND appealed.id = admin_reports.appealed_action_id
 		RETURNING admin_reports.reporter_did, admin_reports.target_uri, admin_reports.subject_cid,
 		          appealed.subject_root_uri`,
 		id, adminDID, now, idempotencyKey).Scan(&appellantDID, &subjectURI, &subjectCID, &rootPostURI)

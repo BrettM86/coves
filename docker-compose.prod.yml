@@ -181,6 +181,9 @@ services:
       # Community bans per moderator and per community per hour (instance admins exempt).
       COMMUNITY_BANS_PER_MODERATOR_PER_HOUR: ${COMMUNITY_BANS_PER_MODERATOR_PER_HOUR:-60}
       COMMUNITY_BANS_PER_COMMUNITY_PER_HOUR: ${COMMUNITY_BANS_PER_COMMUNITY_PER_HOUR:-300}
+      # Community content labels and retractions per moderator and per community per hour (instance admins exempt).
+      COMMUNITY_LABELS_PER_MODERATOR_PER_HOUR: ${COMMUNITY_LABELS_PER_MODERATOR_PER_HOUR:-60}
+      COMMUNITY_LABELS_PER_COMMUNITY_PER_HOUR: ${COMMUNITY_LABELS_PER_COMMUNITY_PER_HOUR:-300}
 
       # Signed label publication (docs/MODERATION.md, "Published labels"). The
       # private LABEL_SIGNING_KEY lives only in .env; its public half is the

@@ -89,10 +89,10 @@ func TestGetComments_ServesCommunityViewerModeration(t *testing.T) {
 		want   map[string][]string // comment URI -> viewer.communityModeration; nil: absent
 	}{
 		{name: "moderator", viewer: moderatorDID, want: map[string][]string{
-			liveURI:      {"remove", "ban-author"},
+			liveURI:      {"remove", "label", "ban-author"},
 			removedURI:   {"restore", "ban-author"},
 			instanceURI:  {"remove", "ban-author"},
-			moderatorURI: {"remove"},
+			moderatorURI: {"remove", "label"},
 		}},
 		{name: "signed out", viewer: "", want: map[string][]string{}},
 	} {

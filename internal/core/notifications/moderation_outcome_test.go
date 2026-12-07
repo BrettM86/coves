@@ -266,6 +266,99 @@ func TestModerationOutcomeFor_CommunityCommentRemovals(t *testing.T) {
 	}
 }
 
+// A community moderator's current nsfw mark on a post or comment notifies the
+// indexed author contentLabeled with the community, the moderator and
+// community label scope (PRD §4.9). An inherited mark notifies without a
+// moderator when its effect time is known, after activation and within 168h
+// of indexing. Nothing notifies for a held, superseded or subject-moved mark,
+// a moderator marking their own content, a retraction, another label value, or
+// a subject without a CID.
+func TestModerationOutcomeFor_CommunityNSFWMarks(t *testing.T) {
+	const (
+		postURI       = "at://did:plc:markedauthor/social.coves.community.postv2/3kmarkedpost"
+		commentURI    = "at://did:plc:markedauthor/social.coves.community.comment/3kmarkedcomment"
+		rootURI       = "at://did:plc:rootauthor/social.coves.community.postv2/3kroot"
+		legacyPostURI = "at://did:plc:markcommunity/social.coves.community.post/3klegacy"
+	)
+	indexTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	communityMark := func(kind, uri, root string, edit func(*ModerationChange)) ModerationChange {
+		change := ModerationChange{
+			ActionID: "97", Scope: "community", SubjectKind: kind, SubjectURI: uri, SubjectCID: "bafyreimarked",
+			RootPostURI: root, Action: "label", LabelValue: "nsfw",
+			ActorDID: "did:plc:markmoderator", AuthorDID: "did:plc:markedauthor", CommunityDID: "did:plc:markcommunity",
+			Current:     true,
+			IndexTime:   indexTime,
+			ActivatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		}
+		if edit != nil {
+			edit(&change)
+		}
+		return change
+	}
+	inherited := func(effectTime time.Time) func(*ModerationChange) {
+		return func(c *ModerationChange) {
+			c.Inherited = true
+			c.ActorDID = ""
+			c.EffectTime = effectTime
+		}
+	}
+	localDetail := ModerationDetail{ModeratorDID: "did:plc:markmoderator", CommunityDID: "did:plc:markcommunity", LabelScope: "community"}
+
+	for _, test := range []struct {
+		name     string
+		change   ModerationChange
+		want     ModerationOutcome
+		notifies bool
+	}{
+		{"community marks a post nsfw", communityMark("post", postURI, "", nil), ModerationOutcome{
+			Reason: "contentLabeled", RecipientDID: "did:plc:markedauthor", SubjectURI: postURI,
+			SubjectCID: "bafyreimarked", EventID: "97", Detail: localDetail,
+		}, true},
+		{"community marks a comment nsfw and carries the root", communityMark("comment", commentURI, rootURI, nil), ModerationOutcome{
+			Reason: "contentLabeled", RecipientDID: "did:plc:markedauthor", SubjectURI: commentURI,
+			SubjectCID: "bafyreimarked", RootPostURI: rootURI, EventID: "97", Detail: localDetail,
+		}, true},
+		{"community marks a legacy post and notifies its indexed author", communityMark("post", legacyPostURI, "", nil), ModerationOutcome{
+			Reason: "contentLabeled", RecipientDID: "did:plc:markedauthor", SubjectURI: legacyPostURI,
+			SubjectCID: "bafyreimarked", EventID: "97", Detail: localDetail,
+		}, true},
+		{
+			"inherited fresh mark notifies without a moderator",
+			communityMark("post", postURI, "", inherited(time.Date(2026, 11, 24, 13, 0, 0, 0, time.UTC))),
+			ModerationOutcome{
+				Reason: "contentLabeled", RecipientDID: "did:plc:markedauthor", SubjectURI: postURI,
+				SubjectCID: "bafyreimarked", EventID: "97",
+				Detail: ModerationDetail{CommunityDID: "did:plc:markcommunity", LabelScope: "community"},
+			},
+			true,
+		},
+		{"held mark", communityMark("post", postURI, "", func(c *ModerationChange) { c.Held = true }), ModerationOutcome{}, false},
+		{"superseded mark", communityMark("post", postURI, "", func(c *ModerationChange) { c.Current = false }), ModerationOutcome{}, false},
+		{"mark applied by a subject move", communityMark("post", postURI, "", func(c *ModerationChange) { c.SubjectMoved = true }), ModerationOutcome{}, false},
+		{
+			"inherited mark eight days old",
+			communityMark("post", postURI, "", inherited(time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC))),
+			ModerationOutcome{},
+			false,
+		},
+		{"inherited mark before activation", communityMark("post", postURI, "", func(c *ModerationChange) {
+			inherited(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))(c)
+			c.ActivatedAt = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+		}), ModerationOutcome{}, false},
+		{"inherited mark with unknown effect time", communityMark("post", postURI, "", inherited(time.Time{})), ModerationOutcome{}, false},
+		{"moderator marks their own post", communityMark("post", postURI, "", func(c *ModerationChange) { c.ActorDID = "did:plc:markedauthor" }), ModerationOutcome{}, false},
+		{"community retracts a mark", communityMark("post", postURI, "", func(c *ModerationChange) { c.Action = "retract-label" }), ModerationOutcome{}, false},
+		{"community label of another value", communityMark("post", postURI, "", func(c *ModerationChange) { c.LabelValue = "spoiler" }), ModerationOutcome{}, false},
+		{"mark on a subject without a CID", communityMark("post", postURI, "", func(c *ModerationChange) { c.SubjectCID = "" }), ModerationOutcome{}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, notifies := ModerationOutcomeFor(test.change)
+			require.Equal(t, test.notifies, notifies)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
 // nilBridgeHosts is a BridgeHostChecker whose nil pointer, stored in the
 // interface, makes a non-nil interface that cannot answer.
 type nilBridgeHosts struct{}

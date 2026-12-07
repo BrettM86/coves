@@ -54,6 +54,14 @@ var (
 	// ErrAlreadyAppealed indicates this subject version was already appealed.
 	ErrAlreadyAppealed = errors.New("this subject version has already been appealed")
 
+	// ErrNotAppealable indicates the subject's community mark cannot be
+	// appealed here.
+	ErrNotAppealable = errors.New("community mark is not appealable here")
+
+	// ErrCommunityAuthorityUnavailable indicates community authority could
+	// not be decided.
+	ErrCommunityAuthorityUnavailable = errors.New("community authority temporarily unavailable")
+
 	// ErrSubjectNotReportable indicates the subject may not receive an
 	// ordinary labeler report.
 	ErrSubjectNotReportable = errors.New("subject is not reportable")

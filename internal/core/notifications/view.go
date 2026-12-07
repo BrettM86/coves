@@ -24,7 +24,8 @@ type NotificationView struct {
 	// community of a communityReport, or the banning community of a
 	// communityBanned or communityUnbanned.
 	Community *posts.CommunityRef `json:"community,omitempty"`
-	// ReportCount is a communityReport's open report count.
+	// ReportCount is a communityReport's count of open reports and undecided
+	// community appeals.
 	ReportCount int `json:"reportCount,omitempty"`
 	// AppealOutcome is an appealResolved's outcome: granted or denied.
 	AppealOutcome string `json:"appealOutcome,omitempty"`
@@ -33,8 +34,9 @@ type NotificationView struct {
 	// BanExpiresAt is a communityBanned's ban expiry; empty for a ban
 	// without expiry.
 	BanExpiresAt string `json:"banExpiresAt,omitempty"`
-	// Moderator is the moderator who banned or unbanned the recipient of a
-	// communityBanned or communityUnbanned; nil for an inherited change, a
+	// Moderator is the community moderator who banned or unbanned the
+	// recipient, or removed, restored or labeled their content, or decided
+	// their appeal (community-scope rows only); nil for an inherited change, a
 	// moderator since erased, or one with no indexed profile.
 	Moderator *ProfileView `json:"moderator,omitempty"`
 	// RemovalScope is a contentRemoved or contentRestored's scope.
@@ -43,6 +45,9 @@ type NotificationView struct {
 	RemovalCode string `json:"removalCode,omitempty"`
 	// RemovalReason is a contentRemoved or contentRestored's removal reason.
 	RemovalReason string `json:"removalReason,omitempty"`
+	// LabelScope is a contentLabeled or appealResolved's label scope:
+	// community or instance.
+	LabelScope string `json:"labelScope,omitempty"`
 }
 
 // RootPostView is the thread's root post.

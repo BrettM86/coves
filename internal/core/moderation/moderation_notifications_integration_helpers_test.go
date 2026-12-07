@@ -28,6 +28,7 @@ import (
 type storedModerationNotification struct {
 	Reason, EventID, SubjectURI                  string
 	SubjectCID, RootPostURI, ActorDID, RecordURI sql.NullString
+	AppealOutcome                                sql.NullString
 	Detail                                       map[string]any
 }
 
@@ -38,7 +39,7 @@ func moderationNotificationsFor(t *testing.T, db *sql.DB, recipientDID string, r
 	t.Helper()
 	rows, err := db.Query(`
 		SELECT reason, COALESCE(event_id, ''), COALESCE(subject_uri, ''), subject_cid, root_post_uri, actor_did, record_uri,
-		       COALESCE(NULLIF((to_jsonb(n) -> 'moderation_detail')::text, 'null'), '')
+		       appeal_outcome, COALESCE(NULLIF((to_jsonb(n) -> 'moderation_detail')::text, 'null'), '')
 		FROM notifications n
 		WHERE recipient_did = $1 AND reason = ANY($2)
 		ORDER BY id
@@ -50,7 +51,7 @@ func moderationNotificationsFor(t *testing.T, db *sql.DB, recipientDID string, r
 		var row storedModerationNotification
 		var detail string
 		require.NoError(t, rows.Scan(&row.Reason, &row.EventID, &row.SubjectURI, &row.SubjectCID, &row.RootPostURI,
-			&row.ActorDID, &row.RecordURI, &detail))
+			&row.ActorDID, &row.RecordURI, &row.AppealOutcome, &detail))
 		if detail != "" {
 			require.NoError(t, json.Unmarshal([]byte(detail), &row.Detail))
 		}

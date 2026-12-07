@@ -104,6 +104,8 @@ func NewListCommunityReportsHandler(service CommunityQueueService, viewer Report
 }
 
 type reportQueueEntryOutput struct {
+	EntryType       string                `json:"entryType"`
+	Appeal          *queueAppealOutput    `json:"appeal,omitempty"`
 	Subject         string                `json:"subject"`
 	SubjectType     string                `json:"subjectType"`
 	Post            *posts.PostView       `json:"post,omitempty"`
@@ -116,6 +118,15 @@ type reportQueueEntryOutput struct {
 	LastReportedAt  string                `json:"lastReportedAt"`
 }
 
+// queueAppealOutput is the appeal an appeal entry carries
+// (listReports#appealView).
+type queueAppealOutput struct {
+	AppealID  string `json:"appealId"`
+	Appellant string `json:"appellant"`
+	Reason    string `json:"reason,omitempty"`
+	CreatedAt string `json:"createdAt"`
+}
+
 type listReportsOutput struct {
 	Reports []reportQueueEntryOutput `json:"reports"`
 	Cursor  string                   `json:"cursor,omitempty"`
@@ -123,7 +134,7 @@ type listReportsOutput struct {
 
 // HandleListReports answers the listReports query for the authenticated
 // caller. Each entry carries the subject's current view when it hydrates and
-// never names a reporter.
+// never names a reporter; an appeal entry names its appellant.
 func (h *ListCommunityReportsHandler) HandleListReports(w http.ResponseWriter, r *http.Request) {
 	callerDID := middleware.GetUserDID(r)
 	if callerDID == "" {
@@ -183,12 +194,22 @@ func (h *ListCommunityReportsHandler) HandleListReports(w http.ResponseWriter, r
 			reasons = append(reasons, string(reason))
 		}
 		item := reportQueueEntryOutput{
+			EntryType:       string(adminreports.CommunityQueueEntryReport),
 			Subject:         entry.SubjectURI,
 			SubjectType:     string(entry.SubjectType),
 			Reasons:         reasons,
 			ReportCount:     entry.ReportCount,
 			FirstReportedAt: entry.FirstReportedAt.UTC().Format(time.RFC3339Nano),
 			LastReportedAt:  entry.LastReportedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if entry.EntryType == adminreports.CommunityQueueEntryAppeal && entry.Appeal != nil {
+			item.EntryType = string(adminreports.CommunityQueueEntryAppeal)
+			item.Appeal = &queueAppealOutput{
+				AppealID:  strconv.FormatInt(entry.Appeal.AppealID, 10),
+				Appellant: entry.Appeal.AppellantDID,
+				Reason:    entry.Appeal.Reason,
+				CreatedAt: entry.Appeal.CreatedAt.UTC().Format(time.RFC3339Nano),
+			}
 		}
 		switch entry.SubjectType {
 		case adminreports.TargetTypePost:

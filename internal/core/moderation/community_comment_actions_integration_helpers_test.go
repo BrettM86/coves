@@ -316,6 +316,9 @@ type commentDBServed struct {
 	DeletionReason string
 	Moderation     *comments.ModerationView
 	ReplyURIs      []string
+	// SelfLabels is the values of the author's self-labels on the served
+	// record.
+	SelfLabels []string
 }
 
 // servedComment is the comment as the comment service's getComments serves
@@ -338,9 +341,19 @@ func (f *communityCommentDBFixture) servedComment(t *testing.T, postURI, comment
 		require.NoError(t, err)
 		var record struct {
 			Content string `json:"content"`
+			Labels  *struct {
+				Values []struct {
+					Val string `json:"val"`
+				} `json:"values"`
+			} `json:"labels"`
 		}
 		if json.Unmarshal(encoded, &record) == nil {
 			served.Content = record.Content
+			if record.Labels != nil {
+				for _, label := range record.Labels.Values {
+					served.SelfLabels = append(served.SelfLabels, label.Val)
+				}
+			}
 		}
 	}
 	for _, reply := range node.Replies {

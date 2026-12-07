@@ -187,8 +187,9 @@ they have left in the rolling 7-day window and when the next one frees up.
 
 Additive change, published 2026-12-06: `notification/defs.json` gained the
 `communityReport` value in `#reason` `knownValues` and the optional
-`notificationView.reportCount` (integer, minimum 1), the open report count of
-the community a `communityReport` names. It also gained the `contentLabeled`
+`notificationView.reportCount` (integer, minimum 1), the count of open reports
+and undecided community appeals in the queue of the community a
+`communityReport` names. It also gained the `contentLabeled`
 and `appealResolved` values in `#reason` `knownValues` and the optional
 `notificationView.appealOutcome` (string, `knownValues` `granted` and
 `denied`), the outcome an `appealResolved` reports. All are additive, so step
@@ -247,6 +248,23 @@ instance's admins call:
 
 - `moderation/listAppeals.json`
 - `moderation/denyAppeal.json`
+
+Also held back, under the same test, until both clients ship community content
+marks (`docs/PRD_COMMUNITY_MODERATOR_NSFW.md` § 7):
+
+- `community/contentLabel.json`
+- `community/labelContent.json`
+- `community/retractContentLabel.json`
+- `community/appealContentLabel.json`
+- `community/denyAppeal.json`
+
+Change held with them: `community/listReports.json` gained the optional
+`entryType` (`knownValues` `report` and `appeal`) and `appeal`
+(`#appealView`: `appealId`, `appellant`, optional `reason`, `createdAt`) on
+`#reportQueueEntry`, and `reportCount`'s minimum fell from 1 to 0, so an
+appeal entry validates. A client validating against the old minimum rejects
+an appeal entry, so neither step 6's first publish of `listReports.json` nor
+an `--update` of it runs before both clients ship community appeals.
 
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.

@@ -161,6 +161,9 @@ type application struct {
 	// communityCommentRemovals is shared by the post consumer (removal records
 	// and root arrival) and the comment consumer (comment arrival).
 	communityCommentRemovals moderation.CommunityCommentRemovalStore
+	// communityContentLabels is shared by the post consumer (contentLabel
+	// records and post arrival) and the comment consumer (comment arrival).
+	communityContentLabels moderation.CommunityContentLabelStore
 
 	// Domain services
 	userService      users.UserService
@@ -208,6 +211,9 @@ type application struct {
 	// communityReportQueue serves a hosted community's report queue to its
 	// owner, moderators and instance admins.
 	communityReportQueue *adminreports.CommunityQueueService
+	// communityAppealDenials serves community moderators' denials of the
+	// appeals of their community's content labels.
+	communityAppealDenials *adminreports.CommunityAppealDenialService
 	// appealQueue serves the open nsfw label appeals to instance admins.
 	appealQueue                adminreports.AppealQueueService
 	moderationService          moderation.Service
@@ -377,6 +383,7 @@ func buildApplication(
 	}
 	app.buildAdmissionRepository()
 	app.buildCommunityCommentRemovalRepository()
+	app.buildCommunityContentLabelRepository()
 	if err = app.buildServices(ctx); err != nil {
 		return nil, err
 	}
@@ -622,6 +629,13 @@ func (a *application) buildAdmissionRepository() {
 // outcome gates. buildModerationOutcomeGates must run first.
 func (a *application) buildCommunityCommentRemovalRepository() {
 	a.communityCommentRemovals = postgresRepo.NewCommunityCommentRemovalRepository(a.db, a.moderationOutcomeGates)
+}
+
+// buildCommunityContentLabelRepository builds the community content label
+// store, which writes community mark and appeal notifications through the
+// moderation outcome gates. buildModerationOutcomeGates must run first.
+func (a *application) buildCommunityContentLabelRepository() {
+	a.communityContentLabels = postgresRepo.NewCommunityContentLabelRepository(a.db, a.moderationOutcomeGates)
 }
 
 // buildModerationStore builds the moderation store the moderation service
@@ -982,12 +996,24 @@ func (a *application) buildServices(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("admin report repository %T does not read reportable subjects", adminReportRepo)
 	}
+	communityAppealRepo, ok := adminReportRepo.(adminreports.CommunityAppealRepository)
+	if !ok {
+		return fmt.Errorf("admin report repository %T does not store community appeals", adminReportRepo)
+	}
+	communityAppealDenialRepo, ok := adminReportRepo.(adminreports.CommunityAppealDenialRepository)
+	if !ok {
+		return fmt.Errorf("admin report repository %T does not deny community appeals", adminReportRepo)
+	}
 	a.adminReportService = adminreports.NewService(
 		adminReportRepo,
 		append(adminReportOptions,
 			adminreports.WithAppealSubjectReader(appealSubjectReader),
 			adminreports.WithReportableSubjectReader(reportableSubjectReader),
+			adminreports.WithCommunityAppealRepository(communityAppealRepo),
 		)...,
+	)
+	a.communityAppealDenials = adminreports.NewCommunityAppealDenialService(
+		communityAppealDenialRepo, a.communityRoleAuthorizer,
 	)
 	appealQueueRepo, ok := adminReportRepo.(adminreports.AppealQueueRepository)
 	if !ok {

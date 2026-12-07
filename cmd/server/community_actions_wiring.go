@@ -27,9 +27,13 @@ const communityRemovalLimitWindow = time.Hour
 // ban limits count over; the settings are per hour.
 const communityBanLimitWindow = time.Hour
 
+// communityLabelLimitWindow is the window the per-moderator and
+// per-community content label limits count over; the settings are per hour.
+const communityLabelLimitWindow = time.Hour
+
 // communityActionConfig is the community action service's production
-// configuration: its store, PDS repos, resolvers, ban lister, and the removal
-// and ban limits from the moderation settings.
+// configuration: its store, PDS repos, resolvers, ban lister, and the removal,
+// ban and content label limits from the moderation settings.
 func (a *application) communityActionConfig(store *postgresRepo.CommunityActionRepository) moderation.CommunityActionConfig {
 	return moderation.CommunityActionConfig{
 		Authorizer: a.communityRoleAuthorizer,
@@ -51,7 +55,13 @@ func (a *application) communityActionConfig(store *postgresRepo.CommunityActionR
 			PerCommunity: a.cfg.Moderation.CommunityBansPerCommunity,
 			Window:       communityBanLimitWindow,
 		},
-		Bans: postgresRepo.NewCommunityBanLister(a.db),
+		LabelLimits: moderation.CommunityRemovalLimits{
+			PerModerator: a.cfg.Moderation.CommunityLabelsPerModerator,
+			PerCommunity: a.cfg.Moderation.CommunityLabelsPerCommunity,
+			Window:       communityLabelLimitWindow,
+		},
+		ContentLabels: postgresRepo.NewCommunityContentLabelResolver(a.db),
+		Bans:          postgresRepo.NewCommunityBanLister(a.db),
 	}
 }
 

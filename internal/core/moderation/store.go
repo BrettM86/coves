@@ -208,8 +208,8 @@ type Store interface {
 	SubjectModeration(ctx context.Context, authorityDID, subjectURI string) (*SubjectModeration, error)
 	// ListActions returns up to query.Limit actions, newest first, each with
 	// ReversedActionReason and SubjectAccess populated. Under ExcludeHidden it
-	// must omit every hidden action, under ExcludeLabelActions every action
-	// whose kind is in PublicExcludedActions, and under ExcludeRestricted every
+	// must omit every hidden action, under ExcludeInstanceLabelActions every
+	// instance-scope action whose kind is in PublicExcludedActions, and under ExcludeRestricted every
 	// action whose subject is not SubjectAccessPublic; the service fails closed
 	// if any of them comes back.
 	ListActions(ctx context.Context, query ActionListQuery) ([]Action, error)
@@ -234,8 +234,9 @@ type ActionListQuery struct {
 	ExcludeHidden     bool
 	// ExcludeRestricted omits every action whose subject is restricted.
 	ExcludeRestricted bool
-	// ExcludeLabelActions omits every action kind in PublicExcludedActions.
-	ExcludeLabelActions bool
+	// ExcludeInstanceLabelActions omits every instance-scope action whose kind
+	// is in PublicExcludedActions.
+	ExcludeInstanceLabelActions bool
 }
 
 // ActionKey is an action log position: rows strictly older than it follow.

@@ -3,6 +3,7 @@ package moderationtest
 
 import (
 	"context"
+	"slices"
 
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
@@ -15,6 +16,44 @@ type CommunityViewer struct {
 	Authority map[string]map[string]moderation.CommunityViewerAuthority
 	// Roles maps community DID -> subject DID -> whether the subject holds a role.
 	Roles map[string]map[string]bool
+	// Marks answers ActiveCommunityMarks; nil reads as no marks.
+	Marks *CommunityMarkReader
+}
+
+// ActiveCommunityMarks answers from Marks, or no marks when Marks is nil.
+func (v CommunityViewer) ActiveCommunityMarks(ctx context.Context, subjectURIs []string) ([]moderation.CommunityMark, error) {
+	if v.Marks == nil {
+		return nil, nil
+	}
+	return v.Marks.ActiveCommunityMarks(ctx, subjectURIs)
+}
+
+// CommunityMarkReader is a moderation.ActiveCommunityMarkReader answering
+// from a fixed list of marks. It records the subject URIs of each call.
+type CommunityMarkReader struct {
+	// Marks are the active community marks; a call returns those whose
+	// subject it asked for.
+	Marks []moderation.CommunityMark
+	// Err, when set, fails every call.
+	Err error
+	// Calls records the subject URIs of each call, in order.
+	Calls [][]string
+}
+
+// ActiveCommunityMarks records the call and returns the configured marks on
+// subjectURIs, or Err.
+func (r *CommunityMarkReader) ActiveCommunityMarks(_ context.Context, subjectURIs []string) ([]moderation.CommunityMark, error) {
+	r.Calls = append(r.Calls, append([]string(nil), subjectURIs...))
+	if r.Err != nil {
+		return nil, r.Err
+	}
+	var marks []moderation.CommunityMark
+	for _, mark := range r.Marks {
+		if slices.Contains(subjectURIs, mark.SubjectURI) {
+			marks = append(marks, mark)
+		}
+	}
+	return marks, nil
 }
 
 // ViewerAuthority returns the configured authority of viewerDID in communityDID.

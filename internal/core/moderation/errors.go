@@ -39,4 +39,5 @@ var (
 	ErrRateLimited           = errors.New("moderation: rate limited")
 	ErrCommentNotFound       = errors.New("moderation: comment not found")
 	ErrSubjectHoldsRole      = errors.New("moderation: subject holds a role in the community")
+	ErrSubjectRemoved        = errors.New("moderation: subject removed")
 )

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"Coves/internal/api/middleware"
 	"Coves/internal/core/comments"
@@ -85,10 +86,12 @@ func PopulateCommentViewerModeration(r *http.Request, authority moderation.Autho
 
 // communityViewerReads memoizes one request's community viewer reads: whether
 // the viewer may moderate anywhere, the viewer's authority by community DID,
-// and each community's effective roster. A viewer who may moderate nowhere
-// costs no per-community read. A failed read omits the affected lists (the
-// lists are decoration; procedures still authorize) and is logged once at
-// ERROR.
+// each community's effective roster, and the active community marks on the
+// page's subjects. A viewer who may moderate nowhere costs no per-community
+// read, and marks are read once, for every subject on the page, the first time
+// the viewer has authority over one of them. A failed read omits the affected
+// lists or tokens (the lists are decoration; procedures still authorize) and
+// is logged once at ERROR.
 type communityViewerReads struct {
 	ctx       context.Context
 	reader    moderation.CommunityViewer
@@ -97,6 +100,18 @@ type communityViewerReads struct {
 	mayModerate *bool
 	authority   map[string]*moderation.CommunityViewerAuthority // nil entry: the read failed
 	rosters     map[string]*communities.Roster                  // nil entry: the read failed
+	// pageSubjects is every subject URI on the page, the one mark read's input.
+	pageSubjects []string
+	// marks is nil until read; marksFailed is set when the read failed.
+	marks       map[communityMarkKey]bool
+	marksFailed bool
+}
+
+// communityMarkKey names an active community mark: the subject and the
+// community whose decision it is.
+type communityMarkKey struct {
+	subjectURI   string
+	communityDID string
 }
 
 // newCommunityViewerReads returns the request's community viewer reads, or
@@ -174,10 +189,52 @@ func (c *communityViewerReads) authorHoldsRole(communityDID, authorDID string) (
 	return moderation.RosterHoldsRole(*roster, authorDID), true
 }
 
-// postActions is the community list for a post in communityDID by authorDID
-// with the given admission status. The author's role is read only when the
-// viewer has authority there.
-func (c *communityViewerReads) postActions(communityDID, authorDID, admissionStatus string) []string {
+// addPageSubjects records subject URIs on the page for the one mark read.
+// Empty and repeated URIs are skipped.
+func (c *communityViewerReads) addPageSubjects(subjectURIs ...string) {
+	for _, subjectURI := range subjectURIs {
+		if subjectURI != "" && !slices.Contains(c.pageSubjects, subjectURI) {
+			c.pageSubjects = append(c.pageSubjects, subjectURI)
+		}
+	}
+}
+
+// markActive reports whether communityDID's mark on subjectURI is active,
+// reading the marks on every page subject once per request; ok is false when
+// the read failed, and neither label nor retract-label is then offered.
+func (c *communityViewerReads) markActive(subjectURI, communityDID string) (active, ok bool) {
+	if c.marks == nil && !c.marksFailed {
+		marks, err := c.reader.ActiveCommunityMarks(c.ctx, c.pageSubjects)
+		if err != nil {
+			slog.Error("failed to read active community marks; omitting label and retract-label actions",
+				"subjects", len(c.pageSubjects), "error", err)
+			c.marksFailed = true
+		} else {
+			c.marks = make(map[communityMarkKey]bool, len(marks))
+			for _, mark := range marks {
+				c.marks[communityMarkKey{subjectURI: mark.SubjectURI, communityDID: mark.CommunityDID}] = true
+			}
+		}
+	}
+	if c.marksFailed {
+		return false, false
+	}
+	return c.marks[communityMarkKey{subjectURI: subjectURI, communityDID: communityDID}], true
+}
+
+// withoutLabelActions drops label and retract-label from actions, for a page
+// whose mark read failed.
+func withoutLabelActions(actions []string) []string {
+	return slices.DeleteFunc(actions, func(action string) bool {
+		return action == moderation.ActionLabel || action == moderation.ActionRetractLabel
+	})
+}
+
+// postActions is the community list for the post subjectURI in communityDID
+// by authorDID with the given admission status and instance removal. The
+// author's role and the marks are read only when the viewer has authority
+// there.
+func (c *communityViewerReads) postActions(subjectURI, communityDID, authorDID, admissionStatus string, removedByInstance bool) []string {
 	authority := c.authorityIn(communityDID)
 	if authority == moderation.CommunityAuthorityNone {
 		return nil
@@ -186,7 +243,38 @@ func (c *communityViewerReads) postActions(communityDID, authorDID, admissionSta
 	if !ok {
 		return nil
 	}
-	return moderation.CommunityPostViewerActions(authority, admissionStatus, holds)
+	return c.postActionsWithAuthority(authority, subjectURI, communityDID, moderation.CommunityPostViewerState{
+		AdmissionStatus: admissionStatus, RemovedByInstance: removedByInstance, AuthorHoldsRole: holds,
+	})
+}
+
+// postActionsWithAuthority completes state with the subject's mark in
+// communityDID and lists the post's community actions under authority.
+func (c *communityViewerReads) postActionsWithAuthority(authority moderation.CommunityViewerAuthority, subjectURI, communityDID string, state moderation.CommunityPostViewerState) []string {
+	if authority == moderation.CommunityAuthorityNone {
+		return nil
+	}
+	marked, ok := c.markActive(subjectURI, communityDID)
+	state.MarkActive = marked
+	actions := moderation.CommunityPostViewerActions(authority, state)
+	if !ok {
+		actions = withoutLabelActions(actions)
+	}
+	return actions
+}
+
+// instanceRemovedPost reports whether an instance-scope removal is among a
+// post's moderation sources.
+func instanceRemovedPost(view *posts.ModerationView) bool {
+	if view == nil || view.State != moderation.ModerationStateRemoved {
+		return false
+	}
+	for _, source := range view.Sources {
+		if source.Scope.Kind == moderation.ScopeInstance {
+			return true
+		}
+	}
+	return false
 }
 
 // PopulateCommunityViewerModeration sets viewer.communityModeration on feed
@@ -195,7 +283,17 @@ func (c *communityViewerReads) postActions(communityDID, authorDID, admissionSta
 // viewer fields are preserved. A nil reader serves no community list.
 func PopulateCommunityViewerModeration[T FeedPostProvider](r *http.Request, reader moderation.CommunityViewer, feedPosts []T) {
 	if reads := newCommunityViewerReads(r, reader); reads != nil {
+		addFeedPageSubjects(reads, feedPosts)
 		populateCommunityPostActions(reads, feedPosts)
+	}
+}
+
+// addFeedPageSubjects records the feed posts' URIs for the page's mark read.
+func addFeedPageSubjects[T FeedPostProvider](reads *communityViewerReads, feedPosts []T) {
+	for _, feedPost := range feedPosts {
+		if post := feedPost.GetPost(); post != nil {
+			reads.addPageSubjects(post.URI)
+		}
 	}
 }
 
@@ -205,7 +303,7 @@ func populateCommunityPostActions[T FeedPostProvider](reads *communityViewerRead
 		if post == nil || post.Community == nil || post.Author == nil {
 			continue
 		}
-		if actions := reads.postActions(post.Community.DID, post.Author.DID, post.Status); len(actions) > 0 {
+		if actions := reads.postActions(post.URI, post.Community.DID, post.Author.DID, post.Status, instanceRemovedPost(post.Moderation)); len(actions) > 0 {
 			if post.Viewer == nil {
 				post.Viewer = &posts.ViewerState{}
 			}
@@ -224,6 +322,17 @@ func PopulatePostResultsCommunityViewerModeration(r *http.Request, reader modera
 		return
 	}
 	for _, result := range results {
+		switch {
+		case result == nil:
+		case result.Post != nil:
+			reads.addPageSubjects(result.Post.URI)
+		case result.Moderated != nil:
+			reads.addPageSubjects(result.Moderated.URI)
+		case result.Removed != nil:
+			reads.addPageSubjects(result.Removed.URI)
+		}
+	}
+	for _, result := range results {
 		if result == nil {
 			continue
 		}
@@ -233,7 +342,7 @@ func PopulatePostResultsCommunityViewerModeration(r *http.Request, reader modera
 			if post.Community == nil || post.Author == nil {
 				continue
 			}
-			if actions := reads.postActions(post.Community.DID, post.Author.DID, post.Status); len(actions) > 0 {
+			if actions := reads.postActions(post.URI, post.Community.DID, post.Author.DID, post.Status, instanceRemovedPost(post.Moderation)); len(actions) > 0 {
 				if post.Viewer == nil {
 					post.Viewer = &posts.ViewerState{}
 				}
@@ -244,7 +353,7 @@ func PopulatePostResultsCommunityViewerModeration(r *http.Request, reader modera
 			if tombstone.Community == nil {
 				continue
 			}
-			if actions := reads.postActions(tombstone.Community.DID, tombstone.AuthorDID, tombstone.CommunityStatus); len(actions) > 0 {
+			if actions := reads.postActions(tombstone.URI, tombstone.Community.DID, tombstone.AuthorDID, tombstone.CommunityStatus, instanceRemovedPost(tombstone.Moderation)); len(actions) > 0 {
 				if tombstone.Viewer == nil {
 					tombstone.Viewer = &posts.ModeratedPostViewerState{}
 				}
@@ -254,7 +363,8 @@ func PopulatePostResultsCommunityViewerModeration(r *http.Request, reader modera
 			removed := result.Removed
 			authority := reads.authorityIn(removed.CommunityDID)
 			// No author: ban-author is not actionable from this tombstone.
-			if actions := moderation.CommunityPostViewerActions(authority, string(posts.AdmissionStatusRemoved), true); len(actions) > 0 {
+			state := moderation.CommunityPostViewerState{AdmissionStatus: string(posts.AdmissionStatusRemoved), AuthorHoldsRole: true}
+			if actions := reads.postActionsWithAuthority(authority, removed.URI, removed.CommunityDID, state); len(actions) > 0 {
 				removed.Viewer = &posts.RemovedPostViewerState{CommunityModeration: actions}
 			}
 		}
@@ -269,6 +379,7 @@ func PopulatePostResultsCommunityViewerModeration(r *http.Request, reader modera
 // (a community-removed comment is served as a deleted placeholder too).
 func PopulateCommentCommunityViewerModeration(r *http.Request, reader moderation.CommunityViewer, views []*comments.CommentView) {
 	if reads := newCommunityViewerReads(r, reader); reads != nil {
+		reads.addCommentPageSubjects(views)
 		reads.populateCommentActions(views)
 	}
 }
@@ -282,9 +393,23 @@ func PopulateThreadCommunityViewerModeration(r *http.Request, reader moderation.
 	if reads == nil {
 		return
 	}
+	reads.addCommentPageSubjects(views)
+	if header != nil {
+		reads.addPageSubjects(header.URI)
+	}
 	reads.populateCommentActions(views)
 	if header != nil {
 		populateCommunityPostActions(reads, []*posts.FeedViewPost{{Post: header}})
+	}
+}
+
+// addCommentPageSubjects records the comments' URIs, placeholders included,
+// for the page's mark read.
+func (c *communityViewerReads) addCommentPageSubjects(views []*comments.CommentView) {
+	for _, view := range views {
+		if view != nil {
+			c.addPageSubjects(view.URI)
+		}
 	}
 }
 
@@ -302,7 +427,18 @@ func (c *communityViewerReads) populateCommentActions(views []*comments.CommentV
 			continue
 		}
 		authorDeleted := view.DeletionReason != nil && *view.DeletionReason == comments.DeletionReasonAuthor
-		actions := moderation.CommunityCommentViewerActions(authority, communityRemovedComment(view), authorDeleted, holds)
+		marked, marksRead := c.markActive(view.URI, view.CommunityDID)
+		actions := moderation.CommunityCommentViewerActions(authority, moderation.CommunityCommentViewerState{
+			RemovedByCommunity: communityRemovedComment(view),
+			RemovedByInstance:  instanceRemovedComment(view),
+			AuthorDeleted:      authorDeleted,
+			Placeholder:        view.IsDeleted,
+			MarkActive:         marked,
+			AuthorHoldsRole:    holds,
+		})
+		if !marksRead {
+			actions = withoutLabelActions(actions)
+		}
 		if len(actions) == 0 {
 			continue
 		}
@@ -320,6 +456,20 @@ func communityRemovedComment(view *comments.CommentView) bool {
 	}
 	for _, source := range view.Moderation.Sources {
 		if source.Scope.Kind == moderation.ScopeCommunity && source.Scope.CommunityDID == view.CommunityDID {
+			return true
+		}
+	}
+	return false
+}
+
+// instanceRemovedComment reports whether an instance-scope removal is among
+// the comment's moderation sources.
+func instanceRemovedComment(view *comments.CommentView) bool {
+	if view.Moderation == nil || view.Moderation.State != moderation.ModerationStateRemoved {
+		return false
+	}
+	for _, source := range view.Moderation.Sources {
+		if source.Scope.Kind == moderation.ScopeInstance {
 			return true
 		}
 	}

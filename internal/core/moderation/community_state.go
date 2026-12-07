@@ -38,6 +38,7 @@ type CommunityState struct {
 	Version         int64
 	AdmissionStatus string                    // post kind; "none" when no admission row
 	CommentRemoved  bool                      // comment kind
+	ContentLabels   []string                  // post and comment kinds: active community-scope label values
 	Ban             *communities.CommunityBan // account kind; nil when no in-force ban
 	Roster          *communities.Roster       // roster kind
 }

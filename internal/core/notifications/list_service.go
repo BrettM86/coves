@@ -99,6 +99,9 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		if isContentRemovalReason(row.Reason) && row.ModerationDetail.RemovalScope == RemovalScopeCommunity {
 			add(row.ModerationDetail.ModeratorDID, actors, &actorDIDs)
 		}
+		if isLabelOutcomeReason(row.Reason) && row.ModerationDetail.LabelScope == LabelScopeCommunity {
+			add(row.ModerationDetail.ModeratorDID, actors, &actorDIDs)
+		}
 		if row.RootPostURI != "" && row.RootPost.State == ReferenceLive {
 			add(row.RootPostURI, postsSeen, &postURIs)
 		}
@@ -327,6 +330,9 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 			}
 		case row.Reason == ReasonAppealResolved:
 			view.AppealOutcome = row.AppealOutcome
+			setLabelScopeFields(&view, row, profiles)
+		case row.Reason == ReasonContentLabeled:
+			setLabelScopeFields(&view, row, profiles)
 		case isContentRemovalReason(row.Reason):
 			setContentRemovalFields(&view, row, profiles)
 		case withRecord:
@@ -368,8 +374,8 @@ func invitationNotificationView(row ListedNotification, profiles map[string]*use
 }
 
 // communityReportNotificationView is a communityReport: the community whose
-// queue holds open reports and their count; it names no reporter and has no
-// author, root post, subject or record.
+// queue holds open reports and undecided community appeals, and their count;
+// it names no reporter and has no author, root post, subject or record.
 func communityReportNotificationView(row ListedNotification) NotificationView {
 	view := NotificationView{
 		Reason: row.Reason, SortAt: notificationTime(row.SortAt), IsRead: row.IsRead, ReportCount: row.ReportCount,
@@ -487,6 +493,32 @@ func setContentRemovalFields(view *NotificationView, row ListedNotification, pro
 	view.RemovalCode = detail.RemovalCode
 	view.RemovalReason = detail.RemovalReason
 	if detail.RemovalScope == RemovalScopeCommunity && detail.ModeratorDID != "" && profiles[detail.ModeratorDID] != nil {
+		moderator := notificationProfileView(detail.ModeratorDID, profiles)
+		view.Moderator = &moderator
+	}
+}
+
+// isLabelOutcomeReason reports whether reason is contentLabeled or
+// appealResolved.
+func isLabelOutcomeReason(reason Reason) bool {
+	return reason == ReasonContentLabeled || reason == ReasonAppealResolved
+}
+
+// setLabelScopeFields sets a contentLabeled or appealResolved view's label
+// scope, which is instance for a row stored without one, and, for a
+// community-scope row only, the community and the moderator when named and
+// indexed.
+func setLabelScopeFields(view *NotificationView, row ListedNotification, profiles map[string]*users.User) {
+	detail := row.ModerationDetail
+	if detail.LabelScope != LabelScopeCommunity {
+		view.LabelScope = string(LabelScopeInstance)
+		return
+	}
+	view.LabelScope = string(LabelScopeCommunity)
+	if row.Community != nil {
+		view.Community = &posts.CommunityRef{DID: row.Community.DID, Handle: row.Community.Handle, Name: row.Community.Name}
+	}
+	if detail.ModeratorDID != "" && profiles[detail.ModeratorDID] != nil {
 		moderator := notificationProfileView(detail.ModeratorDID, profiles)
 		view.Moderator = &moderator
 	}

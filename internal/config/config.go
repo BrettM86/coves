@@ -280,6 +280,12 @@ type ModerationConfig struct {
 	// CommunityBansPerCommunity caps one community's bans per hour
 	// (COMMUNITY_BANS_PER_COMMUNITY_PER_HOUR).
 	CommunityBansPerCommunity int
+	// CommunityLabelsPerModerator caps one moderator's community content
+	// labels and retractions per hour (COMMUNITY_LABELS_PER_MODERATOR_PER_HOUR).
+	CommunityLabelsPerModerator int
+	// CommunityLabelsPerCommunity caps one community's content labels and
+	// retractions per hour (COMMUNITY_LABELS_PER_COMMUNITY_PER_HOUR).
+	CommunityLabelsPerCommunity int
 }
 
 // DatabaseConfig holds the AppView PostgreSQL connection and pool settings.
@@ -1452,6 +1458,20 @@ func (c *Config) loadModeration() error {
 	if bansPerCommunity <= 0 {
 		return fmt.Errorf("COMMUNITY_BANS_PER_COMMUNITY_PER_HOUR must be greater than 0 (got %d)", bansPerCommunity)
 	}
+	labelsPerModerator, err := intVar("COMMUNITY_LABELS_PER_MODERATOR_PER_HOUR", 60)
+	if err != nil {
+		return err
+	}
+	if labelsPerModerator <= 0 {
+		return fmt.Errorf("COMMUNITY_LABELS_PER_MODERATOR_PER_HOUR must be greater than 0 (got %d)", labelsPerModerator)
+	}
+	labelsPerCommunity, err := intVar("COMMUNITY_LABELS_PER_COMMUNITY_PER_HOUR", 300)
+	if err != nil {
+		return err
+	}
+	if labelsPerCommunity <= 0 {
+		return fmt.Errorf("COMMUNITY_LABELS_PER_COMMUNITY_PER_HOUR must be greater than 0 (got %d)", labelsPerCommunity)
+	}
 	c.Moderation = ModerationConfig{
 		Admins:                        csvVar("MODERATION_ADMINS"),
 		IdempotencyRetention:          retention,
@@ -1460,6 +1480,8 @@ func (c *Config) loadModeration() error {
 		CommunityRemovalsPerCommunity: perCommunity,
 		CommunityBansPerModerator:     bansPerModerator,
 		CommunityBansPerCommunity:     bansPerCommunity,
+		CommunityLabelsPerModerator:   labelsPerModerator,
+		CommunityLabelsPerCommunity:   labelsPerCommunity,
 	}
 	return nil
 }

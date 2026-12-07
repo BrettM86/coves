@@ -246,27 +246,7 @@ func (h *appealResolutionHarness) appealRow(t *testing.T, id int64) appealRow {
 // when the test ends.
 func (h *appealResolutionHarness) failOn(t *testing.T, timing, table, when string) {
 	t.Helper()
-	forceFailureOn(t, h.f.db, timing, table, when)
-}
-
-// forceFailureOn installs a trigger raising on table rows matching when,
-// dropped when the test ends.
-func forceFailureOn(t *testing.T, db *sql.DB, timing, table, when string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `
-		CREATE FUNCTION appeal_resolution_forced_failure() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN RAISE EXCEPTION 'appeal resolution forced failure'; END $$`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), fmt.Sprintf(`
-		CREATE TRIGGER appeal_resolution_forced_failure %s ON %s FOR EACH ROW WHEN (%s)
-		EXECUTE FUNCTION appeal_resolution_forced_failure()`, timing, table, when))
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := db.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS appeal_resolution_forced_failure ON %s`, table))
-		assert.NoError(t, err)
-		_, err = db.Exec(`DROP FUNCTION IF EXISTS appeal_resolution_forced_failure()`)
-		assert.NoError(t, err)
-	})
+	testkit.ForceFailureOn(t, h.f.db, timing, table, when)
 }
 
 // TestAppealGrantedByRetractingTheAutomaticLabel: an admin's retraction of

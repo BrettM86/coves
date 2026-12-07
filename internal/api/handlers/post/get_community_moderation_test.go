@@ -64,7 +64,7 @@ func TestHandleGetServesCommunityViewerModeration(t *testing.T) {
 	}{
 		{
 			name: "live accepted post, moderator", result: livePost, viewer: moderatorDID,
-			wantCommunityModeration: []any{"remove", "ban-author"},
+			wantCommunityModeration: []any{"remove", "label", "ban-author"},
 		},
 		{
 			name: "community-removed post, moderator", result: communityRemoved, viewer: moderatorDID,

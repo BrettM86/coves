@@ -4,7 +4,9 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"testing"
+	"time"
 
 	"Coves/internal/core/adminreports"
 	"Coves/internal/core/moderation"
@@ -14,6 +16,27 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// seedInstanceNSFWLabel stores an active instance nsfw label on the subject,
+// in the subject's community communityDID at cid, and returns its action ID.
+func seedInstanceNSFWLabel(t *testing.T, db *sql.DB, subjectURI, collection, communityDID, cid string) string {
+	t.Helper()
+	ctx := context.Background()
+	labelActionID := testkit.TID()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO moderation_actions
+			(id, actor_did, authority_did, scope_kind, subject_uri, subject_collection,
+			 subject_community_did, observed_cid, action, label_value, origin, created_at)
+		VALUES ($1, 'did:plc:apcqadmin', $2, 'instance', $3, $4, $5, $6, 'label', 'nsfw', 'local', NOW())
+	`, labelActionID, fixtures.InstanceDID(), subjectURI, collection, communityDID, cid)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO moderation_decisions (authority_did, scope_kind, subject_uri, kind, value, active_action_id, active)
+		VALUES ($1, 'instance', $2, 'label', 'nsfw', $3, true)
+	`, fixtures.InstanceDID(), subjectURI, labelActionID)
+	require.NoError(t, err)
+	return labelActionID
+}
 
 // B11: an appeal is between the author and the instance admins. It never
 // reaches a hosted community's moderator queue or its report notifications,
@@ -28,20 +51,7 @@ func TestAdminReportAppeal_StaysOutOfTheCommunityQueue(t *testing.T) {
 	commentURI := seedActorComment(t, f.db, commenterDID, rootURI, "apcqcomment", communityQueuePostCreated)
 	const commentCID = "bafycmtapcqcomment"
 
-	// An active instance nsfw label on the comment.
-	labelActionID := testkit.TID()
-	_, err := f.db.ExecContext(ctx, `
-		INSERT INTO moderation_actions
-			(id, actor_did, authority_did, scope_kind, subject_uri, subject_collection,
-			 subject_community_did, observed_cid, action, label_value, origin, created_at)
-		VALUES ($1, 'did:plc:apcqadmin', $2, 'instance', $3, $4, $5, $6, 'label', 'nsfw', 'local', NOW())
-	`, labelActionID, fixtures.InstanceDID(), commentURI, moderation.CommentCollection, community.DID, commentCID)
-	require.NoError(t, err)
-	_, err = f.db.ExecContext(ctx, `
-		INSERT INTO moderation_decisions (authority_did, scope_kind, subject_uri, kind, value, active_action_id, active)
-		VALUES ($1, 'instance', $2, 'label', 'nsfw', $3, true)
-	`, fixtures.InstanceDID(), commentURI, labelActionID)
-	require.NoError(t, err)
+	labelActionID := seedInstanceNSFWLabel(t, f.db, commentURI, moderation.CommentCollection, community.DID, commentCID)
 
 	cid := commentCID
 	appeal := &adminreports.Report{
@@ -72,4 +82,34 @@ func TestAdminReportAppeal_StaysOutOfTheCommunityQueue(t *testing.T) {
 		"fixture: the community removal resolves the community's report")
 	assert.Equal(t, "open", readCommunityQueueReportState(t, f.db, appeal.ID).Status,
 		"the community removal leaves the appeal open for the instance admins")
+}
+
+// Review r1 (a): denying a community appeal takes the erasure gate on the
+// moderator. A moderator erased before the deny is refused as forbidden and
+// the appeal stays open with no resolver, so the erased DID is never written
+// back into resolved_by after account erasure cleared it.
+func TestDenyOpenCommunityAppeal_RefusesAnErasedModerator(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newCommunityQueueFixture(t)
+	communityDID := hostedCommunity(t, f.db, "denyerased")
+	postURI, postCID := queueAppealPost(t, f, communityDID, "denyerasedpost")
+	appeal := f.communityAppeal(t, communityDID, postURI, postCID, adminreports.TargetTypePost, communityQueuePostCreated)
+
+	const moderatorDID = "did:plc:denyerasedmoderator"
+	_, err := f.db.ExecContext(ctx, `INSERT INTO deleted_accounts (did) VALUES ($1)`, moderatorDID)
+	require.NoError(t, err, "fixture: the moderator's account is erased")
+
+	repo, ok := f.reports.(adminreports.CommunityAppealDenialRepository)
+	require.True(t, ok, "the admin report repository is the community appeal denial repository")
+	denied, err := repo.DenyOpenCommunityAppeal(ctx, appeal.ID, moderatorDID, "deny-erased", time.Now())
+	require.ErrorIs(t, err, adminreports.ErrCommunityQueueForbidden, "an erased moderator is refused")
+	assert.False(t, denied)
+
+	var status string
+	var resolvedBy sql.NullString
+	require.NoError(t, f.db.QueryRowContext(ctx,
+		`SELECT status, resolved_by FROM admin_reports WHERE id = $1`, appeal.ID).Scan(&status, &resolvedBy))
+	assert.Equal(t, "open", status, "the appeal stays open")
+	assert.False(t, resolvedBy.Valid, "resolved_by stays NULL")
 }

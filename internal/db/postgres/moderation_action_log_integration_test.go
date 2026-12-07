@@ -246,7 +246,7 @@ func TestModerationActionLogHiddenReasonsAndFullRowMapping(t *testing.T) {
 }
 
 // TestModerationActionLogExcludesLabelActions pins the SQL half of the public
-// label exclusion: ExcludeLabelActions omits label and retract-label rows on
+// label exclusion: ExcludeInstanceLabelActions omits label and retract-label rows on
 // every page and filter, and leaves every other kind in place.
 func TestModerationActionLogExcludesLabelActions(t *testing.T) {
 	db := testkit.DB(t)
@@ -263,15 +263,15 @@ func TestModerationActionLogExcludesLabelActions(t *testing.T) {
 		insertActionLogRow(t, db, row)
 	}
 	assert.Equal(t, []string{"d", "c", "b", "a"}, actionLogIDs(listActionLog(t, db, moderation.ActionListQuery{Limit: 20})))
-	assert.Equal(t, []string{"d", "a"}, actionLogIDs(listActionLog(t, db, moderation.ActionListQuery{Limit: 20, ExcludeLabelActions: true})))
+	assert.Equal(t, []string{"d", "a"}, actionLogIDs(listActionLog(t, db, moderation.ActionListQuery{Limit: 20, ExcludeInstanceLabelActions: true})))
 	assert.Equal(t, []string{"a"}, actionLogIDs(listActionLog(t, db, moderation.ActionListQuery{
-		Limit: 20, ExcludeLabelActions: true, Before: &moderation.ActionKey{CreatedAt: restore.CreatedAt, ID: restore.ID},
+		Limit: 20, ExcludeInstanceLabelActions: true, Before: &moderation.ActionKey{CreatedAt: restore.CreatedAt, ID: restore.ID},
 	})))
 	for _, kind := range moderation.PublicExcludedActions() {
-		assert.Empty(t, listActionLog(t, db, moderation.ActionListQuery{Limit: 20, Action: kind, ExcludeLabelActions: true}), kind)
+		assert.Empty(t, listActionLog(t, db, moderation.ActionListQuery{Limit: 20, Action: kind, ExcludeInstanceLabelActions: true}), kind)
 		assert.Len(t, listActionLog(t, db, moderation.ActionListQuery{Limit: 20, Action: kind}), 1, kind)
 	}
 	assert.Equal(t, []string{"d", "a"}, actionLogIDs(listActionLog(t, db, moderation.ActionListQuery{
-		Limit: 20, ExcludeLabelActions: true, ExcludeHidden: true, SubjectCollection: moderation.CommentCollection,
+		Limit: 20, ExcludeInstanceLabelActions: true, ExcludeHidden: true, SubjectCollection: moderation.CommentCollection,
 	})))
 }

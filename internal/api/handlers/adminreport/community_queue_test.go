@@ -253,6 +253,59 @@ func TestListReportsSerializesQueueEntries(t *testing.T) {
 	requireValidQueueOutput(t, response.Body.Bytes(), "social.coves.community.listReports#output")
 }
 
+// B2: an appeal entry is listed beside the report group on the same post:
+// entryType appeal with the appeal's ID, appellant, reason and createdAt,
+// no reasons, a zero report count, and the post's view. The report group
+// carries entryType report. The body matches the revised lexicon.
+func TestListReportsSerializesAppealEntry(t *testing.T) {
+	appealedAt := time.Date(2026, 11, 12, 10, 15, 0, 0, time.UTC)
+	report := queueEntry(queuePostURI, adminreports.TargetTypePost, 2, adminreports.ReasonSpam)
+	report.EntryType = adminreports.CommunityQueueEntryReport
+	appeal := adminreports.CommunityQueueEntry{
+		EntryType:   adminreports.CommunityQueueEntryAppeal,
+		SubjectURI:  queuePostURI,
+		SubjectType: adminreports.TargetTypePost,
+		Appeal: &adminreports.CommunityQueueAppeal{
+			AppealID: 77, AppellantDID: "did:plc:queueauthor", Reason: "the post is not adult content", CreatedAt: appealedAt,
+		},
+		FirstReportedAt: appealedAt,
+		LastReportedAt:  appealedAt,
+	}
+	service := &queueServiceFake{page: adminreports.CommunityQueuePage{Entries: []adminreports.CommunityQueueEntry{appeal, report}}}
+	viewer := &queueViewerFake{posts: map[string]*posts.PostResult{queuePostURI: {Post: queuePostView(queuePostURI)}}}
+
+	response := requestListReports(NewListCommunityReportsHandler(service, viewer), queueModeratorDID, "community="+queueCommunityDID)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	var page struct {
+		Reports []map[string]json.RawMessage `json:"reports"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page), "body: %s", response.Body.String())
+	require.Len(t, page.Reports, 2, "the appeal and the report group are separate entries: %s", response.Body.String())
+
+	appealEntry, reportEntry := page.Reports[0], page.Reports[1]
+	assert.JSONEq(t, `"appeal"`, string(appealEntry["entryType"]))
+	assert.JSONEq(t, `{"appealId":"77","appellant":"did:plc:queueauthor","reason":"the post is not adult content","createdAt":"2026-11-12T10:15:00Z"}`,
+		string(appealEntry["appeal"]))
+	assert.JSONEq(t, `"`+queuePostURI+`"`, string(appealEntry["subject"]))
+	assert.JSONEq(t, `"post"`, string(appealEntry["subjectType"]))
+	assert.JSONEq(t, `[]`, string(appealEntry["reasons"]))
+	assert.JSONEq(t, `0`, string(appealEntry["reportCount"]))
+	assert.JSONEq(t, `"2026-11-12T10:15:00Z"`, string(appealEntry["firstReportedAt"]))
+	assert.JSONEq(t, `"2026-11-12T10:15:00Z"`, string(appealEntry["lastReportedAt"]))
+	require.Contains(t, appealEntry, "post", "the appeal entry carries the post's view")
+	var postView map[string]any
+	require.NoError(t, json.Unmarshal(appealEntry["post"], &postView))
+	assert.Equal(t, queuePostURI, postView["uri"])
+
+	assert.JSONEq(t, `"report"`, string(reportEntry["entryType"]))
+	assert.NotContains(t, reportEntry, "appeal", "a report group carries no appeal")
+	assert.JSONEq(t, `["spam"]`, string(reportEntry["reasons"]))
+	assert.JSONEq(t, `2`, string(reportEntry["reportCount"]))
+
+	requireValidQueueOutput(t, response.Body.Bytes(), "social.coves.community.listReports#output")
+}
+
 // TestListReportsServesUnavailablePostState: a reported post the moderator's
 // view cannot show is listed with an explicit postState naming why, and no
 // post view. The body still matches the lexicon.

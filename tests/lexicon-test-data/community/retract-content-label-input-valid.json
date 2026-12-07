@@ -1,0 +1,7 @@
+{
+  "$type": "social.coves.community.retractContentLabel#input",
+  "subject": "at://did:plc:labelauthor1/social.coves.community.comment/3kjzl5kcb2c2v",
+  "labelValue": "nsfw",
+  "expectedVersion": 5,
+  "idempotencyKey": "retract-content-label-1"
+}

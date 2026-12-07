@@ -141,6 +141,7 @@ type commentView struct {
 				CommunityDID string `json:"communityDid"`
 			} `json:"scope"`
 		} `json:"sources"`
+		ContentLabels []contentLabelView `json:"contentLabels"`
 	} `json:"moderation"`
 	Post           *strongRef   `json:"post"`
 	Parent         *strongRef   `json:"parent"`

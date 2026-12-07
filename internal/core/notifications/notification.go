@@ -15,8 +15,8 @@ const (
 	// ReasonCommunityInvitation: the recipient was invited to a community
 	// role; the subject is at://<community DID>.
 	ReasonCommunityInvitation Reason = "communityInvitation"
-	// ReasonCommunityReport: the community's report queue holds open reports;
-	// the subject is at://<community DID>.
+	// ReasonCommunityReport: the community's report queue holds open reports and
+	// undecided community appeals; the subject is at://<community DID>.
 	ReasonCommunityReport Reason = "communityReport"
 	// ReasonContentLabeled: the instance automatically labelled the
 	// recipient's post or comment.

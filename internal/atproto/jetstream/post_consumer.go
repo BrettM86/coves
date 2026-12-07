@@ -70,6 +70,10 @@ type PostEventConsumer struct {
 	// communityCommentRemovals indexes removal records whose subject is a
 	// comment. nil leaves comment-subject removals unindexed.
 	communityCommentRemovals moderation.CommunityCommentRemovalStore
+	// communityContentLabels indexes social.coves.community.contentLabel
+	// records and applies held marks when a post is indexed. nil leaves them
+	// unindexed.
+	communityContentLabels moderation.CommunityContentLabelStore
 	// communityBans indexes social.coves.moderation.ban records. nil leaves
 	// them unindexed.
 	communityBans communities.BanRepository
@@ -170,6 +174,13 @@ func (c *PostEventConsumer) HandleEvent(ctx context.Context, event *JetstreamEve
 			return nil
 		}
 		return c.handleCommunityDecisionEvent(ctx, event, commit)
+
+	// A community's mark on a post or comment: event.Did IS the community.
+	case moderation.ContentLabelCollection:
+		if c.communityContentLabels == nil {
+			return nil
+		}
+		return c.handleCommunityContentLabelEvent(ctx, event, commit)
 
 	// A community's ban of an account: event.Did IS the community.
 	case communities.BanCollection:

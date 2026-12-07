@@ -853,6 +853,11 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 			return fmt.Errorf("applying held community comment removals under %s: %w", uri, err)
 		}
 	}
+	if c.communityContentLabels != nil {
+		if err := c.communityContentLabels.ApplyHeldForPost(ctx, uri); err != nil {
+			return fmt.Errorf("applying held community content labels on %s: %w", uri, err)
+		}
+	}
 	if c.db != nil {
 		if err := classifyPendingForRoot(ctx, c.db, uri, record.Community, c.countedVoteNotifier()); err != nil {
 			return fmt.Errorf("classifying comments and votes pending a ban check under %s: %w", uri, err)
@@ -1296,6 +1301,11 @@ func (c *PostEventConsumer) applyAcceptance(
 	if c.communityCommentRemovals != nil {
 		if err := c.communityCommentRemovals.ApplyHeldForRoot(ctx, decision.Subject.URI); err != nil {
 			return fmt.Errorf("applying held community comment removals under accepted post %s: %w", decision.Subject.URI, err)
+		}
+	}
+	if c.communityContentLabels != nil {
+		if err := c.communityContentLabels.ApplyHeldForPost(ctx, decision.Subject.URI); err != nil {
+			return fmt.Errorf("applying held community content labels on accepted post %s: %w", decision.Subject.URI, err)
 		}
 	}
 	if c.db != nil {

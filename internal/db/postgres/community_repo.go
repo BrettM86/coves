@@ -772,7 +772,8 @@ func (r *postgresCommunityRepo) Delete(ctx context.Context, did string) error {
 	// community_roles, community_subject_versions, community_write_intents
 	// (and their community_write_intent_erasures and attempts),
 	// community_role_invitations, community_role_record_deletes and
-	// community_post_removal_records have no foreign key to communities, so
+	// community_post_removal_records and community_content_label_records (by
+	// repository_did) have no foreign key to communities, so
 	// remove the community's rows here or they outlive it.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM community_roles WHERE community_did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete community roles: %w", err)
@@ -799,6 +800,9 @@ func (r *postgresCommunityRepo) Delete(ctx context.Context, did string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM community_post_removal_records WHERE community_did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete community post removal records: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM community_content_label_records WHERE repository_did = $1`, did); err != nil {
+		return fmt.Errorf("failed to delete community content label records: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM community_report_dismissals WHERE community_did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete community report dismissals: %w", err)

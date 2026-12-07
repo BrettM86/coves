@@ -1213,3 +1213,30 @@ func sweepableCreatedAt(prefix string, pattern *regexp.Regexp, name string) (tim
 	}
 	return time.Unix(secs, 0), true
 }
+
+// ForceFailureOn installs, in this test's database, a trigger raising on
+// table rows matching when (timing is e.g. "BEFORE UPDATE"), so the statement
+// that touches such a row fails and its transaction rolls back. The trigger
+// is dropped when the test ends. Use it only on a database DB(t) returned.
+func ForceFailureOn(t TestingT, db *sql.DB, timing, table, when string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `
+		CREATE FUNCTION testkit_forced_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'testkit forced failure'; END $$`); err != nil {
+		t.Fatalf("testkit: create the forced failure function: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`
+		CREATE TRIGGER testkit_forced_failure %s ON %s FOR EACH ROW WHEN (%s)
+		EXECUTE FUNCTION testkit_forced_failure()`, timing, table, when)); err != nil {
+		t.Fatalf("testkit: create the forced failure trigger on %s: %v", table, err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), fmt.Sprintf(`DROP TRIGGER IF EXISTS testkit_forced_failure ON %s`, table)); err != nil {
+			t.Errorf("testkit: drop the forced failure trigger on %s: %v", table, err)
+		}
+		if _, err := db.ExecContext(context.Background(), `DROP FUNCTION IF EXISTS testkit_forced_failure()`); err != nil {
+			t.Errorf("testkit: drop the forced failure function: %v", err)
+		}
+	})
+}

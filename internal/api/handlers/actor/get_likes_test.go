@@ -298,7 +298,7 @@ func TestGetLikesHandler(t *testing.T) {
 			wantRequest: allRequest,
 			wantItems:   mixedItems,
 			wantBody: []string{
-				`"viewer":{"vote":"up","voteUri":"` + likedPostVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","ban-author"],"saved":false}`,
+				`"viewer":{"vote":"up","voteUri":"` + likedPostVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"],"saved":false}`,
 				`"thumb":"http://pds.example/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Alikedpostauthor` + "\\u0026" + `cid=` + likesBlobCID + `"`,
 			},
 		},
@@ -324,9 +324,9 @@ func TestGetLikesHandler(t *testing.T) {
 			},
 			wantBody: []string{
 				// the liked comment: the viewer's vote, instance and community moderation
-				`"viewer":{"vote":"up","voteUri":"` + likedCommentVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","ban-author"]}`,
+				`"viewer":{"vote":"up","voteUri":"` + likedCommentVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"]}`,
 				// its root post: the viewer's vote, instance and community moderation
-				`"viewer":{"vote":"up","voteUri":"` + likedCommentRootVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","ban-author"],"saved":false}`,
+				`"viewer":{"vote":"up","voteUri":"` + likedCommentRootVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"],"saved":false}`,
 				// the root post's blob ref projected to a URL
 				`"$type":"social.coves.embed.images#view"`,
 				`"thumb":"http://pds.example/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Alikesauthor` + "\\u0026" + `cid=` + likesBlobCID + `"`,
@@ -479,7 +479,7 @@ func TestGetLikesHandler_ServesCommunityViewerModeration(t *testing.T) {
 		t.Fatalf("feed length = %d, want 2 (body: %s)", len(body.Feed), rec.Body.String())
 	}
 	want := map[string][]any{
-		moderatedPostURI:   {"remove", "ban-author"},
+		moderatedPostURI:   {"remove", "label", "ban-author"},
 		unmoderatedPostURI: nil,
 	}
 	for _, item := range body.Feed {

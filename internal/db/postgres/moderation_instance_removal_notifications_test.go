@@ -129,7 +129,7 @@ func TestModerationOutcomeNotification_InstanceRemovalsNotifyTheAuthor(t *testin
 				IdempotencyKey: "instance-remove", Reason: instanceRemovalSpamReason, PrivateNote: instanceRemovalPrivateNote,
 			}
 			if row.failRemove {
-				forceFailureOn(t, f.db, "BEFORE INSERT", "notifications", "NEW.subject_uri = '"+s.ref.URI+"'")
+				testkit.ForceFailureOn(t, f.db, "BEFORE INSERT", "notifications", "NEW.subject_uri = '"+s.ref.URI+"'")
 			}
 
 			removed, err := f.moderation.RemoveContent(t.Context(), outcomeNotificationAdmin, removeRequest)
@@ -158,7 +158,7 @@ func TestModerationOutcomeNotification_InstanceRemovalsNotifyTheAuthor(t *testin
 				restoreRequest.ReviewedSubject = nil
 			}
 			if row.failRestore {
-				forceFailureOn(t, f.db, "BEFORE INSERT", "notifications", "NEW.subject_uri = '"+s.ref.URI+"'")
+				testkit.ForceFailureOn(t, f.db, "BEFORE INSERT", "notifications", "NEW.subject_uri = '"+s.ref.URI+"'")
 			}
 
 			restored, err := f.moderation.RestoreContent(t.Context(), outcomeNotificationAdmin, restoreRequest)

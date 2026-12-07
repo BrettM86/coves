@@ -100,49 +100,96 @@ const (
 	ActionUnbanAccount = "unban-account"
 )
 
+// CommunityPostViewerState is what CommunityPostViewerActions reads about a
+// post in the community the view is evaluated in.
+type CommunityPostViewerState struct {
+	AdmissionStatus   string // community admission status: accepted, pending, pending_reacceptance, removed, rejected, "" (no row)
+	RemovedByInstance bool   // an active instance-scope removal (served as an instance tombstone)
+	MarkActive        bool   // an active community-scope nsfw label decision in this view's community
+	AuthorHoldsRole   bool
+}
+
+// CommunityCommentViewerState is what CommunityCommentViewerActions reads
+// about a comment in the community the view is evaluated in.
+type CommunityCommentViewerState struct {
+	RemovedByCommunity bool // removed by this view's community
+	RemovedByInstance  bool
+	AuthorDeleted      bool
+	Placeholder        bool // served as a placeholder for any reason (removed, community-ban hide, deleted), not as a live comment
+	MarkActive         bool
+	AuthorHoldsRole    bool
+}
+
 // CommunityPostViewerActions lists the community moderation actions the viewer
-// may take on a post in a community.
+// may take on a post in a community, in the order remove or restore, label or
+// retract-label, ban-author.
 //
 // A viewer without community authority gets nothing. A post whose admission
 // is accepted, pending or pending reacceptance offers remove; a community-
 // removed post offers restore; any other status (rejected, or no admission
-// row) offers neither. ban-author follows whatever the admission status,
-// because a community ban does not depend on the post, unless the author
-// holds a role in the community, which a community ban refuses.
-func CommunityPostViewerActions(authority CommunityViewerAuthority, admissionStatus string, authorHoldsRole bool) []string {
+// row) offers neither. retract-label is offered whenever the community's mark
+// is active, whatever the post's state; label only on an unmarked post in a
+// markable admission status that the instance has not removed. ban-author
+// follows whatever the admission status, because a community ban does not
+// depend on the post, unless the author holds a role in the community, which
+// a community ban refuses.
+func CommunityPostViewerActions(authority CommunityViewerAuthority, state CommunityPostViewerState) []string {
 	if authority == CommunityAuthorityNone {
 		return nil
 	}
 	var actions []string
-	switch admissionStatus {
+	markable := false
+	switch state.AdmissionStatus {
 	case "accepted", "pending", "pending_reacceptance":
 		actions = []string{ActionRemove}
+		markable = true
 	case "removed":
 		actions = []string{ActionRestore}
 	}
-	if !authorHoldsRole {
+	switch {
+	case state.MarkActive:
+		actions = append(actions, ActionRetractLabel)
+	case markable && !state.RemovedByInstance:
+		actions = append(actions, ActionLabel)
+	}
+	if !state.AuthorHoldsRole {
 		actions = append(actions, ActionBanAuthor)
 	}
 	return actions
 }
 
 // CommunityCommentViewerActions lists the community moderation actions the
-// viewer may take on a comment in a community.
+// viewer may take on a comment in a community, in the order remove or
+// restore, label or retract-label, ban-author.
 //
-// communityRemoved is whether the community removed the comment;
-// authorDeleted is whether its author deleted it, which offers nothing (a
-// community-removed comment is served as a deleted placeholder but is not
-// author-deleted). ban-author follows unless the author holds a role in the
-// community.
-func CommunityCommentViewerActions(authority CommunityViewerAuthority, communityRemoved, authorDeleted, authorHoldsRole bool) []string {
-	if authority == CommunityAuthorityNone || authorDeleted {
+// An author-deleted comment offers only retract-label, when the community's
+// mark is active (a community-removed comment is served as a deleted
+// placeholder but is not author-deleted). Otherwise a comment the community
+// removed offers restore and any other offers remove; retract-label follows an
+// active mark, and label is offered only on an unmarked live comment that no
+// community or instance removed and that is not served as a placeholder.
+// ban-author follows unless the author holds a role in the community.
+func CommunityCommentViewerActions(authority CommunityViewerAuthority, state CommunityCommentViewerState) []string {
+	if authority == CommunityAuthorityNone {
+		return nil
+	}
+	if state.AuthorDeleted {
+		if state.MarkActive {
+			return []string{ActionRetractLabel}
+		}
 		return nil
 	}
 	actions := []string{ActionRemove}
-	if communityRemoved {
+	if state.RemovedByCommunity {
 		actions = []string{ActionRestore}
 	}
-	if !authorHoldsRole {
+	switch {
+	case state.MarkActive:
+		actions = append(actions, ActionRetractLabel)
+	case !state.Placeholder && !state.RemovedByCommunity && !state.RemovedByInstance:
+		actions = append(actions, ActionLabel)
+	}
+	if !state.AuthorHoldsRole {
 		actions = append(actions, ActionBanAuthor)
 	}
 	return actions

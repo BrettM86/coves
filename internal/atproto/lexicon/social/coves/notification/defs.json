@@ -95,12 +95,12 @@
         "community": {
           "type": "ref",
           "ref": "social.coves.community.post.defs#communityRef",
-          "description": "The community a communityInvitation invites the account to a role in, whose author is the inviter, the community whose report queue a communityReport announces, the community that banned (communityBanned) or unbanned (communityUnbanned) the account, or the subject's community at the time of a contentRemoved or contentRestored, for both removal scopes; present only for those reasons."
+          "description": "The community a communityInvitation invites the account to a role in, whose author is the inviter, the community whose report queue a communityReport announces, the community that banned (communityBanned) or unbanned (communityUnbanned) the account, the subject's community at the time of a contentRemoved or contentRestored, for both removal scopes, or the community whose moderators labeled the content (contentLabeled) or decided the appeal (appealResolved) when labelScope is community; present only for those reasons."
         },
         "reportCount": {
           "type": "integer",
           "minimum": 1,
-          "description": "Open reports in the community's moderation queue that its moderators can act on; present only for communityReport, which names no reporter."
+          "description": "Open reports and undecided community appeals in the community's moderation queue that its moderators can act on; present only for communityReport, which names no reporter."
         },
         "appealOutcome": {
           "type": "string",
@@ -134,10 +134,15 @@
           "maxLength": 10000,
           "description": "The human-readable reason given for the removal; present only for contentRemoved and contentRestored when the removal had one, and absent while the subject has an active removal for doxing or illegal content."
         },
+        "labelScope": {
+          "type": "string",
+          "description": "Who labeled the content (contentLabeled) or decided the appeal (appealResolved): a community's moderators (community) or the server admins (instance); present only for those reasons.",
+          "knownValues": ["instance", "community"]
+        },
         "moderator": {
           "type": "ref",
           "ref": "social.coves.actor.defs#profileView",
-          "description": "The community moderator who banned or unbanned the account, or removed or restored its content; present only for communityBanned, communityUnbanned, and community-scope contentRemoved and contentRestored, and absent when the change came from the community's repository with no moderator on this AppView or the moderator has no indexed profile. An instance-scope row never names the admin."
+          "description": "The community moderator who banned or unbanned the account, removed or restored its content, labeled its content, or decided its appeal; present only for communityBanned, communityUnbanned, community-scope contentRemoved and contentRestored, and contentLabeled and appealResolved with labelScope community, and absent when the change came from the community's repository with no moderator on this AppView or the moderator has no indexed profile. An instance-scope row never names the admin."
         },
         "recentUpvoters": {
           "type": "array",

@@ -579,7 +579,7 @@ func TestModerationOutcomeNotification_FailedNotificationRollsBackTheOutcome(t *
 			authorDID := f.author(t, "rollback")
 			subject := f.post(t, authorDID)
 			labelActionID, appeal := row.arrange(t, f, authorDID, subject)
-			forceFailureOn(t, f.db, "BEFORE INSERT", "notifications", "NEW.subject_uri = '"+subject.URI+"'")
+			testkit.ForceFailureOn(t, f.db, "BEFORE INSERT", "notifications", "NEW.subject_uri = '"+subject.URI+"'")
 
 			err := row.act(t, f, subject, labelActionID, appeal)
 

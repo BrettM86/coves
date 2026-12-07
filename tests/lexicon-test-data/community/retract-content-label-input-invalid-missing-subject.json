@@ -1,0 +1,6 @@
+{
+  "$type": "social.coves.community.retractContentLabel#input",
+  "labelValue": "nsfw",
+  "expectedVersion": 5,
+  "idempotencyKey": "retract-content-label-1"
+}

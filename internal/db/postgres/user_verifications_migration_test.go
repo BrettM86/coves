@@ -41,9 +41,12 @@ func TestMigration114UserVerifications(t *testing.T) {
 	assert.True(t, tableExists(t, db, "user_verifications"), "migration 114 must create user_verifications")
 	assert.True(t, tableExists(t, db, "email_verification_codes"), "migration 114 must create email_verification_codes")
 
+	require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119 (community label appeals) must be rolled back first")
+	require.EqualValues(t, 118, testkit.MigrateDownOne(t, db, 118), "118 (community content label records) must be rolled back first")
 	require.EqualValues(t, 117, testkit.MigrateDownOne(t, db, 117), "117 (comment removal notification facts) must be rolled back first")
 	require.EqualValues(t, 116, testkit.MigrateDownOne(t, db, 116), "116 (moderation outcome notifications) must be rolled back first")
 	require.EqualValues(t, 115, testkit.MigrateDownOne(t, db, 115), "115 (mobile OAuth codes) must be rolled back first")
+
 	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "the rollback must undo migration 114")
 	assert.False(t, tableExists(t, db, "user_verifications"), "Down of 114 must drop user_verifications")
 	assert.False(t, tableExists(t, db, "email_verification_codes"), "Down of 114 must drop email_verification_codes")

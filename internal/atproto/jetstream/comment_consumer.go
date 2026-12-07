@@ -57,6 +57,9 @@ type CommentEventConsumer struct {
 	// communityRemovals applies community removals held for a newly indexed
 	// comment. nil disables that path.
 	communityRemovals moderation.CommunityCommentRemovalStore
+	// communityContentLabels applies community marks held for a newly indexed
+	// comment. nil disables that path.
+	communityContentLabels moderation.CommunityContentLabelStore
 	// now is the Coves clock read when a comment is classified against the
 	// community ban history.
 	now func() time.Time
@@ -406,6 +409,11 @@ func (c *CommentEventConsumer) createComment(ctx context.Context, repoDID string
 	if c.communityRemovals != nil {
 		if err := c.communityRemovals.ApplyHeldForComment(ctx, uri); err != nil {
 			return fmt.Errorf("applying held community removals of %s: %w", uri, err)
+		}
+	}
+	if c.communityContentLabels != nil {
+		if err := c.communityContentLabels.ApplyHeldForComment(ctx, uri); err != nil {
+			return fmt.Errorf("applying held community content labels of %s: %w", uri, err)
 		}
 	}
 

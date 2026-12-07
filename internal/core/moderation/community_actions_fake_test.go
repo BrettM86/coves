@@ -82,6 +82,14 @@ type fakeCommunityActionStore struct {
 	banVersions         map[string]int64 // community + " " + subject -> version
 	recentBansByActor   map[string]int   // actor DID -> count
 	recentBansCommunity map[string]int   // community DID -> count
+
+	// Label actions (community_label_actions_test.go): the label subject state
+	// by subject URI and value, every CommunityLabelSubject read, and the
+	// recent label counts RecentCommunityLabels serves.
+	labelSubjects         map[string]moderation.CommunityLabelSubjectState // subject URI + " " + value -> state
+	labelReads            []string
+	recentLabelsByActor   map[string]int // actor DID -> count
+	recentLabelsCommunity map[string]int // community DID -> count
 }
 
 func newFakeCommunityActionStore(now func() time.Time) *fakeCommunityActionStore {
@@ -102,6 +110,10 @@ func newFakeCommunityActionStore(now func() time.Time) *fakeCommunityActionStore
 		banVersions:         map[string]int64{},
 		recentBansByActor:   map[string]int{},
 		recentBansCommunity: map[string]int{},
+
+		labelSubjects:         map[string]moderation.CommunityLabelSubjectState{},
+		recentLabelsByActor:   map[string]int{},
+		recentLabelsCommunity: map[string]int{},
 	}
 }
 
@@ -335,6 +347,20 @@ func (s *fakeCommunityActionStore) SaveIntent(_ context.Context, intent moderati
 	}
 	s.intents = append(s.intents, intent)
 	return nil
+}
+
+// MoveIntentGuard sets an open intent's guard commit and rev.
+func (s *fakeCommunityActionStore) MoveIntentGuard(_ context.Context, intentID, guardCommitCID, guardRev string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, intent := range s.intents {
+		if intent.ID == intentID && intent.State == moderation.CommunityIntentOpen {
+			s.intents[i].GuardCommitCID = guardCommitCID
+			s.intents[i].GuardRev = guardRev
+			return nil
+		}
+	}
+	return fmt.Errorf("fake store: no open intent %q to move the guard of", intentID)
 }
 
 func (s *fakeCommunityActionStore) ExpiredOpenIntents(_ context.Context, now time.Time, after *moderation.CommunityIntent, limit int) ([]moderation.CommunityIntent, error) {
@@ -655,6 +681,68 @@ func (tx *fakeCommunityActionTx) CommunityComment(_ context.Context, commentURI 
 // so no removal record is the outbox's.
 func (tx *fakeCommunityActionTx) InstanceOutboxWroteRemoval(context.Context, string, posts.StandingRemoval) (bool, error) {
 	return false, nil
+}
+
+// CommunityLabelSubject serves the store's seeded label subject state and
+// records the read; an unseeded subject is not indexed. The seeded state
+// stands for the community the action resolved to.
+func (tx *fakeCommunityActionTx) CommunityLabelSubject(_ context.Context, subjectURI, value, _ string) (moderation.CommunityLabelSubjectState, error) {
+	tx.store.mu.Lock()
+	defer tx.store.mu.Unlock()
+	tx.store.labelReads = append(tx.store.labelReads, subjectURI)
+	return tx.store.labelSubjects[subjectURI+" "+value], nil
+}
+
+// RecentCommunityLabels serves the counts the test seeded.
+func (tx *fakeCommunityActionTx) RecentCommunityLabels(_ context.Context, communityDID, actorDID string, _ time.Time) (int, int, error) {
+	tx.store.mu.Lock()
+	defer tx.store.mu.Unlock()
+	return tx.store.recentLabelsByActor[actorDID], tx.store.recentLabelsCommunity[communityDID], nil
+}
+
+func (s *fakeCommunityActionStore) seedLabelSubject(subjectURI, value string, state moderation.CommunityLabelSubjectState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.labelSubjects[subjectURI+" "+value] = state
+}
+
+func (s *fakeCommunityActionStore) labelReadsSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.labelReads...)
+}
+
+// fakeCommunityContentLabelResolver is the label decision index a retraction
+// resolves its community through; it records every subject it was asked
+// about. An unknown subject has no decision row.
+type fakeCommunityContentLabelResolver struct {
+	mu          sync.Mutex
+	communities map[string]string // subject URI + " " + value -> community DID
+	lookups     []string
+}
+
+func (r *fakeCommunityContentLabelResolver) LabelDecisionCommunity(_ context.Context, subjectURI, value string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookups = append(r.lookups, subjectURI)
+	return r.communities[subjectURI+" "+value], nil
+}
+
+// LegacyPostAuthor: the fake index holds no legacy posts.
+func (r *fakeCommunityContentLabelResolver) LegacyPostAuthor(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func (r *fakeCommunityContentLabelResolver) set(subjectURI, value, communityDID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.communities[subjectURI+" "+value] = communityDID
+}
+
+func (r *fakeCommunityContentLabelResolver) lookupsSnapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.lookups...)
 }
 
 func (tx *fakeCommunityActionTx) FinishIntent(_ context.Context, intentID string, state moderation.CommunityIntentState) error {

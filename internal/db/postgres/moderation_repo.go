@@ -1059,14 +1059,14 @@ func (r *ModerationRepository) ListActions(ctx context.Context, query moderation
 		  AND (NOT $14::boolean OR NOT (
 		      COALESCE(a.reason = ANY($15::text[]), FALSE)
 		      OR COALESCE(reversed.reason = ANY($15::text[]), FALSE)))
-		  AND (NOT $16::boolean OR a.action <> ALL($17::text[]))
+		  AND (NOT $16::boolean OR a.scope_kind = 'community' OR a.action <> ALL($17::text[]))
 		  AND (NOT $19::boolean OR subject_access.access = $20::text)
 		ORDER BY a.created_at DESC, a.id DESC
 		LIMIT $1
 	`, query.Limit, beforeCreatedAt, beforeID, query.SubjectURI, query.SubjectCollection,
 		query.Action, query.Origin, query.AuthorityDID, query.ActorDID, query.CommunityDID,
 		query.ActionID, query.Since, query.Until, query.ExcludeHidden, pq.Array(moderation.HiddenActionReasons()),
-		query.ExcludeLabelActions, pq.Array(moderation.PublicExcludedActions()),
+		query.ExcludeInstanceLabelActions, pq.Array(moderation.PublicExcludedActions()),
 		moderation.CommentCollection, query.ExcludeRestricted,
 		string(moderation.SubjectAccessPublic), string(moderation.SubjectAccessRestricted),
 		moderation.ActionRestore, pq.Array([]string{moderation.ActionLabel, moderation.ActionRetractLabel}))

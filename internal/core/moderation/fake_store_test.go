@@ -227,7 +227,7 @@ func (store *inMemoryModerationStore) ListActions(_ context.Context, query moder
 	for _, row := range store.listRows {
 		excluded := false
 		for _, kind := range moderation.PublicExcludedActions() {
-			excluded = excluded || (query.ExcludeLabelActions && row.Action == kind)
+			excluded = excluded || (query.ExcludeInstanceLabelActions && row.ScopeKind == moderation.ScopeInstance && row.Action == kind)
 		}
 		if !excluded {
 			rows = append(rows, row)

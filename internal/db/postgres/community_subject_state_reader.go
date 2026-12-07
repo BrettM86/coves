@@ -44,8 +44,14 @@ func (r *CommunitySubjectStateReader) ReadCommunitySubjectState(ctx context.Cont
 	switch kind {
 	case moderation.CommunitySubjectPost:
 		err = readAdmissionStatus(ctx, tx, state)
+		if err == nil {
+			err = readCommunityContentLabels(ctx, tx, state)
+		}
 	case moderation.CommunitySubjectComment:
 		err = readCommentRemoved(ctx, tx, state)
+		if err == nil {
+			err = readCommunityContentLabels(ctx, tx, state)
+		}
 	case moderation.CommunitySubjectAccount:
 		err = readInForceBan(ctx, tx, state)
 	case moderation.CommunitySubjectRoster:
@@ -90,6 +96,35 @@ func readCommentRemoved(ctx context.Context, tx *sql.Tx, state *moderation.Commu
 	`, state.CommunityDID, state.Subject).Scan(&state.CommentRemoved); err != nil {
 		return fmt.Errorf("read comment removal: %w", err)
 	}
+	return nil
+}
+
+// readCommunityContentLabels reads the values of the community's active
+// label decisions on the post or comment. Instance labels and the author's
+// self-labels are other sources and are not read here.
+func readCommunityContentLabels(ctx context.Context, tx *sql.Tx, state *moderation.CommunityState) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT value FROM moderation_decisions
+		WHERE authority_did = $1 AND scope_kind = 'community' AND scope_community_did = $1
+		  AND subject_uri = $2 AND kind = 'label' AND active
+		ORDER BY value
+	`, state.CommunityDID, state.Subject)
+	if err != nil {
+		return fmt.Errorf("read community content labels: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	labels := []string{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return fmt.Errorf("scan community content label: %w", err)
+		}
+		labels = append(labels, value)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read community content labels: %w", err)
+	}
+	state.ContentLabels = labels
 	return nil
 }
 

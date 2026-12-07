@@ -5,6 +5,8 @@ package routes_test
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,8 +17,10 @@ import (
 	"Coves/internal/api/middleware"
 	"Coves/internal/api/routes"
 	"Coves/internal/atproto/identity"
+	"Coves/internal/atproto/pds"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/posts"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
 	"Coves/internal/validation"
@@ -742,4 +746,218 @@ func TestModerationModlogContentSnapshotsAndCommentRoot(t *testing.T) {
 	entry := moderationAcceptanceObject(t, adminItems[0])
 	assert.Equal(t, map[string]any{"title": "Doxed post title", "capturedCid": "bafytest"}, entry["contentSnapshot"])
 	assert.Equal(t, map[string]any{"uri": doxedURI, "cid": "bafytest", "communityDid": f.communityDID}, entry["privateSubject"])
+}
+
+// modlogCommunityRepo is a community repo that lands every applyWrites batch
+// at one fixed head, giving each written record modlogCommunityRecordCID: the
+// PDS side of a community labelContent.
+type modlogCommunityRepo struct{ did string }
+
+const (
+	modlogCommunityHeadCID   = "bafyreihmifmlb5dqh76ngzm72fswsrc5ygjllv6jjafpnbla25jha5jxfm"
+	modlogCommunityHeadRev   = "3mcclmodlog2a"
+	modlogCommunityRecordCID = "bafyreigbtj4x7ip5legnfznufuopl4sg4knzc2cof6duas4b3q2fy6swua"
+)
+
+func (r *modlogCommunityRepo) GetRecord(_ context.Context, collection, rkey string) (*pds.RecordResponse, error) {
+	return nil, fmt.Errorf("getRecord %s/%s: %w", collection, rkey, pds.ErrNotFound)
+}
+
+func (r *modlogCommunityRepo) PutRecordWithCommit(context.Context, string, string, any, string) (*pds.RecordCommit, error) {
+	return nil, errors.New("modlog community repo: a content label writes through applyWrites")
+}
+
+func (r *modlogCommunityRepo) PutRecordGuardedByCommit(context.Context, string, string, any, string, string) (*pds.RecordCommit, error) {
+	return nil, errors.New("modlog community repo: a content label writes through applyWrites")
+}
+
+func (r *modlogCommunityRepo) ApplyWrites(_ context.Context, writes []pds.Write, _ string) (*pds.ApplyWritesResult, error) {
+	results := make([]pds.WriteResult, len(writes))
+	for i, write := range writes {
+		results[i] = pds.WriteResult{Op: write.Op}
+		if write.Op != pds.WriteOpDelete {
+			results[i].URI = "at://" + r.did + "/" + write.Collection + "/" + write.RKey
+			results[i].CID = modlogCommunityRecordCID
+		}
+	}
+	return &pds.ApplyWritesResult{CommitRev: modlogCommunityHeadRev, CommitCID: modlogCommunityHeadCID, Results: results}, nil
+}
+
+func (r *modlogCommunityRepo) GetLatestCommit(context.Context) (*pds.LatestCommit, error) {
+	return &pds.LatestCommit{CID: modlogCommunityHeadCID, Rev: modlogCommunityHeadRev}, nil
+}
+
+func (r *modlogCommunityRepo) DID() string { return r.did }
+
+// communityLabelService makes the fixture community hosted, grants
+// moderatorDID its moderator role, and builds the community action service
+// over the real stores, as cmd/server wires it, with modlogCommunityRepo as
+// the community's PDS.
+func (f *modlogFixture) communityLabelService(t *testing.T, moderatorDID string) *moderation.CommunityActionService {
+	t.Helper()
+	ctx := t.Context()
+	instanceDID := fixtures.InstanceDID()
+	require.NoError(t, postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed()).
+		UpdateCredentials(ctx, f.communityDID, "community-access-token", "community-refresh-token"))
+	roles := postgres.NewCommunityRoleRepository(f.db)
+	require.NoError(t, roles.UpsertCommunityRole(ctx, communities.CommunityRole{
+		CommunityDID: f.communityDID, SubjectDID: moderatorDID, Role: communities.RoleModerator,
+		RecordKey: communities.RoleRecordKey(moderatorDID), RecordCID: "bafyreimodlogcommunityrole",
+		RecordCreatedAt: time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC),
+	}))
+	authorizer := communities.NewRoleAuthorizer(communities.RoleAuthorizerConfig{
+		Hosted:        postgres.NewHostedCommunityQuery(f.db),
+		Removals:      postgres.NewCommunityRemovalReader(f.db, instanceDID),
+		Roles:         roles,
+		AccountBans:   postgres.NewAccountBanReader(f.db, instanceDID),
+		AccountStatus: postgres.NewAccountStatusRepository(f.db),
+		Admins:        moderation.NewAllowlistAuthority([]string{f.adminA, f.adminB}),
+		Now:           time.Now,
+	})
+	return moderation.NewCommunityActionService(moderation.CommunityActionConfig{
+		Authorizer: authorizer,
+		Store:      postgres.NewCommunityActionRepository(f.db, f.db, fixtures.ModerationOutcomeGates(t)),
+		Repos: func(_ context.Context, communityDID string) (posts.CommunityRepo, error) {
+			return &modlogCommunityRepo{did: communityDID}, nil
+		},
+		Now: time.Now, IntentTTL: time.Hour, IdempotencyTTL: 24 * time.Hour,
+		Posts:         postgres.NewCommunityPostResolver(f.db),
+		Comments:      postgres.NewCommunityCommentResolver(f.db),
+		ContentLabels: postgres.NewCommunityContentLabelResolver(f.db),
+	})
+}
+
+// The public log lists a community's community-scope label and
+// retract-label entries, from a moderator, an actorless inherited record, and
+// the system demotion and re-application of a moved comment's mark, with the
+// moderator named and the actorless entries without an actor; an
+// instance-scope label is never listed publicly.
+func TestModerationModlogListsCommunityLabelActions(t *testing.T) {
+	f := newModlogFixture(t)
+	ctx := t.Context()
+	marks := postgres.NewCommunityContentLabelRepository(f.db, fixtures.ModerationOutcomeGates(t))
+
+	// An actorless inherited label: the community's contentLabel record on
+	// comment K, indexed as the consumer indexes it.
+	inheritedURI, inheritedCID := f.comment(t)
+	outcome, err := marks.RecordContentLabel(ctx, moderation.CommunityContentLabel{
+		RepositoryDID: f.communityDID, RecordKey: communityMarkRecordKey(inheritedURI, moderation.CommunityContentLabelValueNSFW),
+		RecordCID: communityMarkRecordCID, Rev: communityMarkCreateRev, SubjectURI: inheritedURI, SubjectCID: inheritedCID,
+		Value: moderation.CommunityContentLabelValueNSFW, RecordCreatedAt: time.Date(2026, 11, 30, 12, 34, 56, 0, time.UTC),
+	})
+	require.NoError(t, err)
+	require.Equal(t, moderation.CommunityContentLabelApplied, outcome, communityMarkPrecheck)
+
+	// K re-created under a post of another community D demotes the mark with
+	// a system retract-label; re-created back under C's post re-applies it
+	// with a system label. The consumer's comment hook reconciles each move.
+	otherCommunityDID, err := fixtures.Community(ctx, f.db, testkit.UniqueIDWithPrefix(t, "logothercommunity"), "owner"+testkit.UniqueIDWithPrefix(t, "logother"))
+	require.NoError(t, err)
+	otherPostURI := fixtures.Post(t, f.db, otherCommunityDID, f.authorDID, "modlog post in another community", 0, time.Now())
+	moveComment := func(rootURI string) {
+		t.Helper()
+		_, err := f.db.ExecContext(ctx, `
+			UPDATE comments SET root_uri = $2, root_cid = $3, parent_uri = $2, parent_cid = $3 WHERE uri = $1
+		`, inheritedURI, rootURI, f.postCID)
+		require.NoError(t, err)
+		require.NoError(t, marks.ApplyHeldForComment(ctx, inheritedURI))
+	}
+	moveComment(otherPostURI)
+	moveComment(f.postURI)
+
+	// A moderator's label through the community labelContent pipeline.
+	moderatorDID := fixtures.DID(testkit.UniqueIDWithPrefix(t, "logmoderator"))
+	fixtures.User(t, f.db, testkit.UniqueIDWithPrefix(t, "logmoderator")+".test", moderatorDID)
+	moderatedURI, moderatedCID := f.comment(t)
+	_, err = f.communityLabelService(t, moderatorDID).LabelContent(ctx, moderation.CommunityLabelContentRequest{
+		ActorDID: moderatorDID, SubjectURI: moderatedURI, SubjectCID: moderatedCID,
+		LabelValue: moderation.CommunityContentLabelValueNSFW, IdempotencyKey: testkit.UniqueIDWithPrefix(t, "communitylabel"),
+	})
+	require.NoError(t, err, "precondition: the moderator's community label applies")
+
+	// An instance-scope label on a post in C.
+	instanceSubject := f.labelPost(t)
+	instanceLabelID, _ := f.label(t, instanceSubject, modlogRuleViolation, "instance label note")
+
+	type entry struct {
+		action, subject, actor, reason string
+	}
+	moderatorLabel := entry{"label", moderatedURI, moderatorDID, ""}
+	reapplied := entry{"label", inheritedURI, "", moderation.ReasonSubjectMoved}
+	demoted := entry{"retract-label", inheritedURI, "", moderation.ReasonSubjectMoved}
+	inherited := entry{"label", inheritedURI, "", ""}
+	publicEntries := func(t *testing.T, query url.Values) []entry {
+		t.Helper()
+		response := f.list(t, false, "", query)
+		require.Equal(t, http.StatusOK, response.status, "%s: %s", query.Encode(), response.body)
+		assert.NotContains(t, string(response.body), instanceLabelID, "an instance-scope label is never public")
+		assert.NotContains(t, string(response.body), instanceSubject.URI, "an instance-scope label is never public")
+		_, items := modlogPage(t, response, false)
+		entries := make([]entry, 0, len(items))
+		for _, item := range items {
+			action := modlogAction(t, item, false)
+			assert.Equal(t, map[string]any{"kind": "community", "communityDid": f.communityDID}, action["scope"], "%s", query.Encode())
+			got := entry{action: action["action"].(string), subject: moderationAcceptanceObject(t, action["subject"])["uri"].(string)}
+			if actor, ok := action["actor"]; ok {
+				got.actor = moderationAcceptanceObject(t, actor)["did"].(string)
+			}
+			if reason, ok := action["reason"]; ok {
+				got.reason = reason.(string)
+			}
+			entries = append(entries, got)
+		}
+		return entries
+	}
+	for _, test := range []struct {
+		name  string
+		query url.Values
+		want  []entry
+	}{
+		{"no filter", nil, []entry{moderatorLabel, reapplied, demoted, inherited}},
+		{"community", url.Values{"community": {f.communityDID}}, []entry{moderatorLabel, reapplied, demoted, inherited}},
+		{"community and label", url.Values{"community": {f.communityDID}, "action": {"label"}}, []entry{moderatorLabel, reapplied, inherited}},
+		{"community and retract-label", url.Values{"community": {f.communityDID}, "action": {"retract-label"}}, []entry{demoted}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, publicEntries(t, test.query))
+		})
+	}
+}
+
+// A community label entry on a post shows the post's current text only in
+// listAdminActions: the public log withholds it, because the AppView may hide
+// the post from the public (here it is pending admission).
+func TestModerationModlogWithholdsCommunityLabelTextPublicly(t *testing.T) {
+	f := newModlogFixture(t)
+	ctx := t.Context()
+	moderatorDID := fixtures.DID(testkit.UniqueIDWithPrefix(t, "logmoderator"))
+	fixtures.User(t, f.db, testkit.UniqueIDWithPrefix(t, "logmoderator")+".test", moderatorDID)
+	subject := f.labelPost(t)
+	_, err := f.db.ExecContext(ctx, `
+		INSERT INTO community_post_admissions
+			(community_did, post_uri, status, evaluated_cid, last_community_rev, last_community_op_rank, created_at, updated_at)
+		VALUES ($1, $2, 'pending', $3, '3lqqqqqqqqqq2', 1, NOW(), NOW())
+	`, f.communityDID, subject.URI, subject.CID)
+	require.NoError(t, err)
+	_, err = f.communityLabelService(t, moderatorDID).LabelContent(ctx, moderation.CommunityLabelContentRequest{
+		ActorDID: moderatorDID, SubjectURI: subject.URI, SubjectCID: subject.CID,
+		LabelValue: moderation.CommunityContentLabelValueNSFW, IdempotencyKey: testkit.UniqueIDWithPrefix(t, "communitylabel"),
+	})
+	require.NoError(t, err, "precondition: the moderator's community label on the pending post applies")
+	query := url.Values{"community": {f.communityDID}, "subject": {subject.URI}}
+
+	publicResponse := f.list(t, false, "", query)
+	require.Equal(t, http.StatusOK, publicResponse.status, "%s", publicResponse.body)
+	assert.NotContains(t, string(publicResponse.body), "indexed body", "the public log never shows a labelled post's text")
+	_, publicItems := modlogPage(t, publicResponse, false)
+	require.Len(t, publicItems, 1)
+	publicEntry := modlogAction(t, publicItems[0], false)
+	assert.Equal(t, "label", publicEntry["action"])
+	assert.NotContains(t, publicEntry, "contentSnapshot")
+
+	_, adminItems := modlogPage(t, f.list(t, true, f.tokenB, query), true)
+	require.Len(t, adminItems, 1)
+	adminEntry := moderationAcceptanceObject(t, adminItems[0])
+	assert.Equal(t, map[string]any{"title": "modlog labelled post", "text": "indexed body", "capturedCid": subject.CID},
+		adminEntry["contentSnapshot"], "listAdminActions keeps the post's current text")
 }

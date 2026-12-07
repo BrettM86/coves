@@ -37,6 +37,8 @@ type service struct {
 	appealSubject AppealSubjectReader
 	reportable    ReportableSubjectReader
 
+	communityAppeals CommunityAppealRepository
+
 	// alertSlots is a counting semaphore enforcing maxConcurrentAlerts.
 	alertSlots chan struct{}
 }

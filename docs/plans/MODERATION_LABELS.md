@@ -87,7 +87,7 @@ Community X is hosted on instance Y. Comment C in X is indexed by both Y and Cov
 
 ## Community scope
 
-Decided 2026-10-19: community decisions are records in the community's repo, not labels, and there are no per-community labelers. Every community already has a repo whose keys the Coves PDS or Tidepool holds, its records are signed by the community's identity, and the firehose Coves consumes already carries them. Records are authoritative and the `moderation_*` tables index them; labels never project community decisions. Lemmy moderators' removals and bans arrive this way through Tidepool, and Coves community moderators will write the same records. The indexed records are described in [MODERATION.md](../MODERATION.md) § Community comment removals and [POSTS.md](../POSTS.md) § 4.1 (community bans).
+Decided 2026-10-19: community decisions are records in the community's repo, not labels, and there are no per-community labelers. Every community already has a repo whose keys the Coves PDS or Tidepool holds, its records are signed by the community's identity, and the firehose Coves consumes already carries them. Records are authoritative and the `moderation_*` tables index them; labels never project community decisions. Lemmy moderators' removals and bans arrive this way through Tidepool, and Coves community moderators will write the same records. The indexed records are described in [MODERATION.md](../MODERATION.md) § Community comment removals, § Community content labels (a community's `nsfw` mark on a post or comment) and [POSTS.md](../POSTS.md) § 4.1 (community bans).
 
 ## Decisions made
 

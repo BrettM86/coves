@@ -107,7 +107,10 @@ func TestNotificationListLexicon_Contract(t *testing.T) {
 	moderatorRef, ok := viewObject.Properties["moderator"].Inner.(lexicon.SchemaRef)
 	require.True(t, ok, "moderator must reference the shared profile view")
 	require.Equal(t, "social.coves.actor.defs#profileView", moderatorRef.Ref)
-	for _, optional := range []string{"banReason", "banExpiresAt", "moderator"} {
+	labelScope, ok := viewObject.Properties["labelScope"].Inner.(lexicon.SchemaString)
+	require.True(t, ok, "labelScope must be a string")
+	require.ElementsMatch(t, []string{"instance", "community"}, labelScope.KnownValues)
+	for _, optional := range []string{"banReason", "banExpiresAt", "moderator", "labelScope"} {
 		require.NotContains(t, viewObject.Required, optional, "%s must be optional", optional)
 	}
 	root, ok := viewObject.Properties["rootPost"].Inner.(lexicon.SchemaObject)
