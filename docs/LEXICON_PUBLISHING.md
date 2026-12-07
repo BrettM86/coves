@@ -197,8 +197,9 @@ Removal and ban records written through the community moderation procedures
 carry it; instance-authority and automatic removal and ban writes leave it out.
 Role records carry it on creation, invitation accepts, both records of an
 ownership transfer and owner back-fill. `community/removal.json` was republished with
-it on 2026-12-04. `moderation/ban.json` has the field at its first publish in
-step 3e, and `community/moderator.json` at its first publish in step 6.
+it on 2026-12-04. `moderation/ban.json` and `community/moderator.json` were
+first published with it on 2026-12-06, in the moderation release (step 3) and
+the community roster release (step 6), both of which have now run.
 
 Held back, because the governance and tribunal design has not landed. Paths
 are relative to `internal/atproto/lexicon/social/coves/`, and the test fails if
@@ -265,7 +266,7 @@ DNS delegation is one TXT record per unique NSID authority, each with content
 | `_lexicon.feed.coves.social` | live |
 | `_lexicon.vote.feed.coves.social` | live |
 | `_lexicon.richtext.coves.social` | live |
-| `_lexicon.moderation.coves.social` | created in the moderation release, step 3a |
+| `_lexicon.moderation.coves.social` | live (created 2026-12-06) |
 | `_lexicon.notification.coves.social` | live (created 2026-11-05) |
 | `_lexicon.media.coves.social` | created in the media release, step 5a |
 
