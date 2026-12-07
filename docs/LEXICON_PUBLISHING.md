@@ -180,17 +180,20 @@ the post procedures `community/removePost.json` and
 ban procedures and query `community/banAccount.json`,
 `community/unbanAccount.json` and `community/listBans.json`.
 
-Additive change awaiting publication: `notification/defs.json` gained the
+Additive change, published 2026-12-06: `notification/defs.json` gained the
 `communityReport` value in `#reason` `knownValues` and the optional
 `notificationView.reportCount` (integer, minimum 1), the open report count of
 the community a `communityReport` names. It also gained the `contentLabeled`
 and `appealResolved` values in `#reason` `knownValues` and the optional
 `notificationView.appealOutcome` (string, `knownValues` `granted` and
 `denied`), the outcome an `appealResolved` reports. All are additive, so step
-4b's `--update` republish of `notification/defs.json` carries them; it has not
-run.
+4b's `--update` republish of `notification/defs.json` carries them. That
+republish ran on 2026-12-06, together with the moderation notification reasons
+and fields (`communityBanned`, `communityUnbanned`, `contentRemoved`,
+`contentRestored`, `banReason`, `banExpiresAt`) and the updated
+`community/removal.json` reason description.
 
-Additive change awaiting publication: `community/removal.json`,
+Additive change, published: `community/removal.json`,
 `moderation/ban.json` and `community/moderator.json` gained the optional
 `moderator` (string, `format: did`), the account that made the decision.
 Removal and ban records written through the community moderation procedures
