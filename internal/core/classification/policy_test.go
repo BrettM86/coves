@@ -231,3 +231,193 @@ func TestLoadPolicy_RejectsInvalidFile(t *testing.T) {
 		})
 	}
 }
+
+// TestLoadPolicy_ImageOnlyField: a question's "imageOnly": true decodes to
+// Question.ImageOnly; a question without the field is not image-only, and
+// neither is any question of the public default policy (B1).
+func TestLoadPolicy_ImageOnlyField(t *testing.T) {
+	path := writePolicyFile(t, `{
+		"version": "private-test-1",
+		"questions": [
+			{"key": "sexual_explicit", "type": "noul", "instructions": "Private explicit wording.", "imageOnly": true},
+			{"key": "sexual_minors", "type": "noul", "instructions": "Private minors wording.", "requiresImage": true, "imageOnly": true},
+			{"key": "fraud_scam", "type": "noul", "instructions": "Private fraud wording."}
+		]
+	}`)
+
+	policy, err := classification.LoadPolicy(path)
+	require.NoError(t, err)
+
+	assert.Equal(t, classification.Policy{
+		Version: "private-test-1",
+		Questions: []classification.Question{
+			{Key: "sexual_explicit", Type: "noul", Instructions: "Private explicit wording.", ImageOnly: true},
+			{Key: "sexual_minors", Type: "noul", Instructions: "Private minors wording.", RequiresImage: true, ImageOnly: true},
+			{Key: "fraud_scam", Type: "noul", Instructions: "Private fraud wording."},
+		},
+	}, policy)
+
+	defaultPolicy, err := classification.LoadPolicy("")
+	require.NoError(t, err)
+	for _, question := range defaultPolicy.Questions {
+		assert.False(t, question.ImageOnly, "default question %s is image-only", question.Key)
+	}
+}
+
+// TestLoadPolicy_ImageOnlyValidation: a policy with an image-only question
+// must make every question that requires an image image-only too, or that
+// question would never be asked of a post with images; otherwise imageOnly
+// is allowed on any question of any type (B2). A rejection names the
+// question and never quotes the file's wording.
+func TestLoadPolicy_ImageOnlyValidation(t *testing.T) {
+	const privateWording = "SENTINEL-PRIVATE-WORDING"
+	tests := []struct {
+		name    string
+		content string
+		// wantError is empty for an accepted policy; wantImageOnly then maps
+		// each question key to its decoded ImageOnly.
+		wantError     string
+		wantImageOnly map[string]bool
+	}{
+		{
+			name: "image-only question while a requiresImage question is not image-only",
+			content: `{"version": "private-test-1", "questions": [
+				{"key": "sexual_explicit", "type": "noul", "instructions": "` + privateWording + ` explicit.", "imageOnly": true},
+				{"key": "sexual_minors", "type": "noul", "instructions": "` + privateWording + ` minors.", "requiresImage": true},
+				{"key": "fraud_scam", "type": "noul", "instructions": "` + privateWording + ` fraud."}
+			]}`,
+			wantError: "sexual_minors",
+		},
+		{
+			name: "image-only on a requiresImage question and on a question that does not require an image",
+			content: `{"version": "private-test-1", "questions": [
+				{"key": "sexual_explicit", "type": "noul", "instructions": "` + privateWording + ` explicit.", "imageOnly": true},
+				{"key": "sexual_minors", "type": "noul", "instructions": "` + privateWording + ` minors.", "requiresImage": true, "imageOnly": true},
+				{"key": "fraud_scam", "type": "noul", "instructions": "` + privateWording + ` fraud."}
+			]}`,
+			wantImageOnly: map[string]bool{"sexual_explicit": true, "sexual_minors": true, "fraud_scam": false},
+		},
+		{
+			name: "image-only on a question whose type is not noul",
+			content: `{"version": "private-test-1", "questions": [
+				{"key": "nudity_level", "type": "ordinal", "instructions": "` + privateWording + ` nudity.", "imageOnly": true},
+				{"key": "fraud_scam", "type": "noul", "instructions": "` + privateWording + ` fraud."}
+			]}`,
+			wantImageOnly: map[string]bool{"nudity_level": true, "fraud_scam": false},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := writePolicyFile(t, test.content)
+
+			policy, err := classification.LoadPolicy(path)
+
+			if test.wantError == "" {
+				require.NoError(t, err)
+				imageOnly := map[string]bool{}
+				for _, question := range policy.Questions {
+					imageOnly[question.Key] = question.ImageOnly
+				}
+				assert.Equal(t, test.wantImageOnly, imageOnly)
+				return
+			}
+			require.Error(t, err, "the policy must be refused")
+			message := strings.ReplaceAll(err.Error(), path, "<path>")
+			assert.Contains(t, message, test.wantError)
+			assert.NotContains(t, err.Error(), privateWording, "the error must not quote the file's wording")
+		})
+	}
+}
+
+// TestLoadPolicy_TextScope: a question's textScope is "imagePosts" or
+// "postsAndComments" and decodes to its constant; a question without it
+// decodes to the zero value. Any other value, a textScope on a question that
+// is image-only or requires an image, and a textScope in a policy with no
+// image-only question are refused, the error naming the policy version and
+// the question key and never quoting the question's instructions.
+func TestLoadPolicy_TextScope(t *testing.T) {
+	const (
+		privateWording = "SENTINEL-TEXTSCOPE-WORDING"
+		version        = "vtsq-private-41"
+		scopedKey      = "kq_scoped_minors"
+	)
+	// policyWith returns a policy file with an image-only question, an
+	// unscoped question and scopedKey carrying scopedFields (the JSON members
+	// after its instructions, each with a leading comma).
+	policyWith := func(scopedFields string) string {
+		return `{"version": "` + version + `", "questions": [
+			{"key": "kq_picture", "type": "noul", "instructions": "` + privateWording + ` picture.", "imageOnly": true},
+			{"key": "kq_plain", "type": "noul", "instructions": "` + privateWording + ` plain."},
+			{"key": "` + scopedKey + `", "type": "noul", "instructions": "` + privateWording + ` scoped."` + scopedFields + `}
+		]}`
+	}
+
+	t.Run("accepted", func(t *testing.T) {
+		for _, test := range []struct {
+			name          string
+			content       string
+			wantTextScope map[string]classification.TextScope
+		}{
+			{
+				name:    "imagePosts",
+				content: policyWith(`, "textScope": "imagePosts"`),
+				wantTextScope: map[string]classification.TextScope{
+					"kq_picture": "", "kq_plain": "", scopedKey: classification.TextScopeImagePosts,
+				},
+			},
+			{
+				name:    "postsAndComments",
+				content: policyWith(`, "textScope": "postsAndComments"`),
+				wantTextScope: map[string]classification.TextScope{
+					"kq_picture": "", "kq_plain": "", scopedKey: classification.TextScopePostsAndComments,
+				},
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				policy, err := classification.LoadPolicy(writePolicyFile(t, test.content))
+				require.NoError(t, err)
+
+				textScope := map[string]classification.TextScope{}
+				for _, question := range policy.Questions {
+					textScope[question.Key] = question.TextScope
+				}
+				assert.Equal(t, test.wantTextScope, textScope)
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		for _, test := range []struct {
+			name    string
+			content string
+		}{
+			{name: "empty string", content: policyWith(`, "textScope": ""`)},
+			{name: "unknown value", content: policyWith(`, "textScope": "allText"`)},
+			{name: "boolean", content: policyWith(`, "textScope": true`)},
+			{name: "null", content: policyWith(`, "textScope": null`)},
+			{name: "number", content: policyWith(`, "textScope": 1`)},
+			{name: "with imageOnly", content: policyWith(`, "textScope": "imagePosts", "imageOnly": true`)},
+			{name: "with requiresImage and imageOnly", content: policyWith(`, "textScope": "postsAndComments", "requiresImage": true, "imageOnly": true`)},
+			{name: "with requiresImage alone", content: policyWith(`, "textScope": "imagePosts", "requiresImage": true`)},
+			{
+				name: "policy without an image-only question",
+				content: `{"version": "` + version + `", "questions": [
+					{"key": "kq_plain", "type": "noul", "instructions": "` + privateWording + ` plain."},
+					{"key": "` + scopedKey + `", "type": "noul", "instructions": "` + privateWording + ` scoped.", "textScope": "imagePosts"}
+				]}`,
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				path := writePolicyFile(t, test.content)
+
+				_, err := classification.LoadPolicy(path)
+
+				require.Error(t, err, "the policy must be refused")
+				message := strings.ReplaceAll(err.Error(), path, "<path>")
+				assert.Contains(t, message, version, "the error names the policy version")
+				assert.Contains(t, message, scopedKey, "the error names the question key")
+				assert.NotContains(t, message, privateWording, "the error must not quote the question's instructions")
+			})
+		}
+	})
+}

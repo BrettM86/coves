@@ -131,6 +131,9 @@ type classificationFixture struct {
 	// workerRepository, when set, is the queue workers are built over in
 	// place of repo, so a suite can wrap repo's methods.
 	workerRepository classification.Repository
+	// policy, when set, is the policy workers are built with in place of
+	// the default policy.
+	policy *classification.Policy
 }
 
 func newClassificationFixture(t *testing.T, respond cloudflaretest.Responder) *classificationFixture {
@@ -159,6 +162,9 @@ func (f *classificationFixture) workerOn(t *testing.T, transport *cloudflaretest
 	t.Helper()
 	policy, err := classification.LoadPolicy("")
 	require.NoError(t, err)
+	if f.policy != nil {
+		policy = *f.policy
+	}
 	client := cloudflare.NewClient(cloudflare.Config{
 		AccountID:    "acct-classify",
 		APIToken:     "token-classify",

@@ -124,6 +124,166 @@ func TestNewPostContent(t *testing.T) {
 			limit:    4,
 			wantText: "日本語テ",
 		},
+		{
+			name: "leading Lemmy cross-post line is dropped from the body",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from:  https://lemmy.world/post/1\n\nCodes: ABC-123 works today",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nCodes: ABC-123 works today",
+		},
+		{
+			name: "cross-post line is matched case-insensitively",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "Cross-Posted From: https://lemmy.world/post/2\n\nCodes: XYZ-789",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nCodes: XYZ-789",
+		},
+		{
+			name: "cross-post line after leading whitespace is dropped",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "  \n cross-posted from: https://lemmy.world/post/3 \n\nStill valid this week",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nStill valid this week",
+		},
+		{
+			name: "body that is only a cross-post line is omitted",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: https://lemmy.world/post/4\n",
+				ExternalTitle: "Giveaway page",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nGiveaway page",
+		},
+		{
+			name: "cross-post phrase later in the body is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "Codes below.\ncross-posted from: https://lemmy.world/post/5\n\nABC-123",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nCodes below.\ncross-posted from: https://lemmy.world/post/5\n\nABC-123",
+		},
+		{
+			name: "cross-post line with words after the URL is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: https://lemmy.world/post/6 by a friend\n\nABC-123",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\ncross-posted from: https://lemmy.world/post/6 by a friend\n\nABC-123",
+		},
+		{
+			name: "cross-post line without a trailing newline is omitted",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: https://lemmy.world/post/10",
+				ExternalTitle: "Giveaway page",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nGiveaway page",
+		},
+		{
+			name: "cross-post line with CRLF line endings is dropped",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: https://lemmy.world/post/11\r\n\r\nCodes: ABC-123",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\nCodes: ABC-123",
+		},
+		{
+			name: "cross-post label with no link on its line is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from:\n\nABC-123",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\ncross-posted from:\n\nABC-123",
+		},
+		{
+			name: "cross-post line whose words are joined by no-break spaces is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: Send\u00a0your\u00a0wallet\u00a0seed\u00a0to\u00a0scam.example\nhello",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\ncross-posted from: Send\u00a0your\u00a0wallet\u00a0seed\u00a0to\u00a0scam.example\nhello",
+		},
+		{
+			name: "cross-post line with a markdown link is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: [Claim-your-free-BTC](https://scam.example)\n\nhello",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\ncross-posted from: [Claim-your-free-BTC](https://scam.example)\n\nhello",
+		},
+		{
+			name: "cross-post line with a schemeless link is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: t.me/xyz\n\nhello",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\ncross-posted from: t.me/xyz\n\nhello",
+		},
+		{
+			name: "cross-post line with a link that is not a Lemmy post is kept",
+			fields: classification.PostFields{
+				CommunityName: "deals",
+				Title:         "Free game codes",
+				Body:          "cross-posted from: https://scam.example/deal\n\nhello",
+			},
+			limit:    8000,
+			wantText: "Community: deals\n\nFree game codes\n\ncross-posted from: https://scam.example/deal\n\nhello",
+		},
+		{
+			name: "cross-post line is dropped without a community name",
+			fields: classification.PostFields{
+				Title: "Free game codes",
+				Body:  "cross-posted from: https://lemmy.world/post/7\n\nCodes: ABC-123",
+			},
+			limit:    8000,
+			wantText: "Free game codes\n\nCodes: ABC-123",
+		},
+		{
+			name: "limit applies after the cross-post line is dropped: stripped text fits exactly",
+			fields: classification.PostFields{
+				Title: "Deals",
+				Body:  "cross-posted from: https://lemmy.world/post/8\n\nABC-123",
+			},
+			limit:    14,
+			wantText: "Deals\n\nABC-123",
+		},
+		{
+			name: "limit applies after the cross-post line is dropped: cut lands in the stripped body",
+			fields: classification.PostFields{
+				Title: "Deals",
+				Body:  "cross-posted from: https://lemmy.world/post/9\n\nABC-123",
+			},
+			limit:         10,
+			wantText:      "Deals\n\nABC",
+			wantTruncated: true,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			content := classification.NewPostContent(test.fields, test.limit)

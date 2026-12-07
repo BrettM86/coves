@@ -308,15 +308,35 @@ type subject struct {
 
 // process takes one claimed job to its next state. The subject's images go
 // out in batches of at most MaxImagesPerRequest, one request each, every one
-// carrying the subject's text; a subject without images, or whose images
-// cannot be fetched because the worker has no image fetcher, is one
-// text-only request. A later batch none of whose images could be fetched
+// carrying the subject's text; a subject without images, or one that is not
+// split and whose images cannot be fetched because the worker has no image
+// fetcher, is one text-only request. A later batch none of whose images could be fetched
 // sends no request, since its text is already answered; its images count
 // skipped. Completed batches, skipped-only ones included, are stored as they
 // finish, so a run stopped by the cap, a failed request or the cycle deadline
 // continues at the first unfinished batch. The subject is checked before the
 // first batch and again after each batch's image fetches; after the
 // last batch the result is the per-question maximum across them.
+//
+// A post with images is split whenever the policy has an image-only question,
+// with or without an image fetcher: each image batch's request carries its
+// images without the post's text and asks only the image-only questions, and
+// an image batch none of whose images could be fetched sends no request and
+// is stored skipped-only. One more batch, at the index after the image
+// batches, is a text-only request to the text model asking the questions that
+// are neither image-only nor require an image; when no image batch of the job
+// sent an image it also asks the image-only questions that need no image, so
+// such a post is scored like a text-only one. When this run processed an image
+// batch, the post is checked again before the text batch and the text request
+// carries its reloaded content. A text batch with no question to ask sends
+// nothing and stores nothing.
+//
+// A question's textScope limits where it is asked (see unsplitQuestions and
+// splitTextQuestions): "imagePosts" only on a split post's text batch,
+// "postsAndComments" also on every request of a post that is not split and of
+// a comment. A comment is never split, so each of its requests, with or
+// without images, carries its text and asks the "postsAndComments" questions.
+// Neither is asked of a community or on a split post's image batches.
 func (w *Worker) process(ctx context.Context, job ClaimedJob) error {
 	current, err := w.loadSubject(ctx, &job)
 	if err != nil {
@@ -337,9 +357,10 @@ func (w *Worker) process(ctx context.Context, job ClaimedJob) error {
 		answered = true
 	}
 
+	split := job.SubjectKind == SubjectKindPost && len(current.imageRefs) > 0 && w.policy.hasImageOnly()
 	batches := ImageBatches(current.imageRefs)
 	unsendable := 0
-	if w.imageFetcher == nil {
+	if w.imageFetcher == nil && !split {
 		// No image can be sent: every unfinished batch would be the same
 		// text-only request, so the subject is one text batch.
 		for index, refs := range batches {
@@ -354,25 +375,130 @@ func (w *Worker) process(ctx context.Context, job ClaimedJob) error {
 		}
 	}
 
+	questions := unsplitQuestions(w.policy, job.SubjectKind)
+	if split {
+		questions = imageOnlyQuestions(w.policy)
+	}
+	// run sends one batch and adds it to progress, reporting whether the job
+	// goes on to its next batch.
+	run := func(request batchRequest, textAnswered bool) (bool, error) {
+		batch, stored, err := w.classifyBatch(ctx, job, request, current.content, textAnswered)
+		var failed *requestFailedError
+		if errors.As(err, &failed) {
+			return false, w.handleRequestFailure(ctx, job, current, progress, failed.modelID, failed.err)
+		}
+		if err != nil || !stored {
+			return false, err
+		}
+		progress = append(progress, batch)
+		return true, nil
+	}
+	ranImageBatch := false
 	for index, refs := range batches {
 		if finished[index] {
 			continue
 		}
-		batch, stored, err := w.classifyBatch(ctx, job, index, refs, current.content, answered)
-		var failed *requestFailedError
-		if errors.As(err, &failed) {
-			return w.handleRequestFailure(ctx, job, current, progress, failed.modelID, failed.err)
-		}
-		if err != nil || !stored {
+		next, err := run(batchRequest{index: index, refs: refs, questions: questions, withoutText: split}, answered)
+		if !next {
 			return err
 		}
-		progress = append(progress, batch)
 		answered = true
+		ranImageBatch = true
+	}
+	if split && !finished[len(batches)] {
+		if textQuestions := splitTextQuestions(w.policy, progress); len(textQuestions) > 0 {
+			if ranImageBatch {
+				if ctx.Err() != nil {
+					// The last image request may have outlived the run; the
+					// claim is given back with the stored batches kept.
+					return w.releaseClaim(ctx, job)
+				}
+				// The image batches took time in which the post may have
+				// changed.
+				if current, err = w.loadSubject(ctx, &job); err != nil {
+					return err
+				}
+				if settled, err := w.settleUnclassifiable(ctx, job, current); settled {
+					return err
+				}
+			}
+			next, err := run(batchRequest{index: len(batches), questions: textQuestions}, false)
+			if !next {
+				return err
+			}
+		}
 	}
 	if unsendable > 0 {
 		progress = append(progress, BatchProgress{ImagesSkipped: unsendable})
 	}
 	return w.storeResult(ctx, job, current, progress)
+}
+
+// imageOnlyQuestions are the policy's image-only questions, in policy order:
+// what a split post's image batches ask.
+func imageOnlyQuestions(policy Policy) []Question {
+	questions := make([]Question, 0, len(policy.Questions))
+	for _, question := range policy.Questions {
+		if question.ImageOnly {
+			questions = append(questions, question)
+		}
+	}
+	return questions
+}
+
+// unsplitQuestions are what a subject that is not split asks, in policy
+// order: every question except those with a textScope "imagePosts", which
+// only a split post's text batch asks, and those with a textScope
+// "postsAndComments" unless the subject is a post or a comment. decodePolicy refuses a textScope in a policy
+// with no image-only question, so a policy that does not split asks every
+// question.
+func unsplitQuestions(policy Policy, kind SubjectKind) []Question {
+	questions := make([]Question, 0, len(policy.Questions))
+	for _, question := range policy.Questions {
+		switch question.TextScope {
+		case TextScopeImagePosts:
+			continue
+		case TextScopePostsAndComments:
+			if kind != SubjectKindPost && kind != SubjectKindComment {
+				continue
+			}
+		}
+		questions = append(questions, question)
+	}
+	return questions
+}
+
+// splitTextQuestions are what a split post's text batch asks, in policy
+// order: every question that is neither image-only nor requires an image,
+// those with either textScope included, and, when no batch in progress sent
+// an image, the image-only questions that need no image.
+func splitTextQuestions(policy Policy, progress []BatchProgress) []Question {
+	imageSent := false
+	for _, batch := range progress {
+		if batch.ImagesSent > 0 {
+			imageSent = true
+		}
+	}
+	questions := make([]Question, 0, len(policy.Questions))
+	for _, question := range policy.Questions {
+		if question.RequiresImage || (question.ImageOnly && imageSent) {
+			continue
+		}
+		questions = append(questions, question)
+	}
+	return questions
+}
+
+// batchRequest is one batch of a job: its index, its image refs, and the
+// questions its request asks, less those that require an image when the
+// request carries none. withoutText marks a split post's image batch, whose
+// request carries the images without the subject's text and which, with no
+// fetched image, is stored skipped-only.
+type batchRequest struct {
+	index       int
+	refs        []ImageRef
+	questions   []Question
+	withoutText bool
 }
 
 // settleUnclassifiable ends or defers a job whose subject may not be
@@ -411,20 +537,24 @@ func (w *Worker) closeSuperseded(ctx context.Context, job ClaimedJob) error {
 
 // classifyBatch fetches one batch's images, then sends its request and
 // stores its progress, reporting whether the batch is done. Images that
-// cannot be fetched are counted skipped; a batch with no fetched image is a
-// text-only request to the text model, without the questions that require an
-// image, or, when answered reports the text
-// already answered, no request at all: the batch is stored with only its
-// skipped count, no model and no answer, so a later run does not fetch it
-// again. A batch with image refs reloads and checks the subject after the
-// fetches, before its request or its skipped-only store. No
-// request is started with less than RequestTimeout left before the run's
-// deadline, and the fetches are bounded so that much is left (fetchContext). The clock is read for this batch, so its request is counted on
-// the UTC day it is sent. A false report with a nil error means the job is
-// done with for this run: given back by the cycle deadline, settled by the
-// subject check, failed and recorded, or ended while the request was in
-// flight.
-func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, index int, refs []ImageRef, content Content, answered bool) (BatchProgress, bool, error) {
+// cannot be fetched are counted skipped. A batch with a fetched image is a
+// request to the image model asking the batch's questions, carrying the
+// subject's text unless the batch is withoutText (a split post's image
+// batch). A batch with no fetched image is a text-only request to the text
+// model, asking the batch's questions less those that require an image, or,
+// when answered reports the text already answered, the batch is
+// withoutText, or no question is left to ask, no request at all: the batch is stored with only its skipped
+// count, no model and no answer, so a later run does not fetch it again. A
+// batch with image refs reloads and checks the subject after the fetches,
+// before its request or its skipped-only store. No request is started with
+// less than RequestTimeout left before the run's deadline, and the fetches
+// are bounded so that much is left (fetchContext). The clock is read for this
+// batch, so its request is counted on the UTC day it is sent. A false report
+// with a nil error means the job is done with for this run: given back by the
+// cycle deadline, settled by the subject check, failed and recorded, or ended
+// while the request was in flight.
+func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, request batchRequest, content Content, answered bool) (BatchProgress, bool, error) {
+	index, refs := request.index, request.refs
 	if ctx.Err() != nil {
 		// The previous batch's request may have outlived the run; the claim
 		// is given back with the stored batches kept.
@@ -452,9 +582,25 @@ func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, index int, r
 		}
 		content = current.content
 	}
-	if len(images) == 0 && answered {
-		// The text is already answered, so the batch sends no request; it is
-		// stored so a run cut off at a later batch does not fetch it again.
+	questions := request.questions
+	if len(images) == 0 {
+		// A request without an image is not asked the questions that
+		// require one, so a text-only result has no score for them.
+		questions = make([]Question, 0, len(request.questions))
+		for _, question := range request.questions {
+			if !question.RequiresImage {
+				questions = append(questions, question)
+			}
+		}
+	}
+	// A loaded policy always has questions (decodePolicy); only a policy
+	// with some whose filters leave this batch none has nothing to ask.
+	nothingToAsk := len(questions) == 0 && len(w.policy.Questions) > 0
+	if len(images) == 0 && (answered || request.withoutText || nothingToAsk) {
+		// The text is already answered, is answered by the text batch, or has
+		// no question to ask, so the batch sends no request and reserves
+		// nothing; it is stored so a run cut off at a later batch does not
+		// fetch it again.
 		batch := BatchProgress{Index: index, Probabilities: map[string]float64{}, ImagesSkipped: skipped}
 		stored, err := w.repo.StoreBatchProgress(ctx, job.ID, batch, w.now())
 		if err != nil {
@@ -497,16 +643,8 @@ func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, index int, r
 	}
 
 	content.Images = images
-	questions := w.policy.Questions
-	if len(images) == 0 {
-		// A request without an image is not asked the questions that
-		// require one, so a text-only result has no score for them.
-		questions = make([]Question, 0, len(w.policy.Questions))
-		for _, question := range w.policy.Questions {
-			if !question.RequiresImage {
-				questions = append(questions, question)
-			}
-		}
+	if request.withoutText {
+		content.Text, content.TextTruncated = "", false
 	}
 	answer, err := w.classifier.Classify(ctx, content, questions)
 	if err != nil {
