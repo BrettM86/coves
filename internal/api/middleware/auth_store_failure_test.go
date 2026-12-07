@@ -63,7 +63,7 @@ func TestAuthenticationStoreFailureIsNotSessionExpiration(t *testing.T) {
 					assert.Less(t, response.Code, 600)
 					assert.False(t, called, "storage outage must not silently run an authenticated request as guest")
 					assert.NotContains(t, response.Body.String(), failure.Error(), "internal infrastructure detail must not leak")
-					for _, fragment := range []string{"[AUTH_ERROR] type=session_store_failure", "method=GET", "path=/api/me", "did=did:plc:storefailure", "session_id=browser", failure.Error()} {
+					for _, fragment := range []string{"[AUTH_ERROR] type=session_store_failure", "method=GET", "path=/api/me", "did=did:plc:storefailure", failure.Error()} {
 						assert.Contains(t, logged.String(), fragment, "storage outage must be logged server-side")
 					}
 				} else if mode == "optional" {

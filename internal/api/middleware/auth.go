@@ -118,8 +118,8 @@ func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Authenticate using sealed token
 		sealedSession, err := m.unsealer.UnsealSession(token)
 		if err != nil {
-			log.Printf("[AUTH_FAILURE] type=unseal_failed ip=%s method=%s path=%s error=%v",
-				r.RemoteAddr, r.Method, r.URL.Path, err)
+			log.Printf("[AUTH_FAILURE] type=unseal_failed method=%s path=%s error=%v",
+				r.Method, r.URL.Path, err)
 			writeAuthError(w, "Invalid or expired token")
 			return
 		}
@@ -127,8 +127,8 @@ func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Parse DID
 		did, err := syntax.ParseDID(sealedSession.DID)
 		if err != nil {
-			log.Printf("[AUTH_FAILURE] type=invalid_did ip=%s method=%s path=%s did=%s error=%v",
-				r.RemoteAddr, r.Method, r.URL.Path, sealedSession.DID, err)
+			log.Printf("[AUTH_FAILURE] type=invalid_did method=%s path=%s did=%s error=%v",
+				r.Method, r.URL.Path, sealedSession.DID, err)
 			writeAuthError(w, "Invalid DID in token")
 			return
 		}
@@ -136,26 +136,23 @@ func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Load full OAuth session from database
 		session, err := m.store.GetSession(r.Context(), did, sealedSession.SessionID)
 		if err != nil && !errors.Is(err, oauth.ErrSessionNotFound) {
-			writeSessionStoreError(w, r, sealedSession.DID, sealedSession.SessionID, err)
+			writeSessionStoreError(w, r, sealedSession.DID, err)
 			return
 		}
 		if err != nil {
-			log.Printf("[AUTH_FAILURE] type=session_not_found ip=%s method=%s path=%s did=%s session_id=%s error=%v",
-				r.RemoteAddr, r.Method, r.URL.Path, sealedSession.DID, sealedSession.SessionID, err)
+			log.Printf("[AUTH_FAILURE] type=session_not_found method=%s path=%s did=%s error=%v",
+				r.Method, r.URL.Path, sealedSession.DID, err)
 			writeAuthError(w, "Session not found or expired")
 			return
 		}
 
 		// Verify session DID matches token DID
 		if session.AccountDID.String() != sealedSession.DID {
-			log.Printf("[AUTH_FAILURE] type=did_mismatch ip=%s method=%s path=%s token_did=%s session_did=%s",
-				r.RemoteAddr, r.Method, r.URL.Path, sealedSession.DID, session.AccountDID.String())
+			log.Printf("[AUTH_FAILURE] type=did_mismatch method=%s path=%s token_did=%s session_did=%s",
+				r.Method, r.URL.Path, sealedSession.DID, session.AccountDID.String())
 			writeAuthError(w, "Session DID mismatch")
 			return
 		}
-
-		log.Printf("[AUTH_SUCCESS] ip=%s method=%s path=%s did=%s session_id=%s",
-			r.RemoteAddr, r.Method, r.URL.Path, sealedSession.DID, sealedSession.SessionID)
 
 		// Inject user info and session into context
 		ctx := context.WithValue(r.Context(), UserDIDKey, sealedSession.DID)
@@ -224,7 +221,7 @@ func (m *OAuthAuthMiddleware) OptionalAuth(next http.Handler) http.Handler {
 		// Load full OAuth session from database
 		session, err := m.store.GetSession(r.Context(), did, sealedSession.SessionID)
 		if err != nil && !errors.Is(err, oauth.ErrSessionNotFound) {
-			writeSessionStoreError(w, r, sealedSession.DID, sealedSession.SessionID, err)
+			writeSessionStoreError(w, r, sealedSession.DID, err)
 			return
 		}
 		if err != nil {
@@ -257,8 +254,8 @@ func GetUserDID(r *http.Request) string {
 	if !ok && val != nil {
 		// SECURITY: Type assertion failed but value exists - this should never happen
 		// Log as error since this could indicate context value corruption
-		log.Printf("[AUTH_ERROR] GetUserDID: type assertion failed, expected string, got %T (value: %v)",
-			val, val)
+		log.Printf("[AUTH_ERROR] GetUserDID: type assertion failed, expected string, got %T",
+			val)
 	}
 	return did
 }
@@ -272,8 +269,8 @@ func GetAuthenticatedDID(ctx context.Context) string {
 	if !ok && val != nil {
 		// SECURITY: Type assertion failed but value exists - this should never happen
 		// Log as error since this could indicate context value corruption
-		log.Printf("[AUTH_ERROR] GetAuthenticatedDID: type assertion failed, expected string, got %T (value: %v)",
-			val, val)
+		log.Printf("[AUTH_ERROR] GetAuthenticatedDID: type assertion failed, expected string, got %T",
+			val)
 	}
 	return did
 }
@@ -301,8 +298,8 @@ func GetUserAccessToken(r *http.Request) string {
 	if !ok && val != nil {
 		// SECURITY: Type assertion failed but value exists - this should never happen
 		// Log as error since this could indicate context value corruption
-		log.Printf("[AUTH_ERROR] GetUserAccessToken: type assertion failed, expected string, got %T (value: %v)",
-			val, val)
+		log.Printf("[AUTH_ERROR] GetUserAccessToken: type assertion failed, expected string, got %T",
+			val)
 	}
 	return token
 }
@@ -359,23 +356,23 @@ func writeAuthError(w http.ResponseWriter, message string) {
 		"error":   "AuthenticationRequired",
 		"message": message,
 	}); err != nil {
-		log.Printf("Failed to write auth error response: %v", err)
+		log.Print("Failed to write auth error response")
 	}
 }
 
 // Storage outages must preserve authentication rather than sign the user out
 // or silently serve a viewer-specific request as a guest. The wrapped store
 // error carries no credentials; the response body stays generic.
-func writeSessionStoreError(w http.ResponseWriter, r *http.Request, did, sessionID string, err error) {
-	log.Printf("[AUTH_ERROR] type=session_store_failure ip=%s method=%s path=%s did=%s session_id=%s error=%v",
-		r.RemoteAddr, r.Method, r.URL.Path, did, sessionID, err)
+func writeSessionStoreError(w http.ResponseWriter, r *http.Request, did string, err error) {
+	log.Printf("[AUTH_ERROR] type=session_store_failure method=%s path=%s did=%s error=%v",
+		r.Method, r.URL.Path, did, err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	if err := json.NewEncoder(w).Encode(map[string]string{
 		"error":   "ServiceUnavailable",
 		"message": "Session lookup temporarily unavailable",
 	}); err != nil {
-		log.Printf("Failed to write session lookup error response: %v", err)
+		log.Print("Failed to write session lookup error response")
 	}
 }
 
@@ -394,15 +391,15 @@ func isAggregatorReauthRequired(err error) bool {
 // writeTokenRefreshUnavailable answers a transient refresh failure with a
 // retryable 503, in the same generic style as writeSessionStoreError.
 func writeTokenRefreshUnavailable(w http.ResponseWriter, r *http.Request, aggregatorDID string, err error) {
-	log.Printf("[AUTH_ERROR] type=token_refresh_unavailable ip=%s method=%s path=%s did=%s error=%v",
-		r.RemoteAddr, r.Method, r.URL.Path, aggregatorDID, err)
+	log.Printf("[AUTH_ERROR] type=token_refresh_unavailable method=%s path=%s did=%s error=%v",
+		r.Method, r.URL.Path, aggregatorDID, err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	if err := json.NewEncoder(w).Encode(map[string]string{
 		"error":   "ServiceUnavailable",
 		"message": "OAuth token refresh temporarily unavailable",
 	}); err != nil {
-		log.Printf("Failed to write token refresh error response: %v", err)
+		log.Print("Failed to write token refresh error response")
 	}
 }
 
@@ -454,7 +451,6 @@ func (m *DualAuthMiddleware) WithAPIKeyValidator(validator APIKeyValidator) *Dua
 func (m *DualAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var token string
-		var tokenSource string
 
 		// Try Authorization header first (for mobile/API clients and service auth)
 		authHeader := r.Header.Get("Authorization")
@@ -465,14 +461,12 @@ func (m *DualAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 				writeAuthError(w, "Invalid Authorization header format. Expected: Bearer <token>")
 				return
 			}
-			tokenSource = "header"
 		}
 
 		// If no header, try session cookie (for web clients - OAuth only)
 		if token == "" {
 			if cookie, err := r.Cookie("coves_session"); err == nil {
 				token = cookie.Value
-				tokenSource = "cookie"
 			}
 		}
 
@@ -481,9 +475,6 @@ func (m *DualAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 			writeAuthError(w, "Missing authentication")
 			return
 		}
-
-		log.Printf("[AUTH_TRACE] ip=%s method=%s path=%s token_source=%s",
-			r.RemoteAddr, r.Method, r.URL.Path, tokenSource)
 
 		// Check for API key first (before JWT/OAuth routing)
 		// API keys start with "ckapi_" prefix
@@ -509,8 +500,8 @@ func (m *DualAuthMiddleware) handleServiceAuth(w http.ResponseWriter, r *http.Re
 	// This is intentional - we want aggregators to authenticate globally, not per-endpoint.
 	did, err := m.serviceValidator.Validate(r.Context(), token, nil)
 	if err != nil {
-		log.Printf("[AUTH_FAILURE] type=service_jwt_invalid ip=%s method=%s path=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, err)
+		log.Printf("[AUTH_FAILURE] type=service_jwt_invalid method=%s path=%s error=%v",
+			r.Method, r.URL.Path, err)
 		writeAuthError(w, "Invalid or expired service JWT")
 		return
 	}
@@ -521,21 +512,18 @@ func (m *DualAuthMiddleware) handleServiceAuth(w http.ResponseWriter, r *http.Re
 	// Verify this DID is a registered aggregator
 	isAggregator, err := m.aggregatorChecker.IsAggregator(r.Context(), didStr)
 	if err != nil {
-		log.Printf("[AUTH_FAILURE] type=aggregator_check_failed ip=%s method=%s path=%s did=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, didStr, err)
+		log.Printf("[AUTH_FAILURE] type=aggregator_check_failed method=%s path=%s did=%s error=%v",
+			r.Method, r.URL.Path, didStr, err)
 		writeAuthError(w, "Failed to verify aggregator status")
 		return
 	}
 
 	if !isAggregator {
-		log.Printf("[AUTH_FAILURE] type=not_aggregator ip=%s method=%s path=%s did=%s",
-			r.RemoteAddr, r.Method, r.URL.Path, didStr)
+		log.Printf("[AUTH_FAILURE] type=not_aggregator method=%s path=%s did=%s",
+			r.Method, r.URL.Path, didStr)
 		writeAuthError(w, "Not a registered aggregator")
 		return
 	}
-
-	log.Printf("[AUTH_SUCCESS] type=service_jwt ip=%s method=%s path=%s did=%s",
-		r.RemoteAddr, r.Method, r.URL.Path, didStr)
 
 	// Inject DID and auth method into context
 	ctx := context.WithValue(r.Context(), UserDIDKey, didStr)
@@ -550,8 +538,8 @@ func (m *DualAuthMiddleware) handleServiceAuth(w http.ResponseWriter, r *http.Re
 func (m *DualAuthMiddleware) handleAPIKeyAuth(w http.ResponseWriter, r *http.Request, next http.Handler, token string) {
 	// Check if API key validation is enabled
 	if m.apiKeyValidator == nil {
-		log.Printf("[AUTH_FAILURE] type=api_key_disabled ip=%s method=%s path=%s",
-			r.RemoteAddr, r.Method, r.URL.Path)
+		log.Printf("[AUTH_FAILURE] type=api_key_disabled method=%s path=%s",
+			r.Method, r.URL.Path)
 		writeAuthError(w, "API key authentication is not enabled")
 		return
 	}
@@ -559,8 +547,8 @@ func (m *DualAuthMiddleware) handleAPIKeyAuth(w http.ResponseWriter, r *http.Req
 	// Validate the API key
 	aggregatorDID, err := m.apiKeyValidator.ValidateKey(r.Context(), token)
 	if err != nil {
-		log.Printf("[AUTH_FAILURE] type=api_key_invalid ip=%s method=%s path=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, err)
+		log.Printf("[AUTH_FAILURE] type=api_key_invalid method=%s path=%s error=%v",
+			r.Method, r.URL.Path, err)
 		writeAuthError(w, "Invalid or revoked API key")
 		return
 	}
@@ -571,15 +559,12 @@ func (m *DualAuthMiddleware) handleAPIKeyAuth(w http.ResponseWriter, r *http.Req
 			writeTokenRefreshUnavailable(w, r, aggregatorDID, err)
 			return
 		}
-		log.Printf("[AUTH_FAILURE] type=token_refresh_failed ip=%s method=%s path=%s did=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, aggregatorDID, err)
+		log.Printf("[AUTH_FAILURE] type=token_refresh_failed method=%s path=%s did=%s error=%v",
+			r.Method, r.URL.Path, aggregatorDID, err)
 		// The stored session or key can never work again, so the aggregator must re-authenticate.
 		writeAuthError(w, "API key authentication failed: unable to refresh OAuth tokens. Please re-authenticate.")
 		return
 	}
-
-	log.Printf("[AUTH_SUCCESS] type=api_key ip=%s method=%s path=%s did=%s",
-		r.RemoteAddr, r.Method, r.URL.Path, aggregatorDID)
 
 	// Inject DID and auth method into context
 	ctx := context.WithValue(r.Context(), UserDIDKey, aggregatorDID)
@@ -595,39 +580,36 @@ func (m *DualAuthMiddleware) handleOAuthAuth(w http.ResponseWriter, r *http.Requ
 	auth := authenticateSealedSession(r.Context(), token, m.unsealer, m.store)
 	switch auth.failure {
 	case sealedSessionUnsealFailed:
-		log.Printf("[AUTH_FAILURE] type=unseal_failed ip=%s method=%s path=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, auth.err)
+		log.Printf("[AUTH_FAILURE] type=unseal_failed method=%s path=%s error=%v",
+			r.Method, r.URL.Path, auth.err)
 		writeAuthError(w, "Invalid or expired token")
 		return
 	case sealedSessionInvalidDID:
-		log.Printf("[AUTH_FAILURE] type=invalid_did ip=%s method=%s path=%s did=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, auth.did, auth.err)
+		log.Printf("[AUTH_FAILURE] type=invalid_did method=%s path=%s did=%s error=%v",
+			r.Method, r.URL.Path, auth.did, auth.err)
 		writeAuthError(w, "Invalid DID in token")
 		return
 	case sealedSessionStoreFailure:
-		writeSessionStoreError(w, r, auth.did, auth.sessionID, auth.err)
+		writeSessionStoreError(w, r, auth.did, auth.err)
 		return
 	case sealedSessionNotFound:
-		log.Printf("[AUTH_FAILURE] type=session_not_found ip=%s method=%s path=%s did=%s session_id=%s error=%v",
-			r.RemoteAddr, r.Method, r.URL.Path, auth.did, auth.sessionID, auth.err)
+		log.Printf("[AUTH_FAILURE] type=session_not_found method=%s path=%s did=%s error=%v",
+			r.Method, r.URL.Path, auth.did, auth.err)
 		writeAuthError(w, "Session not found or expired")
 		return
 	case sealedSessionDIDMismatch:
-		log.Printf("[AUTH_FAILURE] type=did_mismatch ip=%s method=%s path=%s token_did=%s session_did=%s",
-			r.RemoteAddr, r.Method, r.URL.Path, auth.did, auth.session.AccountDID.String())
+		log.Printf("[AUTH_FAILURE] type=did_mismatch method=%s path=%s token_did=%s session_did=%s",
+			r.Method, r.URL.Path, auth.did, auth.session.AccountDID.String())
 		writeAuthError(w, "Session DID mismatch")
 		return
 	case sealedSessionNoFailure:
 		// Authenticated; continue below.
 	default:
-		log.Printf("[AUTH_FAILURE] type=%s ip=%s method=%s path=%s",
-			auth.failure.reason(), r.RemoteAddr, r.Method, r.URL.Path)
+		log.Printf("[AUTH_FAILURE] type=%s method=%s path=%s",
+			auth.failure.reason(), r.Method, r.URL.Path)
 		writeAuthError(w, "Invalid or expired token")
 		return
 	}
-
-	log.Printf("[AUTH_SUCCESS] type=oauth ip=%s method=%s path=%s did=%s session_id=%s",
-		r.RemoteAddr, r.Method, r.URL.Path, auth.did, auth.sessionID)
 
 	// Inject user info and session into context
 	ctx := context.WithValue(r.Context(), UserDIDKey, auth.did)
@@ -674,11 +656,10 @@ func (failure sealedSessionFailure) reason() string {
 }
 
 type sealedSessionAuthentication struct {
-	did       string
-	sessionID string
-	session   *oauthlib.ClientSessionData
-	failure   sealedSessionFailure
-	err       error
+	did     string
+	session *oauthlib.ClientSessionData
+	failure sealedSessionFailure
+	err     error
 }
 
 func authenticateSealedSession(ctx context.Context, token string, unsealer SessionUnsealer, store oauthlib.ClientAuthStore) sealedSessionAuthentication {
@@ -686,7 +667,7 @@ func authenticateSealedSession(ctx context.Context, token string, unsealer Sessi
 	if err != nil {
 		return sealedSessionAuthentication{failure: sealedSessionUnsealFailed, err: err}
 	}
-	result := sealedSessionAuthentication{did: sealed.DID, sessionID: sealed.SessionID}
+	result := sealedSessionAuthentication{did: sealed.DID}
 	did, err := syntax.ParseDID(sealed.DID)
 	if err != nil {
 		result.failure, result.err = sealedSessionInvalidDID, err
@@ -728,8 +709,8 @@ func IsAggregatorAuth(r *http.Request) bool {
 	if !ok && val != nil {
 		// SECURITY: Type assertion failed but value exists - this should never happen
 		// Log as error since this could indicate context value corruption
-		log.Printf("[AUTH_ERROR] IsAggregatorAuth: type assertion failed, expected bool, got %T (value: %v)",
-			val, val)
+		log.Printf("[AUTH_ERROR] IsAggregatorAuth: type assertion failed, expected bool, got %T",
+			val)
 	}
 	return isAggregator
 }
@@ -742,8 +723,8 @@ func GetAuthMethod(r *http.Request) string {
 	if !ok && val != nil {
 		// SECURITY: Type assertion failed but value exists - this should never happen
 		// Log as error since this could indicate context value corruption
-		log.Printf("[AUTH_ERROR] GetAuthMethod: type assertion failed, expected string, got %T (value: %v)",
-			val, val)
+		log.Printf("[AUTH_ERROR] GetAuthMethod: type assertion failed, expected string, got %T",
+			val)
 	}
 	return method
 }
