@@ -81,6 +81,11 @@ func RegisterWebRoutes(r chi.Router, oauthClient *oauth.OAuthClient, userService
 	// hostname binding for the site key.
 	r.Get("/m/turnstile.html", handlers.TurnstileHandler)
 
+	// Browser fallback for the Turnstile step, opened in the system browser
+	// when the in-app WebView cannot run the widget. On success it navigates to
+	// the allowlisted app redirect_uri with turnstileToken and state.
+	r.Get("/m/turnstile-redirect", handlers.TurnstileRedirectHandler)
+
 	// Static files (images, etc.)
 	r.Get("/static/*", func(w http.ResponseWriter, r *http.Request) {
 		// Serve from project's static directory

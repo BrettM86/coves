@@ -6,7 +6,6 @@
     <meta name="referrer" content="no-referrer">
     <meta name="color-scheme" content="light dark">
     <title>Verify</title>
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
     <style>
         html, body {
             margin: 0;
@@ -43,6 +42,8 @@
         <div class="cf-turnstile"
              data-sitekey="{{.SiteKey}}"
              data-callback="onTurnstileSuccess"
+             data-expired-callback="onTurnstileExpired"
+             data-error-callback="onTurnstileError"
              data-theme="auto"
              data-size="flexible"
              data-retry="auto"
@@ -62,24 +63,53 @@
                     widget.style.display = "none";
                 }
             }
+            // Channel missing (dev/browser context) is expected; callers stay silent.
+            function hasChannel() {
+                return window.Turnstile && typeof window.Turnstile.postMessage === "function";
+            }
             function postToken(token) {
-                // Channel missing (dev/browser context) is expected — stay silent.
-                // Channel present but throwing means the captcha succeeded but the
-                // bridge broke; the user must be told so they don't sit on a stuck screen.
-                var hasChannel = window.Turnstile && typeof window.Turnstile.postMessage === "function";
-                if (!hasChannel) {
+                if (!hasChannel()) {
                     return;
                 }
+                // Channel present but throwing means the captcha succeeded but the
+                // bridge broke; the user must be told so they don't sit on a stuck screen.
                 try {
                     window.Turnstile.postMessage(token);
                 } catch (e) {
                     showError("Verification succeeded but couldn't be sent. Please reload and try again.");
                 }
             }
+            function postSentinel(sentinel) {
+                if (!hasChannel()) {
+                    return;
+                }
+                // A sentinel only reports widget state. If the bridge throws, the
+                // widget stays visible (it retries and refreshes on its own) and a
+                // later token post reports a broken bridge to the user.
+                try {
+                    window.Turnstile.postMessage(sentinel);
+                } catch (e) {
+                    console.error("Turnstile bridge rejected sentinel", sentinel, e);
+                }
+            }
             window.onTurnstileSuccess = function (token) {
                 postToken(token);
             };
+            // Sentinels let the app react when the token expires ("expired") or
+            // the widget or its script fails ("error"); /m/turnstile-redirect is
+            // the browser fallback for the latter.
+            window.onTurnstileExpired = function () {
+                postSentinel("expired");
+            };
+            window.onTurnstileError = function () {
+                postSentinel("error");
+            };
+            window.onTurnstileScriptError = function () {
+                postSentinel("error");
+            };
         })();
     </script>
+    <!-- Loaded after the inline script so onTurnstileScriptError exists if the load fails. -->
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer onerror="onTurnstileScriptError()"></script>
 </body>
 </html>

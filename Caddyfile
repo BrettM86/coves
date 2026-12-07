@@ -184,6 +184,7 @@ coves.social {
     #   /oauth-client-keys.json
     #   /api/me                       session → viewer (RequireAuth)
     #   /static/*, /m/turnstile.html  Go-served assets + Turnstile host page
+    #   /m/turnstile-redirect         Turnstile browser fallback page
     #   /privacy, /safety/*,          Go-rendered policy + account pages
     #   /delete-account*              (the frontend has /legal, not these;
     #                                 community-guidelines.md links here)
@@ -203,7 +204,7 @@ coves.social {
     # a named matcher, but not every reader knows that, and the test above
     # parses this block literally.
     @appview {
-        path /xrpc/* /oauth/* /oauth-client-metadata.json /oauth-client-keys.json /api/me /static/* /m/turnstile.html /privacy /safety/* /delete-account /delete-account/* /health /health/*
+        path /xrpc/* /oauth/* /oauth-client-metadata.json /oauth-client-keys.json /api/me /static/* /m/turnstile.html /m/turnstile-redirect /privacy /safety/* /delete-account /delete-account/* /health /health/*
     }
     handle @appview {
         reverse_proxy appview:8080 {
