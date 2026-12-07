@@ -145,7 +145,6 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 		"actor/confirmEmailVerification.json",
 		"actor/getFirstSignIn.json",
 		"actor/dismissFirstSignIn.json",
-		"community/getCreationAllowance.json",
 	}
 	heldBackSet := make(map[string]struct{}, len(heldBackPaths))
 	for _, path := range heldBackPaths {

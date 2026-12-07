@@ -180,6 +180,11 @@ the post procedures `community/removePost.json` and
 ban procedures and query `community/banAccount.json`,
 `community/unbanAccount.json` and `community/listBans.json`.
 
+New query, published 2026-12-07 through step 2:
+`community/getCreationAllowance.json`, which tells the signed-in viewer whether
+they may create a community, and under the per-account limit how many creates
+they have left in the rolling 7-day window and when the next one frees up.
+
 Additive change, published 2026-12-06: `notification/defs.json` gained the
 `communityReport` value in `#reason` `knownValues` and the optional
 `notificationView.reportCount` (integer, minimum 1), the open report count of
@@ -243,14 +248,10 @@ instance's admins call:
 - `moderation/listAppeals.json`
 - `moderation/denyAppeal.json`
 
-Also held back, under the same test, until the owner approves publishing it:
-`community/getCreationAllowance.json`, which tells the signed-in viewer whether
-they may create a community and how many creates they have left in the rolling 7-day window.
-
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.
-`community/rules.json` and `community/getCreationAllowance.json` share the
-published `community` authority, so only the explicit file list keeps them off
+`community/rules.json` shares the
+published `community` authority, so only the explicit file list keeps it off
 the network.
 
 ## Publishing identity and DNS delegation
@@ -370,6 +371,7 @@ goat lex publish --update \
   internal/atproto/lexicon/social/coves/community/defs.json \
   internal/atproto/lexicon/social/coves/community/get.json \
   internal/atproto/lexicon/social/coves/community/getBlockedCommunities.json \
+  internal/atproto/lexicon/social/coves/community/getCreationAllowance.json \
   internal/atproto/lexicon/social/coves/community/getMembers.json \
   internal/atproto/lexicon/social/coves/community/getSubscribers.json \
   internal/atproto/lexicon/social/coves/community/list.json \
