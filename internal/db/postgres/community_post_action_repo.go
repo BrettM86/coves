@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -132,8 +133,9 @@ type standRecordBody struct {
 		URI string `json:"uri"`
 		CID string `json:"cid"`
 	} `json:"subject"`
-	Code   string `json:"code"`
-	Reason string `json:"reason"`
+	Code      string `json:"code"`
+	Reason    string `json:"reason"`
+	CreatedAt string `json:"createdAt"`
 }
 
 // completePostIntent applies a post intent's local effect in the action
@@ -161,7 +163,8 @@ type standRecordBody struct {
 // (for a restore, the code of the removal its latest batch deleted), or, when
 // the removal's delete was logged first as an inherited restore that awaited
 // this intent (the intent's action_id) at the completing commit's rev, that
-// action is attributed to the actor; then the intent completes and its
+// action is attributed to the actor, as is its notification
+// (attributeRestoreNotificationTx); then the intent completes and its
 // idempotency record is saved.
 func (t *communityActionTransaction) completePostIntent(ctx context.Context, intent moderation.CommunityIntent, commit moderation.CommunityCommit, idempotencyTTL time.Duration, eventRev bool) (moderation.CommunityActionResult, error) {
 	if commit.GateRev == "" {
@@ -283,6 +286,14 @@ func (t *communityActionTransaction) completePostIntent(ctx context.Context, int
 	if err != nil {
 		return moderation.CommunityActionResult{}, err
 	}
+	if awaiting == "" {
+		err = t.notifyPostIntentOutcome(ctx, intent, actionID, postURI, postCID, record, before, after)
+	} else {
+		err = attributeRestoreNotificationTx(ctx, t.tx, awaiting, intent.ActorDID)
+	}
+	if err != nil {
+		return moderation.CommunityActionResult{}, err
+	}
 	version, err := communityPostVersion(ctx, t.tx, intent.CommunityDID, postURI)
 	if err != nil {
 		return moderation.CommunityActionResult{}, err
@@ -297,6 +308,62 @@ func (t *communityActionTransaction) completePostIntent(ctx context.Context, int
 		ActionID:     actionID,
 		Version:      version,
 	}, commit.CompletedAt, idempotencyTTL)
+}
+
+// notifyPostIntentOutcome writes the post author's contentRemoved or
+// contentRestored notification for a completed post intent's action, in the
+// completion's transaction, when the completion changed what the intent
+// decides: a removal that moved the admission into removed, a restore that
+// moved it out of removed (into accepted, or pending_reacceptance when the
+// author's edit was indexed while it was removed). A completion superseded
+// by a newer change the index already applied, or one finding the decision
+// already in place, notifies nobody. The detail names the intent's actor and snapshots the removal from
+// the record in hand: the intent's removal body for a remove, the admission's
+// removal before the restore lifted it for a restore. The recipient is the
+// post URI's repo; the mapping notifies nobody for the actor's own post.
+func (t *communityActionTransaction) notifyPostIntentOutcome(ctx context.Context, intent moderation.CommunityIntent, actionID, postURI, postCID string, record standRecordBody, before, after admissionDecision) error {
+	removed := string(posts.AdmissionStatusRemoved)
+	action, code, reason := moderation.ActionRemove, record.Code, record.Reason
+	effective := after.status == removed && before.status != removed
+	if intent.Op == "delete" {
+		action, code, reason = moderation.ActionRestore, before.code, before.removalReason
+		effective = before.status == removed && after.status != removed
+	}
+	if !effective {
+		return nil
+	}
+	return notifyModerationOutcomeTx(ctx, t.tx, t.gates, notifications.ModerationChange{
+		ActionID: actionID, Scope: moderation.ScopeCommunity, SubjectKind: "post",
+		SubjectURI: postURI, SubjectCID: postCID, Action: action, ActorDID: intent.ActorDID,
+		CommunityDID: intent.CommunityDID, Current: true, ContentChanged: true,
+		RemovalScope: notifications.RemovalScopeCommunity, RemovalCode: code, RemovalReason: reason,
+	})
+}
+
+// attributeRestoreNotificationTx attributes the actorless contentRestored
+// notification of an inherited restore action to actorDID, the actor of the
+// local intent the action awaited, in the attribution's transaction: the row
+// is deleted when the actor is its recipient (a self-restore notifies
+// nobody), else names the actor as moderator unless the actor's account is
+// erased (moderatorNameableTx). An action that wrote no row changes nothing.
+func attributeRestoreNotificationTx(ctx context.Context, tx *sql.Tx, actionID, actorDID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM notifications WHERE reason = $1 AND event_id = $2 AND recipient_did = $3
+	`, string(notifications.ReasonContentRestored), actionID, actorDID); err != nil {
+		return fmt.Errorf("delete the self-restore notification of action %s: %w", actionID, err)
+	}
+	named, err := moderatorNameableTx(ctx, tx, actorDID)
+	if err != nil || !named {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE notifications
+		SET moderation_detail = jsonb_set(COALESCE(moderation_detail, '{}'::jsonb), '{moderatorDid}', to_jsonb($3::text))
+		WHERE reason = $1 AND event_id = $2
+	`, string(notifications.ReasonContentRestored), actionID, actorDID); err != nil {
+		return fmt.Errorf("name the moderator of the restore notification of action %s: %w", actionID, err)
+	}
+	return nil
 }
 
 // admissionDecision is what a post's admission row says the community
@@ -538,7 +605,8 @@ func insertCommunityPostAction(ctx context.Context, tx *sql.Tx, action community
 //     back-filled with neither, at the event's code and reason): it is a copy
 //     of a change already logged; the CID (and a back-filled row's key and
 //     rev) is filled in, and the removal applies at the event's watermark
-//     only if the admission does not hold it yet (applyIndexedRemovalTx);
+//     only if the admission does not hold it yet (applyIndexedRemovalTx),
+//     notifying for the logged local removal when it takes effect;
 //   - an open remove intent of this instance wrote it (the CID of the body
 //     its latest batch sent is the event's, its guard rev before the
 //     event's): the intent completes with its actor at the event's rev, as
@@ -547,7 +615,10 @@ func insertCommunityPostAction(ctx context.Context, tx *sql.Tx, action community
 //     post's community version, and the record is indexed. One remove action
 //     with no actor is logged (origin inherited, reason mapped from the code)
 //     unless the instance removal outbox wrote the record: that removal's
-//     instance action is its audit.
+//     instance action is its audit. A logged removal the admission did not
+//     already hold, of a postv2 post indexed in the community, notifies the
+//     post's author (notifyInheritedPostOutcomeTx, effect time the record's
+//     createdAt).
 func (r *postgresAdmissionRepo) ApplyRemovalRecord(ctx context.Context, cmd posts.ApplyRemovalRecordCommand) (posts.AdmissionResult, error) {
 	if err := validateWatermark("ApplyRemovalRecord", cmd.CommunityDID, cmd.PostURI, cmd.Watermark); err != nil {
 		return posts.AdmissionResult{}, err
@@ -558,7 +629,7 @@ func (r *postgresAdmissionRepo) ApplyRemovalRecord(ctx context.Context, cmd post
 	var result posts.AdmissionResult
 	err := inAdmissionTransaction(ctx, r.db, func(tx *sql.Tx) error {
 		var err error
-		result, err = applyRemovalRecordTx(ctx, tx, cmd)
+		result, err = applyRemovalRecordTx(ctx, tx, r.gates, cmd)
 		return err
 	})
 	if err != nil {
@@ -567,7 +638,7 @@ func (r *postgresAdmissionRepo) ApplyRemovalRecord(ctx context.Context, cmd post
 	return result, nil
 }
 
-func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemovalRecordCommand) (posts.AdmissionResult, error) {
+func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, cmd posts.ApplyRemovalRecordCommand) (posts.AdmissionResult, error) {
 	removalURI := "at://" + cmd.CommunityDID + "/" + posts.RemovalCollection + "/" + cmd.RecordKey
 	acceptanceURI := "at://" + cmd.CommunityDID + "/" + posts.AcceptanceCollection + "/" + cmd.RecordKey
 	if err := lockCommunityAction(ctx, tx, moderation.CommunityActionLock{
@@ -611,7 +682,7 @@ func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemova
 		`, cmd.CommunityDID, cmd.PostURI, cmd.RecordKey, cmd.RecordCID, cmd.Watermark.Rev); err != nil {
 			return posts.AdmissionResult{}, fmt.Errorf("fill the indexed removal record's CID: %w", err)
 		}
-		return applyIndexedRemovalTx(ctx, tx, cmd)
+		return applyIndexedRemovalTx(ctx, tx, gates, cmd)
 	}
 
 	intent, err := openRemovalIntentFor(ctx, tx, removalURI, cmd.RecordCID, cmd.Watermark.Rev)
@@ -619,7 +690,7 @@ func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemova
 		return posts.AdmissionResult{}, err
 	}
 	if intent != nil {
-		completion := communityActionTransaction{tx: tx}
+		completion := communityActionTransaction{tx: tx, gates: gates}
 		commit := moderation.CommunityCommit{
 			Rev: cmd.Watermark.Rev, RecordCID: cmd.RecordCID, GateRev: cmd.Watermark.Rev, CompletedAt: time.Now(),
 		}
@@ -629,6 +700,10 @@ func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemova
 		return currentAdmissionTx(ctx, tx, cmd.CommunityDID, cmd.PostURI, posts.AdmissionApplied)
 	}
 
+	before, err := admissionDecisionTx(ctx, tx, cmd.CommunityDID, cmd.PostURI)
+	if err != nil {
+		return posts.AdmissionResult{}, err
+	}
 	result, err := compareAndSwapInTx(ctx, tx, "ApplyRemoval", cmd.CommunityDID, cmd.PostURI, communityEventOutcome, rowRequired, communityRecordChange,
 		applyRemovalQuery(communityWatermarkGuard), &communityWithdrawal{rev: cmd.Watermark.Rev, removal: true}, nil,
 		cmd.CommunityDID, cmd.PostURI, cmd.DecisionCode,
@@ -646,15 +721,61 @@ func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemova
 	if err != nil || outboxWrote {
 		return result, err
 	}
-	if _, err := insertCommunityPostAction(ctx, tx, communityPostAction{
+	actionID, err := insertCommunityPostAction(ctx, tx, communityPostAction{
 		action: moderation.ActionRemove, communityDID: cmd.CommunityDID,
 		postURI: cmd.PostURI, postCID: cmd.SubjectCID,
 		reason: moderation.CommunityRemovalActionReason(cmd.DecisionCode), origin: moderation.OriginInherited,
 		createdAt: time.Now(),
+	})
+	if err != nil {
+		return posts.AdmissionResult{}, err
+	}
+	// A rewrite of a removal the admission already held is no new removal.
+	if before.status == string(posts.AdmissionStatusRemoved) {
+		return result, nil
+	}
+	// Only a removal of a post indexed in this community notifies: the
+	// consumer applies any indexed community's record about any URI.
+	postCID, err := communityPostCIDTx(ctx, tx, cmd.CommunityDID, cmd.PostURI)
+	if err != nil || postCID == "" {
+		return result, err
+	}
+	// The removal takes effect at the record's createdAt; an unparsable one
+	// leaves it unknown, which notifies nobody.
+	createdAt, _ := time.Parse(time.RFC3339, cmd.CreatedAt)
+	if err := notifyInheritedPostOutcomeTx(ctx, tx, gates, inheritedPostOutcome{
+		action: moderation.ActionRemove, actionID: actionID, communityDID: cmd.CommunityDID,
+		postURI: cmd.PostURI, postCID: cmd.SubjectCID, code: cmd.DecisionCode, reason: cmd.Reason,
+		effectTime: createdAt,
 	}); err != nil {
 		return posts.AdmissionResult{}, err
 	}
 	return result, nil
+}
+
+// inheritedPostOutcome is an inherited community post removal or restore
+// (no local intent) as its notification needs it: the logged action, the
+// post, the removal's code and reason (for a restore, the lifted removal's,
+// from the record in hand) and the change's effect time.
+type inheritedPostOutcome struct {
+	action, actionID, communityDID string
+	postURI, postCID, code, reason string
+	effectTime                     time.Time
+}
+
+// notifyInheritedPostOutcomeTx writes the post author's contentRemoved or
+// contentRestored notification for an inherited change in its transaction.
+// The change names no moderator: an inherited record's moderator is not
+// trusted. It notifies only when fresh by its effect time
+// (notifications.ModerationChange.Inherited).
+func notifyInheritedPostOutcomeTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, outcome inheritedPostOutcome) error {
+	return notifyModerationOutcomeTx(ctx, tx, gates, notifications.ModerationChange{
+		ActionID: outcome.actionID, Scope: moderation.ScopeCommunity, SubjectKind: "post",
+		SubjectURI: outcome.postURI, SubjectCID: outcome.postCID, Action: outcome.action,
+		CommunityDID: outcome.communityDID, Current: true, ContentChanged: true,
+		Inherited: true, EffectTime: outcome.effectTime,
+		RemovalScope: notifications.RemovalScopeCommunity, RemovalCode: outcome.code, RemovalReason: outcome.reason,
+	})
 }
 
 // applyIndexedRemovalTx applies a firehose copy of the removal record the
@@ -663,9 +784,11 @@ func applyRemovalRecordTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemova
 // watermark rule with no new action: the record's change was logged when it
 // was indexed, but its admission change was refused as older there (a
 // completion recovered at its guard rev after the commit's acceptance delete
-// was indexed). The version advances when the decision changed, unless the
-// commit's acceptance delete at this rev already advanced it.
-func applyIndexedRemovalTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemovalRecordCommand) (posts.AdmissionResult, error) {
+// was indexed). A removal that moves the admission into removed notifies
+// the post's author for that logged action (notifyIndexedRemovalTx). The
+// version advances when the decision changed, unless the commit's
+// acceptance delete at this rev already advanced it.
+func applyIndexedRemovalTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, cmd posts.ApplyRemovalRecordCommand) (posts.AdmissionResult, error) {
 	before, err := admissionDecisionTx(ctx, tx, cmd.CommunityDID, cmd.PostURI)
 	if err != nil {
 		return posts.AdmissionResult{}, err
@@ -681,8 +804,16 @@ func applyIndexedRemovalTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemov
 		applyRemovalQuery(communityWatermarkGuard), &communityWithdrawal{rev: cmd.Watermark.Rev, removal: true}, nil,
 		cmd.CommunityDID, cmd.PostURI, cmd.DecisionCode,
 		cmd.Watermark.Rev, int16(posts.CommunityOpPut), cmd.Reason)
-	if err != nil || result.Outcome != posts.AdmissionApplied || counted {
+	if err != nil || result.Outcome != posts.AdmissionApplied {
 		return result, err
+	}
+	if before.status != string(posts.AdmissionStatusRemoved) {
+		if err := notifyIndexedRemovalTx(ctx, tx, gates, cmd); err != nil {
+			return posts.AdmissionResult{}, err
+		}
+	}
+	if counted {
+		return result, nil
 	}
 	after, err := admissionDecisionTx(ctx, tx, cmd.CommunityDID, cmd.PostURI)
 	if err != nil {
@@ -696,16 +827,58 @@ func applyIndexedRemovalTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemov
 	return result, nil
 }
 
+// notifyIndexedRemovalTx notifies the post's author of a removal that took
+// effect from a firehose copy of a record the index already held: the
+// change is the community's latest logged remove or restore of the post,
+// when that is a local remove with an actor (the action the completion that
+// indexed the record logged, which notified nobody because its admission
+// change was refused as older). Code and reason come from the record in
+// hand, the subject CID from the action. The action is read without a lock
+// (PRD § 5.3); the (reason, event_id) dedup keeps a redelivery from writing a
+// second row.
+func notifyIndexedRemovalTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, cmd posts.ApplyRemovalRecordCommand) error {
+	var actionID, actorDID, action, origin, observedCID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, COALESCE(actor_did, ''), action, origin, COALESCE(observed_cid, '')
+		FROM moderation_actions
+		WHERE scope_kind = $1 AND scope_community_did = $2 AND subject_uri = $3 AND action IN ($4, $5)
+		ORDER BY created_at DESC, id COLLATE "C" DESC
+		LIMIT 1
+	`, moderation.ScopeCommunity, cmd.CommunityDID, cmd.PostURI, moderation.ActionRemove, moderation.ActionRestore).
+		Scan(&actionID, &actorDID, &action, &origin, &observedCID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the logged removal of %s in %s: %w", cmd.PostURI, cmd.CommunityDID, err)
+	}
+	if action != moderation.ActionRemove || origin != moderation.OriginLocal || actorDID == "" {
+		return nil
+	}
+	return notifyModerationOutcomeTx(ctx, tx, gates, notifications.ModerationChange{
+		ActionID: actionID, Scope: moderation.ScopeCommunity, SubjectKind: "post",
+		SubjectURI: cmd.PostURI, SubjectCID: observedCID, Action: moderation.ActionRemove, ActorDID: actorDID,
+		CommunityDID: cmd.CommunityDID, Current: true, ContentChanged: true,
+		RemovalScope: notifications.RemovalScopeCommunity, RemovalCode: cmd.DecisionCode, RemovalReason: cmd.Reason,
+	})
+}
+
 // otherHalfApplied reports whether the post's admission watermark is at rev's
 // delete: the delete half of the commit at rev already applied, and counted
 // the commit's version advance.
 func otherHalfApplied(ctx context.Context, tx *sql.Tx, communityDID, postURI, rev string) (bool, error) {
+	return communityWatermarkAt(ctx, tx, communityDID, postURI, rev, posts.CommunityOpDelete)
+}
+
+// communityWatermarkAt reports whether the post's admission watermark is at
+// (rev, op): that half of the commit at rev already applied.
+func communityWatermarkAt(ctx context.Context, tx *sql.Tx, communityDID, postURI, rev string, op posts.CommunityOpRank) (bool, error) {
 	var applied bool
 	err := tx.QueryRowContext(ctx, `
 		SELECT last_community_rev IS NOT DISTINCT FROM $3 AND last_community_op_rank IS NOT DISTINCT FROM $4
 		FROM community_post_admissions
 		WHERE community_did = $1 AND post_uri = $2
-	`, communityDID, postURI, rev, int16(posts.CommunityOpDelete)).Scan(&applied)
+	`, communityDID, postURI, rev, int16(op)).Scan(&applied)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -823,7 +996,12 @@ func instanceOutboxWroteRemoval(ctx context.Context, tx *sql.Tx, cmd posts.Apply
 //     advancing the post's community version when it applies, the record is
 //     dropped from the index, and one restore action with no actor is logged
 //     with the deleted removal's mapped code (origin inherited), unless the
-//     instance removal outbox's restore committed this delete. A delete does
+//     instance removal outbox's restore committed this delete; the logged
+//     restore notifies the post's author with the deleted removal's code and
+//     reason (notifyInheritedPostOutcomeTx, effect time the event's) when it
+//     lifted a removal in effect of a postv2 post indexed in the community
+//     (the admission was removed and the delete, or the commit's acceptance
+//     indexed first, moved it out). A delete does
 //     not show whose commit it is, so an open restore intent of this
 //     instance completes only from its commit's acceptance
 //     (completeRestoreByAcceptanceTx); until then the inherited action awaits
@@ -841,7 +1019,7 @@ func (r *postgresAdmissionRepo) ApplyRemovalRecordDelete(ctx context.Context, cm
 	)
 	err := inAdmissionTransaction(ctx, r.db, func(tx *sql.Tx) error {
 		var err error
-		postURI, result, err = applyRemovalRecordDeleteTx(ctx, tx, cmd)
+		postURI, result, err = applyRemovalRecordDeleteTx(ctx, tx, r.gates, cmd)
 		return err
 	})
 	if err != nil {
@@ -850,7 +1028,7 @@ func (r *postgresAdmissionRepo) ApplyRemovalRecordDelete(ctx context.Context, cm
 	return postURI, result, nil
 }
 
-func applyRemovalRecordDeleteTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyRemovalRecordDeleteCommand) (string, posts.AdmissionResult, error) {
+func applyRemovalRecordDeleteTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, cmd posts.ApplyRemovalRecordDeleteCommand) (string, posts.AdmissionResult, error) {
 	removalURI := "at://" + cmd.CommunityDID + "/" + posts.RemovalCollection + "/" + cmd.RecordKey
 	acceptanceURI := "at://" + cmd.CommunityDID + "/" + posts.AcceptanceCollection + "/" + cmd.RecordKey
 	if err := lockCommunityAction(ctx, tx, moderation.CommunityActionLock{
@@ -881,6 +1059,17 @@ func applyRemovalRecordDeleteTx(ctx context.Context, tx *sql.Tx, cmd posts.Apply
 		return postURI, result, err
 	}
 
+	// The admission before the delete, locked as the compare-and-swap below
+	// locks it, and whether the commit's acceptance half already applied
+	// (and lifted the removal).
+	before, err := admissionDecisionTx(ctx, tx, cmd.CommunityDID, postURI)
+	if err != nil {
+		return "", posts.AdmissionResult{}, err
+	}
+	acceptanceApplied, err := communityWatermarkAt(ctx, tx, cmd.CommunityDID, postURI, rev, posts.CommunityOpPut)
+	if err != nil {
+		return "", posts.AdmissionResult{}, err
+	}
 	result, err := compareAndSwapInTx(ctx, tx, "ApplyRemovalDelete", cmd.CommunityDID, postURI, communityEventOutcome, rowRequired, communityRecordChange,
 		applyRemovalDeleteQuery(communityWatermarkGuard), nil, nil,
 		cmd.CommunityDID, postURI, rev, int16(posts.CommunityOpDelete))
@@ -906,20 +1095,63 @@ func applyRemovalRecordDeleteTx(ctx context.Context, tx *sql.Tx, cmd posts.Apply
 	if err := awaitRestoreIntent(ctx, tx, removalURI, rev, record.recordCID, actionID); err != nil {
 		return "", posts.AdmissionResult{}, err
 	}
+	// The restore notifies only when it lifted a removal in effect: the
+	// admission was removed and this delete moved it out, or the commit's
+	// acceptance half, indexed first, did. A stale delete, or the delete of
+	// a record whose removal never took effect, notifies nobody; so does a
+	// post not indexed in this community.
+	removed := posts.AdmissionStatusRemoved
+	if result.Admission.Status == removed || (before.status != string(removed) && !acceptanceApplied) {
+		return postURI, result, nil
+	}
+	postCID, err := communityPostCIDTx(ctx, tx, cmd.CommunityDID, postURI)
+	if err != nil || postCID == "" {
+		return postURI, result, err
+	}
+	// The restore takes effect at the delete's event time and lifts the
+	// removal the index held.
+	if err := notifyInheritedPostOutcomeTx(ctx, tx, gates, inheritedPostOutcome{
+		action: moderation.ActionRestore, actionID: actionID, communityDID: cmd.CommunityDID,
+		postURI: postURI, postCID: postCID, code: record.code, reason: record.reason,
+		effectTime: cmd.EventTime,
+	}); err != nil {
+		return "", posts.AdmissionResult{}, err
+	}
 	return postURI, result, nil
+}
+
+// communityPostCIDTx is the indexed CID of postURI when it is a postv2 post
+// of communityDID, "" when it is not (another collection, another
+// community's post, or no posts row). The read takes no lock (PRD § 5.3).
+func communityPostCIDTx(ctx context.Context, tx *sql.Tx, communityDID, postURI string) (string, error) {
+	uri, err := syntax.ParseATURI(postURI)
+	if err != nil || uri.Collection().String() != posts.PostV2Collection {
+		return "", nil
+	}
+	var postCID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT cid FROM posts WHERE uri = $1 AND community_did = $2
+	`, postURI, communityDID).Scan(&postCID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the indexed post %s in %s: %w", postURI, communityDID, err)
+	}
+	return postCID, nil
 }
 
 // indexedRemovalRecord is the part of a community_post_removal_records row a
 // removal delete reads, with the indexed post's current CID.
 type indexedRemovalRecord struct {
-	postURI, postCID, code, rev, recordCID string
+	postURI, postCID, code, reason, rev, recordCID string
 }
 
 // indexedRemovalRecordByKey is the removal record the community's index holds
 // under recordKey: the row carrying that key, else the back-filled row with
 // no key whose post's subject key is recordKey. nil when there is none.
 func indexedRemovalRecordByKey(ctx context.Context, tx *sql.Tx, communityDID, recordKey string) (*indexedRemovalRecord, error) {
-	const columns = `r.post_uri, COALESCE(p.cid, ''), r.code, COALESCE(r.rev, ''), COALESCE(r.record_cid, '')
+	const columns = `r.post_uri, COALESCE(p.cid, ''), r.code, COALESCE(r.reason, ''), COALESCE(r.rev, ''), COALESCE(r.record_cid, '')
 		FROM community_post_removal_records r
 		LEFT JOIN posts p ON p.uri = r.post_uri`
 	var record indexedRemovalRecord
@@ -927,7 +1159,7 @@ func indexedRemovalRecordByKey(ctx context.Context, tx *sql.Tx, communityDID, re
 		SELECT `+columns+`
 		WHERE r.community_did = $1 AND r.record_key = $2
 		LIMIT 1
-	`, communityDID, recordKey).Scan(&record.postURI, &record.postCID, &record.code, &record.rev, &record.recordCID)
+	`, communityDID, recordKey).Scan(&record.postURI, &record.postCID, &record.code, &record.reason, &record.rev, &record.recordCID)
 	if err == nil {
 		return &record, nil
 	}
@@ -944,7 +1176,7 @@ func indexedRemovalRecordByKey(ctx context.Context, tx *sql.Tx, communityDID, re
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		if err := rows.Scan(&record.postURI, &record.postCID, &record.code, &record.rev, &record.recordCID); err != nil {
+		if err := rows.Scan(&record.postURI, &record.postCID, &record.code, &record.reason, &record.rev, &record.recordCID); err != nil {
 			return nil, fmt.Errorf("scan a back-filled removal record of %s: %w", communityDID, err)
 		}
 		if posts.SubjectRkey(record.postURI) == recordKey {
@@ -1074,7 +1306,7 @@ func attributeCommunityPostAction(ctx context.Context, tx *sql.Tx, actionID, act
 // completes with its actor at the acceptance's rev, as its local completion
 // would. nil when no such intent is open; the acceptance then applies as any
 // other.
-func completeRestoreByAcceptanceTx(ctx context.Context, tx *sql.Tx, cmd posts.ApplyAcceptanceCommand) (*posts.AdmissionResult, error) {
+func completeRestoreByAcceptanceTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, cmd posts.ApplyAcceptanceCommand) (*posts.AdmissionResult, error) {
 	removalURI := "at://" + cmd.CommunityDID + "/" + posts.RemovalCollection + "/" + cmd.AcceptanceRkey
 	rev := cmd.Watermark.Rev
 	var open bool
@@ -1102,7 +1334,7 @@ func completeRestoreByAcceptanceTx(ctx context.Context, tx *sql.Tx, cmd posts.Ap
 	if bodyCID != cmd.RecordCID || intent.PairedTargetURI != cmd.AcceptanceURI {
 		return nil, nil
 	}
-	completion := communityActionTransaction{tx: tx}
+	completion := communityActionTransaction{tx: tx, gates: gates}
 	commit := moderation.CommunityCommit{Rev: rev, GateRev: rev, PairedRecordCID: cmd.RecordCID, CompletedAt: time.Now()}
 	if _, err := completion.completePostIntent(ctx, *intent, commit, intent.IdempotencyRetention, true); err != nil {
 		return nil, err

@@ -66,7 +66,7 @@ func TestPostConsumer_ReconcilesCommentCountWhenCommentsArriveFirst(t *testing.T
 	commentConsumer := jetstream.NewCommentEventConsumer(commentRepo, db)
 	postConsumer := jetstream.NewPostEventConsumer(
 		postRepo, communityRepo, userService, db,
-		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db)),
+		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 
 	// Both rows exist before any event is handled. The post consumer refuses a

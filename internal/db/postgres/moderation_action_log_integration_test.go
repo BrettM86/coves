@@ -57,7 +57,7 @@ func insertActionLogRow(t *testing.T, db *sql.DB, action moderation.Action) {
 
 func listActionLog(t *testing.T, db *sql.DB, query moderation.ActionListQuery) []moderation.Action {
 	t.Helper()
-	actions, err := postgres.NewModerationRepository(db, "", nil).ListActions(t.Context(), query)
+	actions, err := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)).ListActions(t.Context(), query)
 	require.NoError(t, err)
 	return actions
 }

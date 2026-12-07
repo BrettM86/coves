@@ -61,7 +61,7 @@ func TestAdmissionRepo_GetOnAnUnseenSubject(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	subject := newAdmissionSubject(t, db)
 
 	got, err := repo.Get(context.Background(), subject.CommunityDID, subject.PostURI)
@@ -75,7 +75,7 @@ func TestAdmissionRepo_GetByPostURIs(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	postURI := authorOwnedPostURI(t)
@@ -151,7 +151,7 @@ func TestAdmissionRepo_ListByStatusForCommunity(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// One community's moderation queue. The rows are created one at a time so
@@ -273,7 +273,7 @@ func TestAdmissionRepo_ListByStatusForCommunityLimitClamps(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// The clamp values are pinned as literals, deliberately: asserting against
@@ -312,7 +312,7 @@ func TestAdmissionRepo_ListByStatusForCommunityCreatedAtTieBreak(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// Two rows sharing created_at to the microsecond — what rows written in one

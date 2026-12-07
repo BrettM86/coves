@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"Coves/internal/core/moderation"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/lib/pq"
@@ -115,7 +116,7 @@ func TestModerationTransactionSubjectMarkedNSFW(t *testing.T) {
 			}
 
 			var marked bool
-			require.NoError(t, NewModerationRepository(db, "", nil).InTransaction(ctx, func(ctx context.Context, tx moderation.Transaction) error {
+			require.NoError(t, NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)).InTransaction(ctx, func(ctx context.Context, tx moderation.Transaction) error {
 				var err error
 				marked, err = tx.SubjectMarkedNSFW(ctx, subjectURI)
 				return err

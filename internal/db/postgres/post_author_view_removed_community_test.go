@@ -70,7 +70,7 @@ func TestPostRepository_AuthorViewCarriesTheCommunityRemovalReason(t *testing.T)
 	community := visibilityCommunity(t, db, label)
 	author := "did:plc:removalreason" + label
 	post := seedVisibilityPost(t, db, community, author, testkit.TID(), "X's post C removed", time.Now().Add(-time.Hour))
-	result, err := NewAdmissionRepository(db).ApplyRemoval(ctx, posts.ApplyRemovalCommand{
+	result, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ApplyRemoval(ctx, posts.ApplyRemovalCommand{
 		CommunityDID: community, PostURI: post, DecisionCode: "spam",
 		Reason:    "Posting the same link in every thread",
 		Watermark: posts.CommunityWatermark{Rev: testkit.TID(), OpRank: posts.CommunityOpPut},
@@ -79,7 +79,7 @@ func TestPostRepository_AuthorViewCarriesTheCommunityRemovalReason(t *testing.T)
 	require.Equal(t, posts.AdmissionApplied, result.Outcome, "fixture: C's removal stands")
 	// X's second post, which C removed with code "spam" and no reason.
 	reasonlessPost := seedVisibilityPost(t, db, community, author, testkit.TID(), "X's post C removed without a reason", time.Now().Add(-2*time.Hour))
-	result, err = NewAdmissionRepository(db).ApplyRemoval(ctx, posts.ApplyRemovalCommand{
+	result, err = NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ApplyRemoval(ctx, posts.ApplyRemovalCommand{
 		CommunityDID: community, PostURI: reasonlessPost, DecisionCode: "spam",
 		Watermark: posts.CommunityWatermark{Rev: testkit.TID(), OpRank: posts.CommunityOpPut},
 	})
@@ -162,7 +162,7 @@ func TestPostRepository_AuthorViewDropsRemovalReasonInRemovedCommunity(t *testin
 	community := visibilityCommunity(t, db, label)
 	author := "did:plc:removedreason" + label
 	post := seedVisibilityPost(t, db, community, author, testkit.TID(), "X's post C removed", time.Now().Add(-time.Hour))
-	result, err := NewAdmissionRepository(db).ApplyRemoval(ctx, posts.ApplyRemovalCommand{
+	result, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ApplyRemoval(ctx, posts.ApplyRemovalCommand{
 		CommunityDID: community, PostURI: post, DecisionCode: "spam",
 		Reason:    "Posting the same link in every thread",
 		Watermark: posts.CommunityWatermark{Rev: testkit.TID(), OpRank: posts.CommunityOpPut},

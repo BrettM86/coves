@@ -113,7 +113,7 @@ func TestModerationCommentConsumerReconcilesRemovedImages(t *testing.T) {
 			post, err := postgres.NewPostRepository(db).GetRawIndexedRow(ctx, postURI)
 			require.NoError(t, err)
 
-			moderationRepo := postgres.NewModerationRepository(db, "", nil)
+			moderationRepo := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 			purger := &consumerPurger{db: db}
 			consumer := jetstream.NewCommentEventConsumer(postgres.NewCommentRepository(db), db,
 				jetstream.WithCommentMediaReconciler(moderation.NewMediaReconciler(moderationRepo, fixtures.InstanceDID(), purger)))
@@ -307,7 +307,7 @@ func TestModerationCommentConsumerReconcilesMalformedEmbeds(t *testing.T) {
 			post, err := postgres.NewPostRepository(db).GetRawIndexedRow(ctx, postURI)
 			require.NoError(t, err)
 
-			moderationRepo := postgres.NewModerationRepository(db, "", nil)
+			moderationRepo := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 			purger := &consumerPurger{db: db}
 			consumer := jetstream.NewCommentEventConsumer(postgres.NewCommentRepository(db), db,
 				jetstream.WithCommentMediaReconciler(moderation.NewMediaReconciler(moderationRepo, fixtures.InstanceDID(), purger)))

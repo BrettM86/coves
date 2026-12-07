@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"Coves/internal/core/posts"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -44,7 +45,7 @@ func TestAdmissionRepo_ConcurrentCommunityEventsConverge(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	subject := newAdmissionSubject(t, db)
@@ -173,7 +174,7 @@ func TestAdmissionRepo_SameTupleDuplicateAppliesExactlyOnce(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// The multi-feed overlap case in its purest form: two consumers deliver the
@@ -240,7 +241,7 @@ func TestAdmissionRepo_AuthorEditsRacingCommunityEvents(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// Production's actual mix: the author edits (fast path AND firehose carry

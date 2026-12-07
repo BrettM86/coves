@@ -113,7 +113,7 @@ func countModerationActions(t *testing.T, db *sql.DB, subjectURI, action string)
 func TestModerationConcurrentRemovesRejectStaleVersion(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, _ := indexedModerationComment(t, db, true, "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	seed, err := service.RemoveContent(t.Context(), fixtures.DID("seedremoveadmin"), moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "seed-remove",
 		Reason: moderationConcurrencyReason,
@@ -300,7 +300,7 @@ func TestModerationRestoreRacesCommentConsumer(t *testing.T) {
 			subject, authorDID, _ := indexedModerationComment(t, db, true, "")
 			var rootURI, rootCID string
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT root_uri, root_cid FROM comments WHERE uri = $1`, subject.URI).Scan(&rootURI, &rootCID))
-			service := newPostgresModerationService(db)
+			service := newPostgresModerationService(t, db)
 			removed, err := service.RemoveContent(t.Context(), fixtures.DID("consumerraceadmin"), moderation.RemoveContentRequest{
 				Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "consumer-race-remove",
 				Reason: moderationConcurrencyReason,
@@ -317,7 +317,7 @@ func TestModerationRestoreRacesCommentConsumer(t *testing.T) {
 			}
 
 			gate := &gatedMediaReconciler{
-				inner:      moderation.NewMediaReconciler(postgres.NewModerationRepository(db, "", nil), fixtures.InstanceDID(), nil),
+				inner:      moderation.NewMediaReconciler(postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), fixtures.InstanceDID(), nil),
 				reconciled: make(chan struct{}), release: make(chan struct{}),
 			}
 			consumer := jetstream.NewCommentEventConsumer(postgres.NewCommentRepository(db), db, jetstream.WithCommentMediaReconciler(gate))
@@ -412,7 +412,7 @@ func TestModerationRestoreRacesCommentConsumer(t *testing.T) {
 			assert.Equal(t, moderation.OutcomeApplied, restored.result.Outcome)
 			assert.False(t, decisionActive)
 			assert.Zero(t, activeBlocks, "no active media block may remain tied to a restored action")
-			blocked, err := postgres.NewModerationRepository(db, "", nil).IsBlocked(t.Context(), authorDID, moderationImageCIDTwo)
+			blocked, err := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)).IsBlocked(t.Context(), authorDID, moderationImageCIDTwo)
 			require.NoError(t, err)
 			assert.False(t, blocked, "the restored comment's image must be servable")
 		})
@@ -422,7 +422,7 @@ func TestModerationRestoreRacesCommentConsumer(t *testing.T) {
 func TestModerationConcurrentRestoresReverseActionOnlyOnce(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, _ := indexedModerationComment(t, db, true, "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	removed, err := service.RemoveContent(t.Context(), fixtures.DID("restoreraceadmin"), moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "restore-race-remove",
 		Reason: moderationConcurrencyReason,
@@ -480,7 +480,7 @@ func TestModerationConcurrentNewKeysCannotExceedActorCap(t *testing.T) {
 	db := testkit.DB(t)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 2},
 	)
 	actor := fixtures.DID("capraceadmin")

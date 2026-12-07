@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
 	"Coves/tests/fixtures"
@@ -39,10 +40,14 @@ type Moderator struct {
 // New returns a Moderator over db with the indexed community repository as
 // the community check and labels unpublished.
 func New(db *sql.DB) *Moderator {
+	gates, err := notifications.NewModerationOutcomeGates(fixtures.InstanceDID(), notifications.TrustNoBridgeHosts{})
+	if err != nil {
+		panic(fmt.Sprintf("building moderation outcome gates: %v", err))
+	}
 	return &Moderator{
 		service: moderation.NewService(
 			moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-			postgres.NewModerationRepository(db, "", nil),
+			postgres.NewModerationRepository(db, gates),
 			moderation.Config{
 				InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 				Communities: postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),

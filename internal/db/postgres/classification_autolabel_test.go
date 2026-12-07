@@ -13,6 +13,7 @@ import (
 	"Coves/internal/classifier/cloudflare/cloudflaretest"
 	"Coves/internal/core/classification"
 	"Coves/internal/core/moderation"
+	"Coves/tests/fixtures"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/stretchr/testify/assert"
@@ -58,7 +59,7 @@ func (f *classificationFixture) autoLabelModerationServiceWith(t *testing.T, pre
 	t.Helper()
 	key, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
-	return NewIndexedModerationServiceForTest(f.db, NewModerationRepository(f.db, "", nil), moderation.Config{
+	return NewIndexedModerationServiceForTest(f.db, NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t)), moderation.Config{
 		InstanceDID: classificationInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 		LabelSigningKey: key, CursorSecret: "classification-autolabel-cursor-secret", AutoLabelPreChecks: preChecks,
 	})
@@ -554,7 +555,7 @@ func TestAutoLabelDoesNotReapplyARetractedLabelAfterItsIdempotencyRecordExpires(
 		WHERE actor_did = $1 AND key LIKE 'classification-result:%'
 	`, classificationInstanceDID)
 	require.NoError(t, err)
-	swept, err := NewModerationRepository(f.db, "", nil).DeleteExpiredIdempotencyKeys(t.Context(), time.Now())
+	swept, err := NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t)).DeleteExpiredIdempotencyKeys(t.Context(), time.Now())
 	require.NoError(t, err)
 	require.Positive(t, swept, "fixture: the automatic label's idempotency record is swept")
 

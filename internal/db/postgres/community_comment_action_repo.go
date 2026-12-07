@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -122,8 +123,12 @@ type localCommentRemoval struct {
 // (delete of the removal record) drops the row and retracts an applied
 // removal. Each changed decision advances the comment's community version
 // once. Exactly one action names the intent's actor, with the removal's
-// mapped code as its reason (a restore's, the deleted removal's code); then
-// the intent completes and its idempotency record is saved.
+// mapped code as its reason (a restore's, the deleted removal's code). A
+// completion that applies or retracts the removal notifies the comment's
+// author in this transaction, through the transaction's gates; one that
+// attributes a retraction the firehose indexed first attributes its
+// notification (attributeRestoreNotificationTx). Then the intent completes
+// and its idempotency record is saved.
 func (t *communityActionTransaction) completeCommentIntent(ctx context.Context, intent moderation.CommunityIntent, commit moderation.CommunityCommit, idempotencyTTL time.Duration) (moderation.CommunityActionResult, error) {
 	if commit.GateRev == "" {
 		return moderation.CommunityActionResult{}, fmt.Errorf("complete community comment intent %s: no gate rev", intent.ID)
@@ -145,7 +150,7 @@ func (t *communityActionTransaction) completeCommentIntent(ctx context.Context, 
 	}
 	var actionID string
 	if intent.Op == "delete" {
-		actionID, err = retractLocalCommentRemoval(ctx, t.tx, removal, intent.CreatedAt)
+		actionID, err = retractLocalCommentRemoval(ctx, t.tx, t.gates, removal, intent.CreatedAt)
 	} else {
 		var body standRecordBody
 		if err := json.Unmarshal(intent.Record, &body); err != nil {
@@ -159,7 +164,7 @@ func (t *communityActionTransaction) completeCommentIntent(ctx context.Context, 
 				return moderation.CommunityActionResult{}, fmt.Errorf("the CID of community comment intent %s's removal: %w", intent.ID, err)
 			}
 		}
-		actionID, err = applyLocalCommentRemoval(ctx, t.tx, removal, commit.RecordCID, body)
+		actionID, err = applyLocalCommentRemoval(ctx, t.tx, t.gates, removal, commit.RecordCID, body)
 	}
 	if err != nil {
 		return moderation.CommunityActionResult{}, err
@@ -180,8 +185,12 @@ func (t *communityActionTransaction) completeCommentIntent(ctx context.Context, 
 // and applies it with the intent's actor, returning the action that records
 // it: a new apply-removal, or, when the index already holds this record
 // applied, the action that applied it. A removal whose comment's thread does
-// not resolve to the community stays held, its action logged.
-func applyLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localCommentRemoval, recordCID string, body standRecordBody) (string, error) {
+// not resolve to the community stays held, its action logged. Only a first
+// application notifies the comment's author, naming the intent's actor and
+// snapshotting the record in hand; a superseded completion, a replay and a
+// rewrite of the applied removal notify nobody, and a held removal passes
+// its logged action to the mapping as held, which writes no row.
+func applyLocalCommentRemoval(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, removal localCommentRemoval, recordCID string, body standRecordBody) (string, error) {
 	action := commentRemovalAction{
 		action: moderation.ActionApplyRemoval, communityDID: removal.communityDID,
 		subjectURI: removal.subjectURI, observedCID: body.Subject.CID,
@@ -199,15 +208,21 @@ func applyLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localComm
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("read community comment removal: %w", err)
 	}
+	// The record's createdAt (NULL when unparsable) judges the freshness of a
+	// held removal applied later.
+	createdAt, parseErr := time.Parse(time.RFC3339, body.CreatedAt)
 	indexed, err := tx.ExecContext(ctx, `
 		INSERT INTO community_comment_removals
-		    (repository_did, record_key, record_cid, subject_uri, subject_cid, state, code, reason)
-		VALUES ($1, $2, $3, $4, $5, 'held', NULLIF($6, ''), NULLIF($7, ''))
+		    (repository_did, record_key, record_cid, subject_uri, subject_cid, state, code, reason,
+		     record_created_at)
+		VALUES ($1, $2, $3, $4, $5, 'held', NULLIF($6, ''), NULLIF($7, ''), $8)
 		ON CONFLICT (repository_did, record_key) DO UPDATE SET
 		    record_cid = EXCLUDED.record_cid, subject_cid = EXCLUDED.subject_cid,
-		    code = EXCLUDED.code, reason = EXCLUDED.reason, updated_at = NOW()
+		    code = EXCLUDED.code, reason = EXCLUDED.reason,
+		    record_created_at = EXCLUDED.record_created_at, outbox_echo = FALSE, updated_at = NOW()
 		WHERE community_comment_removals.subject_uri = EXCLUDED.subject_uri
-	`, removal.communityDID, removal.recordKey, recordCID, removal.subjectURI, body.Subject.CID, body.Code, body.Reason)
+	`, removal.communityDID, removal.recordKey, recordCID, removal.subjectURI, body.Subject.CID, body.Code, body.Reason,
+		sql.NullTime{Time: createdAt, Valid: parseErr == nil})
 	if err != nil {
 		return "", fmt.Errorf("index community comment removal: %w", err)
 	}
@@ -236,12 +251,59 @@ func applyLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localComm
 		return actionID, advanceCommunitySubjectVersion(ctx, tx, removal.communityDID, removal.subjectURI)
 	}
 	if !resolved || rootCommunityDID != removal.communityDID {
-		return insertCommentRemovalAction(ctx, tx, action)
+		actionID, err := insertCommentRemovalAction(ctx, tx, action)
+		if err != nil {
+			return "", err
+		}
+		return actionID, notifyCommentRemovalTx(ctx, tx, gates, commentRemovalNotice{
+			action: moderation.ActionRemove, actionID: actionID, communityDID: removal.communityDID,
+			subjectURI: removal.subjectURI, subjectCID: body.Subject.CID, rootURI: rootURI,
+			code: body.Code, reason: body.Reason, actorDID: removal.actor.actorDID, held: true,
+		})
 	}
-	return applyRemoval(ctx, tx, commentRemovalApplication{
+	actionID, err := applyRemoval(ctx, tx, commentRemovalApplication{
 		repositoryDID: removal.communityDID, recordKey: removal.recordKey,
 		subjectURI: removal.subjectURI, subjectCID: body.Subject.CID, rootURI: rootURI,
 		reason: action.reason, reversesID: movedID.String, actor: removal.actor,
+	})
+	if err != nil {
+		return "", err
+	}
+	return actionID, notifyCommentRemovalTx(ctx, tx, gates, commentRemovalNotice{
+		action: moderation.ActionRemove, actionID: actionID, communityDID: removal.communityDID,
+		subjectURI: removal.subjectURI, subjectCID: body.Subject.CID, rootURI: rootURI,
+		code: body.Code, reason: body.Reason, actorDID: removal.actor.actorDID,
+	})
+}
+
+// commentRemovalNotice is a community comment removal or restore as its
+// notification needs it: the logged action, the comment and its thread's
+// post, the removal's code and reason (for a restore, the lifted removal's)
+// and the acting moderator ("" for none). An inherited change carries its
+// effect time; a removal logged held (its comment's thread not resolved to
+// the community), a change made because the comment moved community, or the
+// echo of a record this instance's outbox wrote, notifies nobody.
+type commentRemovalNotice struct {
+	action, actionID, communityDID string
+	subjectURI, subjectCID         string
+	rootURI, code, reason          string
+	actorDID                       string
+	inherited                      bool
+	effectTime                     time.Time
+	held, subjectMoved, outboxEcho bool
+}
+
+// notifyCommentRemovalTx writes the comment author's contentRemoved or
+// contentRestored notification for notice in its transaction, under
+// notifications.ModerationOutcomeFor and the recipient gates.
+func notifyCommentRemovalTx(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, notice commentRemovalNotice) error {
+	return notifyModerationOutcomeTx(ctx, tx, gates, notifications.ModerationChange{
+		ActionID: notice.actionID, Scope: moderation.ScopeCommunity, SubjectKind: "comment",
+		SubjectURI: notice.subjectURI, SubjectCID: notice.subjectCID, RootPostURI: notice.rootURI,
+		Action: notice.action, ActorDID: notice.actorDID, CommunityDID: notice.communityDID,
+		Current: true, ContentChanged: true, Inherited: notice.inherited, EffectTime: notice.effectTime,
+		RemovalScope: notifications.RemovalScopeCommunity, RemovalCode: notice.code, RemovalReason: notice.reason,
+		Held: notice.held, SubjectMoved: notice.subjectMoved, OutboxEcho: notice.outboxEcho,
 	})
 }
 
@@ -251,18 +313,24 @@ func applyLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localComm
 // the gate already holds a later change (its delete was indexed first with no
 // actor, after intentCreatedAt, possibly not matched to this intent because
 // the batch deleted a rewrite the index never saw), that retract-removal is
-// attributed to the actor with the deleted code instead of logging a second.
-func retractLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localCommentRemoval, intentCreatedAt time.Time) (string, error) {
+// attributed to the actor with the deleted code instead of logging a second,
+// and so is its notification. A retraction of an applied removal notifies
+// the comment's author, naming the intent's actor, with the lifted removal's
+// indexed code and reason, unless the removal was the echo of a record this
+// instance's outbox wrote.
+func retractLocalCommentRemoval(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, removal localCommentRemoval, intentCreatedAt time.Time) (string, error) {
 	action := commentRemovalAction{
 		action: moderation.ActionRetractRemoval, communityDID: removal.communityDID,
 		subjectURI: removal.subjectURI, actor: removal.actor,
 	}
-	var state, code string
+	var state, code, indexedReason, subjectCID string
 	var applyActionID sql.NullString
+	var outboxEcho bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT state, apply_action_id, COALESCE(code, '') FROM community_comment_removals
+		SELECT state, apply_action_id, COALESCE(code, ''), COALESCE(reason, ''), subject_cid, outbox_echo
+		FROM community_comment_removals
 		WHERE repository_did = $1 AND record_key = $2 FOR UPDATE
-	`, removal.communityDID, removal.recordKey).Scan(&state, &applyActionID, &code)
+	`, removal.communityDID, removal.recordKey).Scan(&state, &applyActionID, &code, &indexedReason, &subjectCID, &outboxEcho)
 	indexed := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("lock community comment removal: %w", err)
@@ -270,6 +338,7 @@ func retractLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localCo
 	// The removal the restore's batch deleted is the latest attempt's: an
 	// external rewrite not yet indexed may have replaced the indexed one. The
 	// indexed code stands in only when no attempt was recorded.
+	indexedCode := code
 	deletedCode, recorded, err := deletedRemovalCode(ctx, tx, removal.intentID)
 	if err != nil {
 		return "", err
@@ -279,7 +348,11 @@ func retractLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localCo
 	}
 	action.reason = moderation.CommunityRemovalActionReason(code)
 	if !removal.current || !indexed {
-		return attributeOrInsertRetraction(ctx, tx, action, intentCreatedAt)
+		actionID, attributed, err := attributeOrInsertRetraction(ctx, tx, action, intentCreatedAt)
+		if err != nil || !attributed {
+			return actionID, err
+		}
+		return actionID, attributeRestoreNotificationTx(ctx, tx, actionID, removal.actor.actorDID)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM community_comment_removals WHERE repository_did = $1 AND record_key = $2
@@ -289,9 +362,16 @@ func retractLocalCommentRemoval(ctx context.Context, tx *sql.Tx, removal localCo
 	if state != "applied" {
 		return insertCommentRemovalAction(ctx, tx, action)
 	}
-	retractID, err := retractCommunityRemoval(ctx, tx, removal.communityDID, removal.subjectURI, applyActionID.String,
+	retractID, rootURI, err := retractCommunityRemoval(ctx, tx, removal.communityDID, removal.subjectURI, applyActionID.String,
 		action.reason, removal.actor)
 	if err != nil {
+		return "", err
+	}
+	if err := notifyCommentRemovalTx(ctx, tx, gates, commentRemovalNotice{
+		action: moderation.ActionRestore, actionID: retractID, communityDID: removal.communityDID,
+		subjectURI: removal.subjectURI, subjectCID: subjectCID, rootURI: rootURI,
+		code: indexedCode, reason: indexedReason, actorDID: removal.actor.actorDID, outboxEcho: outboxEcho,
+	}); err != nil {
 		return "", err
 	}
 	return retractID, advanceCommunitySubjectVersion(ctx, tx, removal.communityDID, removal.subjectURI)
@@ -317,10 +397,10 @@ func deletedRemovalCode(ctx context.Context, tx *sql.Tx, intentID string) (strin
 // attributeOrInsertRetraction attributes to action's actor, with action's
 // reason, the latest actorless retract-removal of the comment in its
 // community logged since since, the firehose's record of the delete the
-// restore committed, and returns it; with none, it logs action.
-func attributeOrInsertRetraction(ctx context.Context, tx *sql.Tx, action commentRemovalAction, since time.Time) (string, error) {
-	var actionID string
-	err := tx.QueryRowContext(ctx, `
+// restore committed, and returns it with attributed true; with none, it logs
+// action.
+func attributeOrInsertRetraction(ctx context.Context, tx *sql.Tx, action commentRemovalAction, since time.Time) (actionID string, attributed bool, err error) {
+	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM moderation_actions
 		WHERE scope_kind = 'community' AND scope_community_did = $1 AND subject_uri = $2
 		  AND action = 'retract-removal' AND origin = $3 AND actor_did = ''
@@ -329,10 +409,11 @@ func attributeOrInsertRetraction(ctx context.Context, tx *sql.Tx, action comment
 		LIMIT 1
 	`, action.communityDID, action.subjectURI, moderation.OriginInherited, moderation.ReasonSubjectMoved, since.UTC()).Scan(&actionID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return insertCommentRemovalAction(ctx, tx, action)
+		actionID, err = insertCommentRemovalAction(ctx, tx, action)
+		return actionID, false, err
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the comment's inherited retract-removal: %w", err)
+		return "", false, fmt.Errorf("read the comment's inherited retract-removal: %w", err)
 	}
 	// The firehose logged the indexed code; the restore's batch may have
 	// deleted a rewrite the index never saw, so action.reason replaces it.
@@ -341,17 +422,18 @@ func attributeOrInsertRetraction(ctx context.Context, tx *sql.Tx, action comment
 		WHERE id = $1 AND origin = $6
 	`, actionID, action.actor.actorDID, action.actor.adminActing, moderation.OriginLocal, action.reason,
 		moderation.OriginInherited); err != nil {
-		return "", fmt.Errorf("attribute community comment retract-removal %s: %w", actionID, err)
+		return "", false, fmt.Errorf("attribute community comment retract-removal %s: %w", actionID, err)
 	}
-	return actionID, nil
+	return actionID, true, nil
 }
 
 // completeCommentRemoveIntentFromEvent completes the open comment remove
 // intent whose commit the firehose removal record is (openRemovalIntentFor:
 // its latest batch's body has the record's CID, its guard rev is before the
 // record's), with its actor at the record's rev, and reports whether one did.
-// The caller holds the record's rev gate, advanced to the record's rev.
-func completeCommentRemoveIntentFromEvent(ctx context.Context, tx *sql.Tx, removal moderation.CommunityCommentRemoval) (bool, error) {
+// The caller holds the record's rev gate, advanced to the record's rev. gates
+// gate the completion's notification.
+func completeCommentRemoveIntentFromEvent(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, removal moderation.CommunityCommentRemoval) (bool, error) {
 	if removal.Rev == "" {
 		return false, nil
 	}
@@ -363,7 +445,7 @@ func completeCommentRemoveIntentFromEvent(ctx context.Context, tx *sql.Tx, remov
 	commit := moderation.CommunityCommit{
 		Rev: removal.Rev, GateRev: removal.Rev, RecordCID: removal.RecordCID, CompletedAt: time.Now(),
 	}
-	if _, err := (&communityActionTransaction{tx: tx}).completeCommentIntent(ctx, *intent, commit, intent.IdempotencyRetention); err != nil {
+	if _, err := (&communityActionTransaction{tx: tx, gates: gates}).completeCommentIntent(ctx, *intent, commit, intent.IdempotencyRetention); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -373,8 +455,9 @@ func completeCommentRemoveIntentFromEvent(ctx context.Context, tx *sql.Tx, remov
 // intent on the removal record whose commit a firehose delete at rev is: its
 // guard rev is before rev and its latest recorded batch deleted the record at
 // deletedCID, the one the index holds. It reports whether one did. The caller
-// holds the record's rev gate, advanced to rev.
-func completeCommentRestoreIntentFromEvent(ctx context.Context, tx *sql.Tx, repositoryDID, recordKey, subjectURI, deletedCID, rev string) (bool, error) {
+// holds the record's rev gate, advanced to rev. gates gate the completion's
+// notification.
+func completeCommentRestoreIntentFromEvent(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, repositoryDID, recordKey, subjectURI, deletedCID, rev string) (bool, error) {
 	removalURI := "at://" + repositoryDID + "/" + posts.RemovalCollection + "/" + recordKey
 	intent, err := openRestoreIntentFor(ctx, tx, removalURI, rev)
 	if err != nil || intent == nil || !isCommentIntent(*intent) || intent.SubjectURI != subjectURI {
@@ -394,7 +477,7 @@ func completeCommentRestoreIntentFromEvent(ctx context.Context, tx *sql.Tx, repo
 		return false, nil
 	}
 	commit := moderation.CommunityCommit{Rev: rev, GateRev: rev, CompletedAt: time.Now()}
-	if _, err := (&communityActionTransaction{tx: tx}).completeCommentIntent(ctx, *intent, commit, intent.IdempotencyRetention); err != nil {
+	if _, err := (&communityActionTransaction{tx: tx, gates: gates}).completeCommentIntent(ctx, *intent, commit, intent.IdempotencyRetention); err != nil {
 		return false, err
 	}
 	return true, nil

@@ -109,7 +109,7 @@ func TestModerationPostRepositoryRemovalPersistence(t *testing.T) {
 			if scenario.requestedCID != "" {
 				requested.CID = scenario.requestedCID
 			}
-			service := newPostgresModerationService(db)
+			service := newPostgresModerationService(t, db)
 			removed := removeIndexedModerationPost(t, service, requested)
 			expectedState := moderation.RecordStatePresent
 			if scenario.softDeleted {
@@ -173,7 +173,7 @@ func TestModerationPostRepositoryRemovalPersistence(t *testing.T) {
 
 func TestModerationPostRepositoryNeverIndexed(t *testing.T) {
 	db := testkit.DB(t)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	missing := moderation.StrongRef{URI: "at://" + fixtures.DID("neverindexedpost") + "/" + moderation.PostV2Collection + "/" + testkit.TID(), CID: moderationPostCID}
 	result, err := service.RemoveContent(t.Context(), fixtures.DID("postremovaladmin"), moderation.RemoveContentRequest{
 		Subject: missing, ExpectedVersion: "v0", IdempotencyKey: "missing-post",
@@ -192,7 +192,7 @@ func TestModerationPostRepositoryReconcilesEditedImagesInTransaction(t *testing.
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
 	subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "edited moderated post", moderationTwoImageEmbed())
-	removed := removeIndexedModerationPost(t, newPostgresModerationService(db), subject)
+	removed := removeIndexedModerationPost(t, newPostgresModerationService(t, db), subject)
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
@@ -202,7 +202,7 @@ func TestModerationPostRepositoryReconcilesEditedImagesInTransaction(t *testing.
 	thirdImage := fmt.Sprintf(`{"$type":"social.coves.embed.images","images":[{"image":{"ref":{"$link":"%s"}}},{"image":{"ref":{"$link":"%s"}}},{"image":{"ref":{"$link":"%s"}}}]}`, moderationImageCIDOne, moderationImageCIDTwo, thirdCID)
 	_, err = tx.ExecContext(t.Context(), `UPDATE posts SET embed = $1::jsonb WHERE uri = $2`, thirdImage, subject.URI)
 	require.NoError(t, err)
-	reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(db, "", nil), fixtures.InstanceDID(), nil)
+	reconciler := moderation.NewMediaReconciler(postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), fixtures.InstanceDID(), nil)
 	blocks, err := reconciler.ReconcileTx(t.Context(), tx, subject.URI)
 	require.NoError(t, err, "the consumer's post media seam must read the edited post inside its transaction")
 	require.Len(t, blocks, 1)
@@ -233,7 +233,7 @@ func TestModerationPostRepositoryRemovalVisibilityAndRestore(t *testing.T) {
 	communityFeedRepo := postgres.NewCommunityFeedViaFeed(db)
 	discoverRepo := postgres.NewDiscoverViaFeed(db)
 	timelineRepo := postgres.NewTimelineViaFeed(db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 
 	check := func(stage string, want []string, count int) {
 		t.Helper()

@@ -28,11 +28,12 @@ func TestBuildDeciderDeps_WiresTheFirehoseQuotaCounter(t *testing.T) {
 	// A non-nil AdmissionRepository is all this needs — the test never queries it,
 	// it only asserts the wiring PASSES it through. NewAdmissionRepository(nil)
 	// wraps a nil DB without touching it, so no infrastructure is required.
-	admissionRepo := postgresRepo.NewAdmissionRepository(nil)
+	admissionRepo := postgresRepo.NewAdmissionRepository(nil, testModerationOutcomeGates(t))
 
 	a := &application{
-		admissionRepo: admissionRepo,
-		cfg:           &config.Config{},
+		moderationOutcomeGates: testModerationOutcomeGates(t),
+		admissionRepo:          admissionRepo,
+		cfg:                    &config.Config{},
 	}
 
 	deps := a.buildDeciderDeps()

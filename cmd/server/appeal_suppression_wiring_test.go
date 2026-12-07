@@ -7,6 +7,7 @@ import (
 
 	"Coves/internal/config"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,6 +55,10 @@ func (*suppressionWiringTransaction) ActiveRemoval(context.Context, string, stri
 
 func (transaction *suppressionWiringTransaction) ActiveLabels(context.Context, string, string) ([]moderation.Action, error) {
 	return transaction.inserted, nil
+}
+
+func (*suppressionWiringTransaction) NotifyModerationOutcome(context.Context, notifications.ModerationChange) error {
+	return nil
 }
 
 func (*suppressionWiringTransaction) WriteModerationNotification(context.Context, moderation.ModerationNotification) error {

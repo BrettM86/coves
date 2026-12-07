@@ -36,7 +36,7 @@ func TestCreateReportOrdinaryStoresNoCID(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT cid FROM posts WHERE uri = $1`, postURI).Scan(&indexedCID))
 	require.NotEqual(t, ordinaryCallerCID, indexedCID, "the caller's CID differs from the indexed one")
 
-	repo := postgres.NewAdminReportRepository(db, fixtures.InstanceDID(), nil)
+	repo := postgres.NewAdminReportRepository(db, fixtures.ModerationOutcomeGates(t))
 	reader, ok := repo.(adminreports.ReportableSubjectReader)
 	require.True(t, ok, "the admin report repository is the reportable subject reader")
 	handler := NewCreateReportHandler(adminreports.NewService(repo, adminreports.WithReportableSubjectReader(reader)))

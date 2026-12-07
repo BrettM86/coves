@@ -112,12 +112,13 @@ func (s *service) restoreContent(ctx context.Context, actorDID string, request R
 		subjectIndexed := err == nil
 		recordState := RecordStateUnavailable
 		var current *StrongRef
-		var observedCID string
+		var observedCID, authorDID string
 		if err == nil {
 			if subject == nil {
 				return unavailable(errors.New("indexed subject lookup returned no subject"))
 			}
 			observedCID = subject.CID
+			authorDID = subject.AuthorDID
 			if subject.AuthorDeleted {
 				recordState = RecordStateDeleted
 			} else {
@@ -148,6 +149,17 @@ func (s *service) restoreContent(ctx context.Context, actorDID string, request R
 			return unavailable(errors.New("action insert returned no identifier"))
 		}
 		if err := tx.SetRemovalDecision(ctx, s.config.InstanceDID, removal.SubjectURI, removal.ID, false); err != nil {
+			return unavailable(err)
+		}
+		// The author hears of the restore, with the lifted removal's public
+		// reason, in its transaction: a failed notification write fails the
+		// restore. A subject with no indexed CID is named by the version the
+		// removal observed.
+		change := instanceContentRemovalChange(action, authorDID, removal.Reason)
+		if change.SubjectCID == "" {
+			change.SubjectCID = removal.ObservedCID
+		}
+		if err := tx.NotifyModerationOutcome(ctx, change); err != nil {
 			return unavailable(err)
 		}
 		// A subject whose indexed row is gone is restricted: its reversal is

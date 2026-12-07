@@ -15,6 +15,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/lib/pq"
@@ -120,7 +121,7 @@ func clsAgePostConsumer(author clsAgeAuthor, trusted bool) func(*testing.T, *sql
 			failing.getError = errClsUsersLookup
 			userService = failing
 		}
-		admissions := postgres.NewAdmissionRepository(db)
+		admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 		wired := []PostEventConsumerOption{
 			WithAdmissions(admissions),
 			WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),

@@ -29,7 +29,7 @@ func admissionSnapshot(t *testing.T, db *sql.DB, communityDID, postURI string) s
 
 func TestGetStatus_InstancePostRemovalPreservesCommunityAcceptance(t *testing.T) {
 	db := testkit.DB(t)
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db) // fixtures.Community sets hosted_by_did to this instance.
 	const postCID = "bafyreistatusseed"
 	rkey := testkit.TID()
@@ -63,7 +63,7 @@ func TestGetStatus_InstancePostRemovalPreservesCommunityAcceptance(t *testing.T)
 	commentRepository := postgres.NewCommentRepository(db)
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepository, commentRepository),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	ref := moderation.StrongRef{URI: subject.PostURI, CID: postCID}

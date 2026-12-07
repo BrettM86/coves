@@ -21,7 +21,7 @@ import (
 
 // communityReportGroupCommunitySQL is the community DID of a communityReport
 // row (alias n), whose subject is at://<community DID>.
-const communityReportGroupCommunitySQL = invitationCommunitySQL
+const communityReportGroupCommunitySQL = subjectCommunityDIDSQL
 
 // communityReportGroupAliveSQL is true while the communityReport group of
 // recipientExpr on communityExpr is served: the community is hosted here and
@@ -75,7 +75,7 @@ var reportedCommunitySQL = `SELECT reported.community_did
 // community's queue bumps nothing.
 func (r *postgresAdminReportRepo) bumpCommunityReportGroupsTx(ctx context.Context, tx *sql.Tx, reportID int64, reporterDID string) error {
 	var communityDID string
-	err := tx.QueryRowContext(ctx, reportedCommunitySQL, reportID, r.notificationAuthorityDID).Scan(&communityDID)
+	err := tx.QueryRowContext(ctx, reportedCommunitySQL, reportID, r.gates.AuthorityDID()).Scan(&communityDID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -98,7 +98,7 @@ func (r *postgresAdminReportRepo) bumpCommunityReportGroupsTx(ctx context.Contex
 	if len(members) == 0 {
 		return nil
 	}
-	unsuspended, err := unsuspendedAccountsTx(ctx, tx, members, r.notificationAuthorityDID)
+	unsuspended, err := unsuspendedAccountsTx(ctx, tx, members, r.gates.AuthorityDID())
 	if err != nil {
 		return err
 	}
@@ -121,8 +121,8 @@ func (r *postgresAdminReportRepo) bumpCommunityReportGroupsTx(ctx context.Contex
 		return nil
 	}
 
-	lookups := notificationLookups{tx: tx, indexTime: new(time.Time), authorityDID: r.notificationAuthorityDID}
-	intents, err := notifications.FanoutCommunityReport(ctx, lookups, r.notificationBridgeHosts, reporterDID, communityDID, candidates)
+	lookups := notificationLookups{tx: tx, indexTime: new(time.Time), authorityDID: r.gates.AuthorityDID()}
+	intents, err := notifications.FanoutCommunityReport(ctx, lookups, r.gates.BridgeHosts(), reporterDID, communityDID, candidates)
 	if err != nil {
 		return fmt.Errorf("fan out community report notifications: %w", err)
 	}

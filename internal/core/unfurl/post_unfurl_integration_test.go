@@ -419,7 +419,7 @@ func TestPostUnfurl_E2E_WithJetstream(t *testing.T) {
 	// Process through Jetstream consumer
 	consumer := jetstream.NewPostEventConsumer(
 		postRepo, communityRepo, userService, db,
-		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db)),
+		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 	err = consumer.HandleEvent(ctx, &jetstreamEvent)
 	require.NoError(t, err, "Failed to process Jetstream event")

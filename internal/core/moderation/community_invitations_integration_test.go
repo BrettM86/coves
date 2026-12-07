@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/notifications"
@@ -401,7 +403,7 @@ func TestCommunityInvitationDB_CommunityBanRefusesInviteAndAccept(t *testing.T) 
 	}
 	indexBan := func(t *testing.T, f *communityActionDBFixture, b communities.CommunityBan) {
 		t.Helper()
-		require.NoError(t, postgres.NewCommunityBanRepository(f.db).UpsertCommunityBan(context.Background(), b), "index the ban")
+		require.NoError(t, postgres.NewCommunityBanRepository(f.db, fixtures.ModerationOutcomeGates(t)).UpsertCommunityBan(context.Background(), b), "index the ban")
 	}
 
 	t.Run("in-force ban refuses the invite", func(t *testing.T) {
@@ -794,7 +796,7 @@ func TestCommunityInvitationDB_BanSubjectLockSerializesBanIndexing(t *testing.T)
 
 				banned := make(chan lockOutcome, 1)
 				go func() {
-					err := postgres.NewCommunityBanRepository(f.db).UpsertCommunityBan(ctx, communities.CommunityBan{
+					err := postgres.NewCommunityBanRepository(f.db, fixtures.ModerationOutcomeGates(t)).UpsertCommunityBan(ctx, communities.CommunityBan{
 						CommunityDID: rosterCommunity, SubjectDID: rosterOutsider,
 						RecordKey: "3kinviteeban", RecordCID: "bafyreiinviteeban", Reason: "spam",
 					})

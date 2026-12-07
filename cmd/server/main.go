@@ -144,7 +144,7 @@ func run() error {
 	startSeenPostsRetentionJob(backgroundCtx, &backgroundWG, app.seenPostsRetentionSweeper, seenPostsRetentionInterval)
 	startCommunitySignalJobs(backgroundCtx, &backgroundWG, app.communitySignals, app.communitySignalConfig.SweepInterval)
 	startModerationIdempotencySweepJob(backgroundCtx, &backgroundWG,
-		postgresRepo.NewModerationRepository(db, app.cfg.Instance.DID, app.bridgeTrust), moderationIdempotencySweepInterval)
+		postgresRepo.NewModerationRepository(db, app.moderationOutcomeGates), moderationIdempotencySweepInterval)
 	// Retries the #account confirmations that failed, with the store and
 	// confirmer the users consumer uses.
 	startAccountStatusRecheckJob(backgroundCtx, &backgroundWG,

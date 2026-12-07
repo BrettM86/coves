@@ -27,8 +27,11 @@ import (
 
 // withBridgeHosts rebuilds the fixture's report repository with bridgeHosts
 // as its trusted-bridge checker, the way cmd/server builds it.
-func (f reportNotificationFixture) withBridgeHosts(bridgeHosts notifications.BridgeHostChecker) reportNotificationFixture {
-	f.reports = NewAdminReportRepository(f.db, fixtures.InstanceDID(), bridgeHosts)
+func (f reportNotificationFixture) withBridgeHosts(t *testing.T, bridgeHosts notifications.BridgeHostChecker) reportNotificationFixture {
+	t.Helper()
+	gates, err := notifications.NewModerationOutcomeGates(fixtures.InstanceDID(), bridgeHosts)
+	require.NoError(t, err)
+	f.reports = NewAdminReportRepository(f.db, gates)
 	return f
 }
 
@@ -226,7 +229,7 @@ func TestCommunityReportNotification_RecipientEligibilityWhenTheReportIsFiled(t 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			f := newReportNotificationFixture(t).withBridgeHosts(bridgedNotificationHosts{})
+			f := newReportNotificationFixture(t).withBridgeHosts(t, bridgedNotificationHosts{})
 			community := f.rosteredCommunity(t, hostedCommunity, "rnwrite", 2)
 			control := f.rosteredCommunity(t, hostedCommunity, "rnwritectl", 1)
 			postURI := seedVisibilityPost(t, f.db, community.DID, "did:plc:rnauthor", "rnwritepost", "reported", communityQueuePostCreated)

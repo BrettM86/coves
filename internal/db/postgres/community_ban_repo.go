@@ -8,16 +8,24 @@ import (
 	"time"
 
 	"Coves/internal/core/communities"
+	"Coves/internal/core/notifications"
 )
 
 // CommunityBanRepository is the Postgres community ban index.
 type CommunityBanRepository struct {
-	db *sql.DB
+	db    *sql.DB
+	gates notifications.ModerationOutcomeGates
 }
 
-// NewCommunityBanRepository builds the ban index repository.
-func NewCommunityBanRepository(db *sql.DB) *CommunityBanRepository {
-	return &CommunityBanRepository{db: db}
+// NewCommunityBanRepository builds the ban index repository. gates are the
+// recipient gates of the ban notifications ApplyBanRecordEvent writes, for
+// inherited bans and for firehose-first completion of an open intent
+// (completeBanIntentFromEvent); zero gates panic.
+func NewCommunityBanRepository(db *sql.DB, gates notifications.ModerationOutcomeGates) *CommunityBanRepository {
+	if !moderationOutcomeGatesSet(gates) {
+		panic("postgres.NewCommunityBanRepository: zero moderation outcome gates")
+	}
+	return &CommunityBanRepository{db: db, gates: gates}
 }
 
 // GetCommunityBan returns the indexed ban on subjectDID in communityDID, or
@@ -61,54 +69,58 @@ func getCommunityBan(ctx context.Context, querier accountStatusQuerier, communit
 // indexed (same record key, CID, reason and expiry) changes nothing.
 func (r *CommunityBanRepository) UpsertCommunityBan(ctx context.Context, ban communities.CommunityBan) error {
 	return r.inTransaction(ctx, func(tx *sql.Tx) error {
-		_, err := upsertCommunityBanTx(ctx, tx, ban)
+		_, _, err := upsertCommunityBanTx(ctx, tx, ban)
 		return err
 	})
 }
 
 // upsertCommunityBanTx is UpsertCommunityBan in the caller's transaction. It
-// reports whether the index changed (false for the ban already indexed).
-func upsertCommunityBanTx(ctx context.Context, tx *sql.Tx, ban communities.CommunityBan) (bool, error) {
+// reports whether the index changed (false for the ban already indexed) and
+// whether the ban's reason or expiry differ from the subject's previously
+// indexed ban (true when none was indexed; false for a re-index that changes
+// only the record key or CID).
+func upsertCommunityBanTx(ctx context.Context, tx *sql.Tx, ban communities.CommunityBan) (changed, contentChanged bool, err error) {
 	var expiresAt sql.NullTime
 	if ban.ExpiresAt != nil {
 		expiresAt = sql.NullTime{Time: ban.ExpiresAt.UTC(), Valid: true}
 	}
 	if err := lockBanSubject(ctx, tx, ban.SubjectDID); err != nil {
-		return false, err
+		return false, false, err
 	}
 	// A redelivered event (the rev gate's claim lost after this
 	// transaction committed) finds its ban already indexed: it changes
 	// nothing, so it writes no history and advances no version.
-	var alreadyIndexed bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
-		    SELECT 1 FROM community_bans
-		    WHERE community_did = $1 AND subject_did = $2
-		      AND record_key = $3 AND record_cid = $4
-		      AND reason IS NOT DISTINCT FROM $5 AND expires_at IS NOT DISTINCT FROM $6
-		)
-	`, ban.CommunityDID, ban.SubjectDID, ban.RecordKey, ban.RecordCID, nullString(ban.Reason), expiresAt).Scan(&alreadyIndexed); err != nil {
-		return false, fmt.Errorf("check indexed community ban: %w", err)
+	var alreadyIndexed, sameContent bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT record_key = $3 AND record_cid = $4
+		           AND reason IS NOT DISTINCT FROM $5 AND expires_at IS NOT DISTINCT FROM $6,
+		       reason IS NOT DISTINCT FROM $5 AND expires_at IS NOT DISTINCT FROM $6
+		FROM community_bans
+		WHERE community_did = $1 AND subject_did = $2
+	`, ban.CommunityDID, ban.SubjectDID, ban.RecordKey, ban.RecordCID, nullString(ban.Reason), expiresAt).Scan(&alreadyIndexed, &sameContent)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, false, fmt.Errorf("check indexed community ban: %w", err)
 	}
 	if alreadyIndexed {
-		return false, nil
+		return false, false, nil
 	}
+	contentChanged = !sameContent
 	var order int64
 	if err := tx.QueryRowContext(ctx, `SELECT nextval('coves_index_order')`).Scan(&order); err != nil {
-		return false, fmt.Errorf("draw ban index order: %w", err)
+		return false, false, fmt.Errorf("draw ban index order: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE community_ban_history SET lifted_order = $3
 		WHERE community_did = $1 AND subject_did = $2 AND lifted_order IS NULL
 	`, ban.CommunityDID, ban.SubjectDID, order); err != nil {
-		return false, fmt.Errorf("lift overwritten community ban: %w", err)
+		return false, false, fmt.Errorf("lift overwritten community ban: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO community_ban_history
 		    (community_did, subject_did, record_key, record_cid, expires_at, index_order)
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`, ban.CommunityDID, ban.SubjectDID, ban.RecordKey, ban.RecordCID, expiresAt, order); err != nil {
-		return false, fmt.Errorf("record community ban history: %w", err)
+		return false, false, fmt.Errorf("record community ban history: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO community_bans
@@ -121,9 +133,9 @@ func upsertCommunityBanTx(ctx context.Context, tx *sql.Tx, ban communities.Commu
 		    expires_at = EXCLUDED.expires_at,
 		    indexed_at = EXCLUDED.indexed_at
 	`, ban.CommunityDID, ban.SubjectDID, ban.RecordKey, ban.RecordCID, nullString(ban.Reason), expiresAt, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("upsert community ban: %w", err)
+		return false, false, fmt.Errorf("upsert community ban: %w", err)
 	}
-	return true, advanceCommunitySubjectVersion(ctx, tx, ban.CommunityDID, ban.SubjectDID)
+	return true, contentChanged, advanceCommunitySubjectVersion(ctx, tx, ban.CommunityDID, ban.SubjectDID)
 }
 
 // DeleteCommunityBan removes the ban recorded at recordKey in communityDID's
@@ -132,15 +144,22 @@ func upsertCommunityBanTx(ctx context.Context, tx *sql.Tx, ban communities.Commu
 // an error and advances nothing.
 func (r *CommunityBanRepository) DeleteCommunityBan(ctx context.Context, communityDID, recordKey string) error {
 	return r.inTransaction(ctx, func(tx *sql.Tx) error {
-		_, _, err := deleteCommunityBanTx(ctx, tx, communityDID, recordKey)
+		_, err := deleteCommunityBanTx(ctx, tx, communityDID, recordKey)
 		return err
 	})
 }
 
+// deletedCommunityBan is the indexed ban deleteCommunityBanTx removed: its
+// subject ("" when no ban was indexed), record CID and expiry.
+type deletedCommunityBan struct {
+	subjectDID, recordCID string
+	expiresAt             *time.Time
+}
+
 // deleteCommunityBanTx is DeleteCommunityBan in the caller's transaction. It
-// returns the deleted ban's subject and record CID, "" when no ban was indexed
-// at recordKey.
-func deleteCommunityBanTx(ctx context.Context, tx *sql.Tx, communityDID, recordKey string) (string, string, error) {
+// returns the deleted ban, with an empty subject when no ban was indexed at
+// recordKey.
+func deleteCommunityBanTx(ctx context.Context, tx *sql.Tx, communityDID, recordKey string) (deletedCommunityBan, error) {
 	// The subject's lock comes before the lift's index order is drawn; the
 	// lift below re-checks lifted_order IS NULL after it.
 	var subjectDID string
@@ -149,31 +168,36 @@ func deleteCommunityBanTx(ctx context.Context, tx *sql.Tx, communityDID, recordK
 		WHERE community_did = $1 AND record_key = $2 AND lifted_order IS NULL
 	`, communityDID, recordKey).Scan(&subjectDID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", "", fmt.Errorf("find deleted community ban subject: %w", err)
+		return deletedCommunityBan{}, fmt.Errorf("find deleted community ban subject: %w", err)
 	}
 	if err == nil {
 		if err := lockBanSubject(ctx, tx, subjectDID); err != nil {
-			return "", "", err
+			return deletedCommunityBan{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE community_ban_history SET lifted_order = nextval('coves_index_order')
 			WHERE community_did = $1 AND record_key = $2 AND subject_did = $3 AND lifted_order IS NULL
 		`, communityDID, recordKey, subjectDID); err != nil {
-			return "", "", fmt.Errorf("lift deleted community ban: %w", err)
+			return deletedCommunityBan{}, fmt.Errorf("lift deleted community ban: %w", err)
 		}
 	}
-	var deletedSubjectDID, deletedCID string
+	var deleted deletedCommunityBan
+	var expiresAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
 		DELETE FROM community_bans WHERE community_did = $1 AND record_key = $2
-		RETURNING subject_did, record_cid
-	`, communityDID, recordKey).Scan(&deletedSubjectDID, &deletedCID)
+		RETURNING subject_did, record_cid, expires_at
+	`, communityDID, recordKey).Scan(&deleted.subjectDID, &deleted.recordCID, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
+		return deletedCommunityBan{}, nil
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("delete community ban: %w", err)
+		return deletedCommunityBan{}, fmt.Errorf("delete community ban: %w", err)
 	}
-	return deletedSubjectDID, deletedCID, advanceCommunitySubjectVersion(ctx, tx, communityDID, deletedSubjectDID)
+	if expiresAt.Valid {
+		expiry := expiresAt.Time.UTC()
+		deleted.expiresAt = &expiry
+	}
+	return deleted, advanceCommunitySubjectVersion(ctx, tx, communityDID, deleted.subjectDID)
 }
 
 // lockBanSubject takes the ban-subject advisory lock on subjectDID

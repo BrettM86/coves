@@ -34,7 +34,7 @@ func TestModerationContentSnapshotAuthorErasure(t *testing.T) {
 	keptName := testkit.UniqueIDWithPrefix(t, "snapkept")
 	keptDID := fixtures.DID(keptName)
 	fixtures.User(t, db, keptName+".test", keptDID)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 
 	keptPost := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, keptDID, "Kept author title", "")
 	legacyPost := indexedModerationPost(t, db, moderation.LegacyPostCollection, communityDID, erasedDID, "Erased legacy title", "")
@@ -72,7 +72,7 @@ func TestModerationContentSnapshotAuthorErasure(t *testing.T) {
 func TestModerationContentSnapshotErasureWaitsForInFlightRemoval(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "In-flight removal title", "")
 	gate, release := holdRestoreBeforeCommit(t, db)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -103,11 +103,11 @@ func TestModerationContentSnapshotErasureWaitsForInFlightRemoval(t *testing.T) {
 		err := gate.QueryRowContext(ctx, `
 			SELECT count(*) FROM pg_stat_activity
 			WHERE datname = current_database() AND pid <> pg_backend_pid()
-			  AND wait_event_type = 'Lock' AND wait_event <> 'advisory'
-			  AND query LIKE '%FROM posts WHERE%author_did%'
+			  AND wait_event_type = 'Lock'
+			  AND query NOT LIKE '%INSERT INTO moderation_idempotency_keys%'
 		`).Scan(&waiting)
 		return waiting == 1, err
-	}, testkit.WithDescription("the erasure waiting on the in-flight removal's lock on the post row"))
+	}, testkit.WithDescription("the erasure waiting on a lock the in-flight removal holds"))
 
 	release()
 	outcome := <-removed

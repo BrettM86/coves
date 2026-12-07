@@ -20,12 +20,29 @@ type NotificationView struct {
 	Author         *ProfileView  `json:"author,omitempty"`
 	UpvoteCount    int           `json:"upvoteCount,omitempty"`
 	RecentUpvoters []ProfileView `json:"recentUpvoters,omitempty"`
-	// Community is the inviting community of a communityInvitation.
+	// Community is the inviting community of a communityInvitation, the
+	// community of a communityReport, or the banning community of a
+	// communityBanned or communityUnbanned.
 	Community *posts.CommunityRef `json:"community,omitempty"`
 	// ReportCount is a communityReport's open report count.
 	ReportCount int `json:"reportCount,omitempty"`
 	// AppealOutcome is an appealResolved's outcome: granted or denied.
 	AppealOutcome string `json:"appealOutcome,omitempty"`
+	// BanReason is a communityBanned's ban reason.
+	BanReason string `json:"banReason,omitempty"`
+	// BanExpiresAt is a communityBanned's ban expiry; empty for a ban
+	// without expiry.
+	BanExpiresAt string `json:"banExpiresAt,omitempty"`
+	// Moderator is the moderator who banned or unbanned the recipient of a
+	// communityBanned or communityUnbanned; nil for an inherited change, a
+	// moderator since erased, or one with no indexed profile.
+	Moderator *ProfileView `json:"moderator,omitempty"`
+	// RemovalScope is a contentRemoved or contentRestored's scope.
+	RemovalScope string `json:"removalScope,omitempty"`
+	// RemovalCode is a contentRemoved or contentRestored's removal code.
+	RemovalCode string `json:"removalCode,omitempty"`
+	// RemovalReason is a contentRemoved or contentRestored's removal reason.
+	RemovalReason string `json:"removalReason,omitempty"`
 }
 
 // RootPostView is the thread's root post.

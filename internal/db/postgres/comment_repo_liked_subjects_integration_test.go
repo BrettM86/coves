@@ -122,7 +122,7 @@ func (f *likedSubjectsFixture) exec(t *testing.T, query string, args ...any) {
 // removeComment applies an instance moderation removal to an indexed comment.
 func (f *likedSubjectsFixture) removeComment(t *testing.T, subject moderation.StrongRef) {
 	t.Helper()
-	result, err := newPostgresModerationService(f.db).RemoveContent(t.Context(), fixtures.DID("commentremovaladmin"), moderation.RemoveContentRequest{
+	result, err := newPostgresModerationService(t, f.db).RemoveContent(t.Context(), fixtures.DID("commentremovaladmin"), moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "remove-liked-comment",
 		Reason: "social.coves.moderation.defs#reasonSpam",
 	})
@@ -342,7 +342,7 @@ func TestCommentRepository_GetLikedSubjectRefsAppliesVisibility(t *testing.T) {
 			name: "post the instance removed",
 			seed: func(t *testing.T, f *likedSubjectsFixture, _ moderation.StrongRef) []comments.LikedSubjectRef {
 				candidate := f.post(t, f.communityDID, f.authorDID, "3kcandidate22", candidateCreated)
-				removeIndexedModerationPostWithKey(t, newPostgresModerationService(f.db), candidate, "remove-liked-post")
+				removeIndexedModerationPostWithKey(t, newPostgresModerationService(t, f.db), candidate, "remove-liked-post")
 				f.vote(t, f.voterDID, "3kcandvote222", candidate.URI, "up", likedSubjectsBase.Add(time.Hour))
 				return nil
 			},
@@ -415,7 +415,7 @@ func TestCommentRepository_GetLikedSubjectRefsAppliesVisibility(t *testing.T) {
 			seed: func(t *testing.T, f *likedSubjectsFixture, _ moderation.StrongRef) []comments.LikedSubjectRef {
 				root := f.post(t, f.communityDID, f.authorDID, "3kcandroot222", candidateCreated)
 				candidate := f.comment(t, f.authorDID, "3kcomment2222", root, root, candidateCreated)
-				removeIndexedModerationPostWithKey(t, newPostgresModerationService(f.db), root, "remove-liked-root")
+				removeIndexedModerationPostWithKey(t, newPostgresModerationService(t, f.db), root, "remove-liked-root")
 				f.vote(t, f.voterDID, "3kcandvote222", candidate.URI, "up", likedSubjectsBase.Add(time.Hour))
 				return nil
 			},
@@ -467,7 +467,7 @@ func TestCommentRepository_GetLikedSubjectRefsAppliesVisibility(t *testing.T) {
 			name: "comment its community removed",
 			seed: func(t *testing.T, f *likedSubjectsFixture, baseline moderation.StrongRef) []comments.LikedSubjectRef {
 				candidate := f.comment(t, f.authorDID, "3kcomment2222", baseline, baseline, candidateCreated)
-				outcome, err := postgres.NewCommunityCommentRemovalRepository(f.db).RecordRemoval(t.Context(), moderation.CommunityCommentRemoval{
+				outcome, err := postgres.NewCommunityCommentRemovalRepository(f.db, fixtures.ModerationOutcomeGates(t)).RecordRemoval(t.Context(), moderation.CommunityCommentRemoval{
 					RepositoryDID: f.communityDID, RecordKey: "3kremoval2222", RecordCID: "bafyreilikedcommentremoval",
 					Rev: testkit.TID(), SubjectURI: candidate.URI, SubjectCID: candidate.CID, Code: "spam",
 				})

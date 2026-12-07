@@ -1178,7 +1178,10 @@ func (c *PostEventConsumer) handleCommunityDecisionEvent(ctx context.Context, ev
 	}
 
 	if commit.Operation == "delete" {
-		return c.applyCommunityDecisionDelete(ctx, communityDID, commit)
+		// A removal record's deletion takes effect at the firehose event's
+		// time (zero when the event carries none).
+		effectTime, _ := eventTime(event.TimeUS)
+		return c.applyCommunityDecisionDelete(ctx, communityDID, commit, effectTime)
 	}
 
 	if commit.Record == nil {
@@ -1542,12 +1545,12 @@ func (c *PostEventConsumer) applyRemoval(
 //
 // With an admission repository that indexes removal records
 // (CommunityRemovalRecordIndex), a post removal's deletion is resolved and
-// logged by that index instead.
-func (c *PostEventConsumer) applyCommunityDecisionDelete(ctx context.Context, communityDID string, commit *CommitEvent) error {
+// logged by that index instead, with deletionTime as the deletion's time.
+func (c *PostEventConsumer) applyCommunityDecisionDelete(ctx context.Context, communityDID string, commit *CommitEvent, deletionTime time.Time) error {
 	// A comment removal is indexed by (repo DID, rkey); a key it does not know
 	// may still be a post removal.
 	if commit.Collection == posts.RemovalCollection && c.communityCommentRemovals != nil {
-		if handled, err := c.deleteCommunityCommentRemoval(ctx, communityDID, commit); handled || err != nil {
+		if handled, err := c.deleteCommunityCommentRemoval(ctx, communityDID, commit, deletionTime); handled || err != nil {
 			return err
 		}
 	}
@@ -1557,6 +1560,7 @@ func (c *PostEventConsumer) applyCommunityDecisionDelete(ctx context.Context, co
 			CommunityDID: communityDID,
 			RecordKey:    commit.RKey,
 			Watermark:    posts.CommunityWatermark{Rev: commit.Rev},
+			EventTime:    deletionTime,
 		})
 		if err != nil {
 			return fmt.Errorf("withdrawing the removal %s/%s: %w", communityDID, commit.RKey, err)

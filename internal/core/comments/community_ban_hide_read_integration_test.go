@@ -94,7 +94,7 @@ func TestCommunityBanHiddenCommentsReadPaths(t *testing.T) {
 	post, err := postgres.NewPostRepository(db).GetRawIndexedRow(ctx, postURI)
 	require.NoError(t, err)
 
-	bans := postgres.NewCommunityBanRepository(db)
+	bans := postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 	postConsumer := jetstream.NewPostEventConsumer(
 		postgres.NewPostRepository(db), postgres.NewCommunityRepository(db, credentialciphertest.Fixed()), nil, db,
 		jetstream.WithPostCommunityBans(bans),
@@ -272,7 +272,7 @@ func TestCommunityBanForgedRootIntoBanningCommunity(t *testing.T) {
 	parent, err := postgres.NewPostRepository(db).GetRawIndexedRow(ctx, parentURI)
 	require.NoError(t, err)
 
-	bans := postgres.NewCommunityBanRepository(db)
+	bans := postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 	postConsumer := jetstream.NewPostEventConsumer(
 		postgres.NewPostRepository(db), postgres.NewCommunityRepository(db, credentialciphertest.Fixed()), nil, db,
 		jetstream.WithPostCommunityBans(bans),

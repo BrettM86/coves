@@ -12,6 +12,7 @@ import (
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -143,7 +144,7 @@ func TestCommunityRecordWriteQueue_OutboxRemovalEchoesLogNoCommunityAction(t *te
 			const cid = "bafyreioutboxecho"
 			uri := f.indexPV2(t, "outboxecho", cid, base)
 
-			moderationRepository := postgres.NewModerationRepository(db, "", nil)
+			moderationRepository := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 			var actionID string
 			require.NoError(t, moderationRepository.InTransaction(ctx, func(ctx context.Context, tx moderation.Transaction) error {
 				action, err := tx.InsertAction(ctx, moderation.Action{

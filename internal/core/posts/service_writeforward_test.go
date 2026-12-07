@@ -349,7 +349,7 @@ func newPostFixture(t *testing.T) *postFixture {
 	// The real engine, over the real production community-repo factory. Nothing
 	// here is a double: the factory's hosting test is credential presence, which
 	// is what the unhosted case in service_writeflip_test.go turns off.
-	admissions := postgres.NewAdmissionRepository(db)
+	admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	engine := posts.NewAcceptanceEngine(
 		admissions,
 		// The fast path does not re-decide — CreatePost has already run

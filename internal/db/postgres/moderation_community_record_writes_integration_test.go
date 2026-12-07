@@ -61,7 +61,7 @@ func newRecordWritesFixture(t *testing.T) recordWritesFixture {
 	communityDID, err := fixtures.Community(t.Context(), db, name, "owner"+name)
 	require.NoError(t, err)
 	return recordWritesFixture{
-		db: db, repository: postgres.NewModerationRepository(db, "", nil), communityDID: communityDID,
+		db: db, repository: postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), communityDID: communityDID,
 		dueAt: time.Now().UTC().Add(time.Minute),
 	}
 }
@@ -463,7 +463,7 @@ func TestModerationCommunityRecordWritesRollBackWithTheTransaction(t *testing.T)
 // indexed community copies that claim from its own profile) is not hosted.
 func TestModerationCommunityRecordWritesIsHostedCommunityIsCredentialPresence(t *testing.T) {
 	db := testkit.DB(t)
-	repository := postgres.NewModerationRepository(db, "", nil)
+	repository := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 	communityRepository := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
 	id := testkit.UniqueID(t)
 	hostedDID := "did:plc:recordhosted" + id
@@ -557,7 +557,7 @@ func newRecordWritesModerationService(db *sql.DB, store moderation.Store, hook m
 // it was.
 func TestModerationCommunityRecordWritesThroughTheModerationService(t *testing.T) {
 	db := testkit.DB(t)
-	repository := postgres.NewModerationRepository(db, "", nil)
+	repository := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 	fixture := recordWritesFixture{db: db, repository: repository, dueAt: time.Now().UTC().Add(time.Minute)}
 	subject, communityDID := credentialedModerationPost(t, db)
 	fixture.communityDID = communityDID
@@ -744,7 +744,7 @@ func TestModerationCommunityRecordWritesSweepAttemptsEveryDueRowOnce(t *testing.
 	repo.beforeWrite[first] = func() {
 		assert.True(t, fixture.requestRestore(t, first, firstAction, ""), "the first row is re-pended during its own attempt")
 	}
-	queue := moderation.NewCommunityRecordWriteQueue(fixture.repository, repo, postgres.NewAdmissionRepository(fixture.db),
+	queue := moderation.NewCommunityRecordWriteQueue(fixture.repository, repo, postgres.NewAdmissionRepository(fixture.db, fixtures.ModerationOutcomeGates(t)),
 		moderation.CommunityRecordWriteQueueConfig{Now: func() time.Time { return fixture.dueAt }})
 
 	require.NoError(t, queue.Sweep(t.Context()))

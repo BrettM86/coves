@@ -38,6 +38,13 @@ type notificationContractRow struct {
 	Community struct {
 		DID string `json:"did"`
 	} `json:"community"`
+	RemovalScope  string `json:"removalScope"`
+	RemovalCode   string `json:"removalCode"`
+	RemovalReason string `json:"removalReason"`
+	Moderator     struct {
+		DID    string `json:"did"`
+		Handle string `json:"handle"`
+	} `json:"moderator"`
 	ReportCount    int `json:"reportCount"`
 	UpvoteCount    int `json:"upvoteCount"`
 	RecentUpvoters []struct {

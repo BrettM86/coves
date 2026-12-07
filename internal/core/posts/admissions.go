@@ -267,6 +267,9 @@ type ApplyRemovalRecordDeleteCommand struct {
 	CommunityDID string
 	RecordKey    string
 	Watermark    CommunityWatermark
+	// EventTime is the firehose event's time_us, used for inherited-restore
+	// freshness.
+	EventTime time.Time
 }
 
 // RepinAcceptanceCommand moves a standing acceptance onto a new content CID

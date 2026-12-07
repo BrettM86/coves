@@ -76,7 +76,7 @@ func TestAccountBanSubjectLock_IndexingWaitsForAnInFlightBan(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = observer.Close() })
 			store := &pausingModerationStore{
-				Store: postgres.NewModerationRepository(f.db, "", nil), paused: make(chan struct{}), release: make(chan struct{}),
+				Store: postgres.NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t)), paused: make(chan struct{}), release: make(chan struct{}),
 			}
 			released := false
 			releaseBan := func() {

@@ -80,7 +80,7 @@ func snapshotRowCount(t *testing.T, db *sql.DB, actionID string) int {
 func TestModerationContentSnapshotCapture(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	post := func(title, embed string) moderation.StrongRef {
 		return indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, title, embed)
 	}
@@ -212,7 +212,7 @@ func TestModerationContentSnapshotCapture(t *testing.T) {
 func TestModerationContentSnapshotWithheldAfterAuthorDeletion(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	root := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Author deletion thread root", "")
 	// The SQL the post and comment consumers run when an author deletes.
 	const deletePost = `UPDATE posts SET deleted_at = NOW() WHERE uri = $1`
@@ -296,7 +296,7 @@ func TestModerationContentSnapshotWithheldAfterAuthorDeletion(t *testing.T) {
 func TestModerationContentSnapshotHiddenRemovalDeletesEarlierSnapshots(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	actor := fixtures.DID("snapshothiddenadmin")
 
 	for _, test := range []struct {
@@ -358,7 +358,7 @@ func TestModerationContentSnapshotHiddenRemovalDeletesEarlierSnapshots(t *testin
 func TestModerationContentSnapshotOnlyRemovalsKeepItAndEditsDoNotChangeIt(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	actor := fixtures.DID("snapshotlifecycleadmin")
 	subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Original snapshot title", snapshotLinkEmbed)
 	removalID := restrictedLogRemove(t, service, subject, snapshotReasonSpam)
@@ -410,7 +410,7 @@ func TestModerationContentSnapshotOnlyRemovalsKeepItAndEditsDoNotChangeIt(t *tes
 func TestModerationContentSnapshotRestoreKeepsCommentRoot(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	root := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Restore root post", "")
 	comment := restrictedLogComment(t, db, authorDID, root)
 	removalID := restrictedLogRemove(t, service, comment, snapshotReasonSpam)

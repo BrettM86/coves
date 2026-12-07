@@ -129,15 +129,16 @@ func TestRegisterXRPCRoutesServesGetViewerAuthority(t *testing.T) {
 	authority := moderation.NewAllowlistAuthority([]string{viewerModerationAdminDID})
 	clientConfig := indigooauth.NewLocalhostConfig("http://127.0.0.1:0/oauth/callback", []string{"atproto"})
 	app := &application{
-		cfg:                   &config.Config{Instance: config.InstanceConfig{DID: viewerModerationInstanceDID}},
-		oauthClient:           &oauth.OAuthClient{ClientApp: indigooauth.NewClientApp(&clientConfig, nil)},
-		authMiddleware:        middleware.NewOAuthAuthMiddleware(unsealer, store),
-		instanceAdminAuth:     middleware.NewInstanceAdminMiddleware(unsealer, store, nil, authority),
-		moderationAuthority:   authority,
-		mediaPipeline:         pipeline,
-		userBlockService:      unreachableUserBlockService{},
-		userService:           unreachableUserService{},
-		communityStateService: &moderation.CommunityStateService{},
+		moderationOutcomeGates: testModerationOutcomeGates(t),
+		cfg:                    &config.Config{Instance: config.InstanceConfig{DID: viewerModerationInstanceDID}},
+		oauthClient:            &oauth.OAuthClient{ClientApp: indigooauth.NewClientApp(&clientConfig, nil)},
+		authMiddleware:         middleware.NewOAuthAuthMiddleware(unsealer, store),
+		instanceAdminAuth:      middleware.NewInstanceAdminMiddleware(unsealer, store, nil, authority),
+		moderationAuthority:    authority,
+		mediaPipeline:          pipeline,
+		userBlockService:       unreachableUserBlockService{},
+		userService:            unreachableUserService{},
+		communityStateService:  &moderation.CommunityStateService{},
 	}
 	router := chi.NewRouter()
 	registerXRPCRoutes(router, app)

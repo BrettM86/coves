@@ -26,7 +26,7 @@ type subjectStateOutcome struct {
 func TestModerationSubjectStateReadSurvivesConcurrentLabelRetraction(t *testing.T) {
 	db := testkit.DB(t)
 	subject := indexedLabelPost(t, db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	label := labelPost(t, service, fixtures.DID("snapshotlabeladmin"), subject, "v0", "snapshot-label")
 
 	// Hold the writes a retraction makes, uncommitted, on a second connection.

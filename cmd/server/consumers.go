@@ -320,7 +320,7 @@ func (a *application) buildPostConsumer() *jetstream.PostEventConsumer {
 		jetstream.WithPostIdentityResolver(a.identityResolver),
 		jetstream.WithAdmissions(a.admissionRepo),
 		jetstream.WithPostCommunityCommentRemovals(a.communityCommentRemovals),
-		jetstream.WithPostCommunityBans(postgresRepo.NewCommunityBanRepository(a.db)),
+		jetstream.WithPostCommunityBans(postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates)),
 		jetstream.WithDeletedAccounts(postgresRepo.NewDeletedAccountRepository(a.db)),
 		jetstream.WithPostRecordFetcher(postFetcher),
 		jetstream.WithPostMediaReconciler(a.mediaReconciler),

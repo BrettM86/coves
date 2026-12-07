@@ -107,7 +107,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterEmailVerificationRoutes(r, app.emailVerificationService, app.authMiddleware)
 
 	communityGetOptions := []community.GetHandlerOption{
-		community.WithCommunityBans(postgresRepo.NewCommunityBanRepository(app.db)),
+		community.WithCommunityBans(postgresRepo.NewCommunityBanRepository(app.db, app.moderationOutcomeGates)),
 		community.WithViewerRole(app.communityRoleAuthorizer),
 		community.WithViewerInvitation(postgresRepo.NewCommunityInvitationRepository(app.db)),
 	}

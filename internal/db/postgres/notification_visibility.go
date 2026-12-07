@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
+
+	"github.com/lib/pq"
 )
 
 // commentHideReasonPendingBanCheck is the comments.hide_reason code (migration
@@ -24,13 +27,24 @@ const commentHideReasonCommunityBan = "community_ban"
 // n) every visibility predicate is evaluated against.
 const notificationRecipientSQL = "n.recipient_did"
 
-// invitationCommunitySQL is the community DID of a communityInvitation row
-// (alias n), whose subject is at://<community DID>.
-const invitationCommunitySQL = "split_part(n.subject_uri, '/', 3)"
+// subjectCommunityDIDSQL is the community DID of a row (alias n) whose subject
+// is at://<community DID>: one of communitySubjectReasons, or a
+// communityReport (communityReportGroupCommunitySQL).
+const subjectCommunityDIDSQL = "split_part(n.subject_uri, '/', 3)"
+
+// communitySubjectReasons are the reasons whose rows read hidden once their
+// community (the subject DID) is deleted. communityReport also has a community
+// subject but is left out on purpose: its group is served by its own alive
+// rule (communityReportGroupAliveSQL).
+const communitySubjectReasons = "'communityInvitation', 'communityBanned', 'communityUnbanned'"
+
+// contentRemovalReasons are the reasons whose subject its author sees
+// whatever its public state (authorExemptPostStateSQL).
+const contentRemovalReasons = "'contentRemoved', 'contentRestored'"
 
 // subjectReferenceReasons are the reasons whose subject is the recipient's
 // post or comment, whichever collection it names, with no producing record.
-const subjectReferenceReasons = "'upvote', 'contentLabeled', 'appealResolved'"
+const subjectReferenceReasons = "'upvote', 'contentLabeled', 'appealResolved', " + contentRemovalReasons
 
 type notificationVisibilitySQL struct {
 	joins               string
@@ -79,14 +93,22 @@ type notificationVisibilitySQL struct {
 // its own content as before; direct removal decisions on that content (or on a
 // comment's root post) still apply. An absent reference
 // position has NULL state; a row is visible iff no required reference is
-// hidden. Later chunks extend this same predicate rather than copying it.
+// hidden. On a contentRemoved or contentRestored row the recipient's own
+// indexed post subject never reads hidden, whatever its admission status
+// (authorExemptPostStateSQL); a comment subject
+// already reads its removal status. Later chunks extend this same predicate
+// rather than copying it.
 func notificationVisibility(bridgedTotals bool, authorityExpr string) notificationVisibilitySQL {
 	postCollection := fmt.Sprintf("split_part(%%s, '/', 4) IN ('%s', '%s')", posts.PostV2Collection, posts.LegacyPostCollection)
-	postLookup := func(alias, uri string) string {
+	postLookup := func(alias, uri string, authorExempt bool) string {
 		admissionJoin, admitted := admittedPostsPredicate(anonymousViewerSQL)
+		exemptBranch := ""
+		if authorExempt {
+			exemptBranch = authorExemptPostStateSQL(authorityExpr)
+		}
 		return fmt.Sprintf(`
 		LEFT JOIN LATERAL (
-			SELECT CASE
+			SELECT CASE%[9]s
 				WHEN a.status = 'removed' AND EXISTS (
 					SELECT 1 FROM notification_public_post_withdrawals withdrawal
 					WHERE withdrawal.post_uri = p.uri AND withdrawal.kind = 'communityWithdrawal')
@@ -105,7 +127,7 @@ func notificationVisibility(bridgedTotals bool, authorityExpr string) notificati
 			FROM posts p %[3]s
 			WHERE p.uri = %[4]s AND %[5]s
 		) %[6]s ON true`, admitted, moderatedState("p.uri", "p.community_did", "p.author_did", authorityExpr), admissionJoin, uri,
-			fmt.Sprintf(postCollection, uri), alias, communityRemovedSQL("p.community_did", authorityExpr), notificationRecipientSQL)
+			fmt.Sprintf(postCollection, uri), alias, communityRemovedSQL("p.community_did", authorityExpr), notificationRecipientSQL, exemptBranch)
 	}
 	postState := func(alias string) string { return "COALESCE(" + alias + ".state, 'hidden')" }
 	commentLookup := func(alias, uri string) string {
@@ -125,17 +147,17 @@ func notificationVisibility(bridgedTotals bool, authorityExpr string) notificati
 	subjectCollection := "split_part(n.subject_uri, '/', 4)"
 	recordCollection := "split_part(n.record_uri, '/', 4)"
 	visibility := notificationVisibilitySQL{
-		joins: postLookup("subject_post", "n.subject_uri") +
-			postLookup("record_post", "n.record_uri") +
-			postLookup("root_post", "n.root_post_uri") +
+		joins: postLookup("subject_post", "n.subject_uri", true) +
+			postLookup("record_post", "n.record_uri", false) +
+			postLookup("root_post", "n.root_post_uri", false) +
 			commentLookup("record_comment", "n.record_uri") +
 			commentLookup("subject_comment", "n.subject_uri"),
-		// An upvote, contentLabeled or appealResolved subject is a post or a
-		// comment.
+		// An upvote, contentLabeled, appealResolved, contentRemoved or
+		// contentRestored subject is a post or a comment.
 		subjectPostState: fmt.Sprintf("CASE WHEN n.reason = 'postReply' OR (n.reason IN ("+subjectReferenceReasons+") AND "+postCollection+") THEN %s END", "n.subject_uri", postState("subject_post")),
 		recordPostState:  fmt.Sprintf("CASE WHEN n.reason = 'mention' AND "+postCollection+" THEN %s END", "n.record_uri", postState("record_post")),
 		// A communityInvitation or communityReport has no root post; a
-		// contentLabeled or appealResolved has one only for a comment subject.
+		// moderation outcome about content has one only for a comment subject.
 		rootPostState:       "CASE WHEN n.reason NOT IN ('communityInvitation', 'communityReport') AND n.root_post_uri IS NOT NULL THEN " + postState("root_post") + " END",
 		recordCommentState:  fmt.Sprintf("CASE WHEN n.reason IN ('postReply', 'commentReply') OR (n.reason = 'mention' AND %s = 'social.coves.community.comment') THEN %s END", recordCollection, commentState("record_comment")),
 		subjectCommentState: fmt.Sprintf("CASE WHEN n.reason = 'commentReply' OR (n.reason IN ("+subjectReferenceReasons+") AND %s = 'social.coves.community.comment') THEN %s END", subjectCollection, commentState("subject_comment")),
@@ -152,12 +174,15 @@ func notificationVisibility(bridgedTotals bool, authorityExpr string) notificati
 	references = append(references,
 		fmt.Sprintf("(n.reason <> 'mention' OR %s = 'social.coves.community.comment' OR "+postCollection+")", recordCollection, "n.record_uri"),
 		fmt.Sprintf("(n.reason NOT IN ("+subjectReferenceReasons+") OR %s = 'social.coves.community.comment' OR "+postCollection+")", subjectCollection, "n.subject_uri"),
-		// A communityInvitation's subject is at://<community DID>: it reads
-		// hidden once the community is gone.
-		"(n.reason <> 'communityInvitation' OR EXISTS (SELECT 1 FROM communities invited WHERE invited.did = "+invitationCommunitySQL+"))")
+		// A communityInvitation's, communityBanned's or communityUnbanned's
+		// subject is at://<community DID>: it reads hidden once the community
+		// is gone.
+		"(n.reason NOT IN ("+communitySubjectReasons+") OR EXISTS (SELECT 1 FROM communities invited WHERE invited.did = "+subjectCommunityDIDSQL+"))")
 	visibility.referencesVisible = strings.Join(references, " AND ")
 	conditions := []string{
 		visibility.referencesVisible,
+		// Blocks compare only the actor; a ban row's moderator is not its
+		// actor, so blocks never hide a communityBanned or communityUnbanned.
 		`(n.actor_did IS NULL OR NOT EXISTS (
 			SELECT 1 FROM user_blocks b WHERE
 				(b.blocker_did = n.recipient_did AND b.blocked_did = n.actor_did)
@@ -171,6 +196,65 @@ func notificationVisibility(bridgedTotals bool, authorityExpr string) notificati
 	}
 	visibility.visible = strings.Join(conditions, " AND ")
 	return visibility
+}
+
+// authorExemptPostStateSQL is the leading CASE branch of the subject post
+// lookup for a contentRemoved or contentRestored row whose recipient wrote the
+// post: the post reads its removal status even when it was never public, so
+// the row is never hidden from its author. The author's delete wins over any
+// removal; an active instance removal reads removedByServerAdmin, as does a
+// community-removed post that also has one; any other post (admitted, or
+// pending, pending_reacceptance, rejected or unseeded) reads its active
+// removal status or live. Hydration still decides what text the author sees.
+func authorExemptPostStateSQL(authorityExpr string) string {
+	return `
+				WHEN n.reason IN (` + contentRemovalReasons + `) AND p.author_did = ` + notificationRecipientSQL + ` THEN CASE
+					WHEN p.deleted_at IS NOT NULL THEN 'deleted'
+					WHEN a.status = 'removed' THEN CASE WHEN EXISTS (
+						SELECT 1 FROM moderation_decisions d
+						WHERE d.subject_uri = p.uri AND d.kind = 'removal' AND d.active AND d.scope_kind = 'instance')
+						THEN 'removedByServerAdmin' ELSE 'removedByModerator' END
+					ELSE ` + moderatedState("p.uri", "p.community_did", "p.author_did", authorityExpr) + `
+				END`
+}
+
+// subjectWithheldSQL is true while the post or comment uriExpr names has an
+// active removal whose subject text is withheld from everyone: a removal by
+// the post's own community (the admission's community_did must equal the
+// post's, as in admittedPostsPredicate) or an applied community comment
+// removal coded doxing or
+// illegal content (moderation.HiddenCommunityRemovalCodes), or an active
+// instance removal whose action gave the doxing or illegal-content reason
+// (moderation.HiddenActionReasons). Lifting that removal ends it even while an
+// ordinary removal of the same subject stays active.
+func subjectWithheldSQL(uriExpr string) string {
+	codes := quotedSQLList(moderation.HiddenCommunityRemovalCodes())
+	return `(EXISTS (
+			SELECT 1 FROM community_post_admissions withheld_admission
+			JOIN posts withheld_post ON withheld_post.uri = withheld_admission.post_uri
+				AND withheld_post.community_did = withheld_admission.community_did
+			WHERE withheld_admission.post_uri = ` + uriExpr + ` AND withheld_admission.status = 'removed'
+				AND withheld_admission.decision_code IN (` + codes + `))
+		OR EXISTS (
+			SELECT 1 FROM community_comment_removals withheld_removal
+			WHERE withheld_removal.subject_uri = ` + uriExpr + ` AND withheld_removal.state = 'applied'
+				AND withheld_removal.code IN (` + codes + `))
+		OR EXISTS (
+			SELECT 1 FROM moderation_decisions withheld_decision
+			JOIN moderation_actions withheld_action ON withheld_action.id = withheld_decision.active_action_id
+			WHERE withheld_decision.subject_uri = ` + uriExpr + ` AND withheld_decision.kind = 'removal'
+				AND withheld_decision.active AND withheld_decision.scope_kind = 'instance'
+				AND withheld_action.reason IN (` + quotedSQLList(moderation.HiddenActionReasons()) + `)))`
+}
+
+// quotedSQLList renders values as a comma-separated list of SQL string
+// literals.
+func quotedSQLList(values []string) string {
+	quoted := make([]string, len(values))
+	for index, value := range values {
+		quoted[index] = pq.QuoteLiteral(value)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // moderatedState renders the state of otherwise-live content authored by

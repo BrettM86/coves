@@ -68,7 +68,7 @@ func TestAccountBanUnbanKeepsPerItemRemovals(t *testing.T) {
 	untouched := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "untouched post", "")
 	removedBeforeBan := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "removed before the ban", "")
 	removedWhileBanned := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "removed while banned", "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	accountModerator := accountbanfixture.New(db)
 	check := func(stage string, want []string) {
 		t.Helper()
@@ -153,7 +153,7 @@ func TestAccountStatusAndBanAreIndependentRestrictions(t *testing.T) {
 			fixtures.User(t, db, viewerName+".test", viewerDID)
 			untouched := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "untouched post", "")
 			removed := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "removed post", "")
-			removeIndexedModerationPostWithKey(t, newPostgresModerationService(db), removed, "remove-before-restriction")
+			removeIndexedModerationPostWithKey(t, newPostgresModerationService(t, db), removed, "remove-before-restriction")
 			moderator := accountbanfixture.New(db)
 			viewers := map[string]string{"other viewer": viewerDID, "anonymous": "", "author": authorDID}
 

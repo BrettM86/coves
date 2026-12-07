@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"Coves/internal/core/adminreports"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/lib/pq/pqerror"
@@ -59,7 +60,7 @@ import (
 func adminReportRepoAndDB(t *testing.T) (adminreports.Repository, *sql.DB) {
 	t.Helper()
 	db := testkit.DB(t)
-	return NewAdminReportRepository(db, "", nil), db
+	return NewAdminReportRepository(db, fixtures.ModerationOutcomeGates(t)), db
 }
 
 // adminReportFixture is a report that will pass both CHECK constraints, so a

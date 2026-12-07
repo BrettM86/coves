@@ -41,13 +41,13 @@ type appealFixture struct {
 func newAppealFixture(t *testing.T) appealFixture {
 	t.Helper()
 	db := testkit.DB(t)
-	repo := postgres.NewAdminReportRepository(db, fixtures.InstanceDID(), nil)
+	repo := postgres.NewAdminReportRepository(db, fixtures.ModerationOutcomeGates(t))
 	reader, ok := repo.(adminreports.AppealSubjectReader)
 	require.True(t, ok, "the admin report repository is the appeal subject reader")
 	return appealFixture{
 		db: db, repo: repo, reader: reader,
 		service:    adminreports.NewService(repo, adminreports.WithAppealSubjectReader(reader)),
-		moderation: newPostgresModerationService(db),
+		moderation: newPostgresModerationService(t, db),
 	}
 }
 

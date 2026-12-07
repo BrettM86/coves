@@ -11,6 +11,7 @@ import (
 
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
@@ -161,6 +162,7 @@ type banRecordBody struct {
 	Subject   string `json:"subject"`
 	Reason    string `json:"reason"`
 	ExpiresAt string `json:"expiresAt"`
+	CreatedAt string `json:"createdAt"`
 }
 
 // communityBanAction is one ban (remove) or unban (restore) in a community's
@@ -287,6 +289,13 @@ func decodeBanRecord(communityDID, recordKey, recordCID string, body json.RawMes
 		expiry = expiry.UTC()
 		ban.ExpiresAt = &expiry
 	}
+	if record.CreatedAt != "" {
+		createdAt, err := time.Parse(time.RFC3339, record.CreatedAt)
+		if err != nil {
+			return communities.CommunityBan{}, fmt.Errorf("the ban record has invalid createdAt %q: %w", record.CreatedAt, err)
+		}
+		ban.RecordCreatedAt = createdAt.UTC()
+	}
 	return ban, nil
 }
 
@@ -324,18 +333,27 @@ func (t *communityActionTransaction) completeBanIntent(ctx context.Context, inte
 	recordKey := intentRecordKey(intent.TargetURI)
 	action.recordKey = recordKey
 	actionID := ""
+	// change is the ban notification the completion's action notifies:
+	// only an action this completion logs, not superseded, that lifted an
+	// indexed ban or changed the ban's reason or expiry.
+	change := notifications.ModerationChange{
+		Scope: moderation.ScopeCommunity, SubjectKind: "account",
+		SubjectURI: moderation.AccountSubjectURI(intent.SubjectDID), Action: intent.Action,
+		ActorDID: intent.ActorDID, CommunityDID: intent.CommunityDID, Current: current,
+	}
 	if intent.Op == "delete" {
 		if action.reversesActionID, err = standingBanActionID(ctx, t.tx, intent.CommunityDID, intent.SubjectDID); err != nil {
 			return moderation.CommunityActionResult{}, err
 		}
 		action.recordCID = intent.ReplacedCID
-		removedSubjectDID := ""
+		var removed deletedCommunityBan
 		if current {
-			if removedSubjectDID, _, err = deleteCommunityBanTx(ctx, t.tx, intent.CommunityDID, recordKey); err != nil {
+			if removed, err = deleteCommunityBanTx(ctx, t.tx, intent.CommunityDID, recordKey); err != nil {
 				return moderation.CommunityActionResult{}, err
 			}
 		}
-		if removedSubjectDID == "" {
+		change.ContentChanged, change.ExpiresAt = removed.subjectDID != "", removed.expiresAt
+		if removed.subjectDID == "" {
 			// When the record this unban deleted was already lifted, that lift
 			// logged its restore and advanced the version: link to it rather
 			// than log the change twice.
@@ -357,14 +375,19 @@ func (t *communityActionTransaction) completeBanIntent(ctx context.Context, inte
 			return moderation.CommunityActionResult{}, fmt.Errorf("community ban intent %s's record names another subject", intent.ID)
 		}
 		action.expiresAt, action.recordCID = ban.ExpiresAt, ban.RecordCID
+		change.ExpiresAt, change.BanReason = ban.ExpiresAt, ban.Reason
 		if current {
-			if _, err := upsertCommunityBanTx(ctx, t.tx, ban); err != nil {
+			if _, change.ContentChanged, err = upsertCommunityBanTx(ctx, t.tx, ban); err != nil {
 				return moderation.CommunityActionResult{}, err
 			}
 		}
 	}
 	if actionID == "" {
 		if actionID, err = insertCommunityBanAction(ctx, t.tx, action); err != nil {
+			return moderation.CommunityActionResult{}, err
+		}
+		change.ActionID = actionID
+		if err := notifyModerationOutcomeTx(ctx, t.tx, t.gates, change); err != nil {
 			return moderation.CommunityActionResult{}, err
 		}
 	}
@@ -398,7 +421,7 @@ func (r *CommunityBanRepository) ApplyBanRecordEvent(ctx context.Context, event 
 		if err != nil || !claimed {
 			return err
 		}
-		completed, err := completeBanIntentFromEvent(ctx, tx, uri, event)
+		completed, err := completeBanIntentFromEvent(ctx, tx, r.gates, uri, event)
 		if err != nil || completed {
 			return err
 		}
@@ -406,25 +429,37 @@ func (r *CommunityBanRepository) ApplyBanRecordEvent(ctx context.Context, event 
 			communityDID: event.CommunityDID, origin: moderation.OriginInherited, createdAt: time.Now(),
 			recordKey: event.RKey,
 		}
+		change := notifications.ModerationChange{
+			Scope: moderation.ScopeCommunity, SubjectKind: "account", CommunityDID: event.CommunityDID,
+			Current: true, Inherited: true,
+		}
 		if event.Ban != nil {
-			changed, err := upsertCommunityBanTx(ctx, tx, *event.Ban)
+			changed, contentChanged, err := upsertCommunityBanTx(ctx, tx, *event.Ban)
 			if err != nil || !changed {
 				return err
 			}
 			action.action, action.subjectDID, action.expiresAt = moderation.ActionRemove, event.Ban.SubjectDID, event.Ban.ExpiresAt
 			action.recordCID = event.Ban.RecordCID
+			change.ContentChanged, change.EffectTime = contentChanged, event.Ban.RecordCreatedAt
+			change.ExpiresAt, change.BanReason = event.Ban.ExpiresAt, event.Ban.Reason
 		} else {
-			subjectDID, deletedCID, err := deleteCommunityBanTx(ctx, tx, event.CommunityDID, event.RKey)
-			if err != nil || subjectDID == "" {
+			removed, err := deleteCommunityBanTx(ctx, tx, event.CommunityDID, event.RKey)
+			if err != nil || removed.subjectDID == "" {
 				return err
 			}
-			action.action, action.subjectDID, action.recordCID = moderation.ActionRestore, subjectDID, deletedCID
-			if action.reversesActionID, err = standingBanActionID(ctx, tx, event.CommunityDID, subjectDID); err != nil {
+			action.action, action.subjectDID, action.recordCID = moderation.ActionRestore, removed.subjectDID, removed.recordCID
+			if action.reversesActionID, err = standingBanActionID(ctx, tx, event.CommunityDID, removed.subjectDID); err != nil {
 				return err
 			}
+			change.ContentChanged, change.EffectTime, change.ExpiresAt = true, event.EventTime, removed.expiresAt
 		}
-		_, err = insertCommunityBanAction(ctx, tx, action)
-		return err
+		actionID, err := insertCommunityBanAction(ctx, tx, action)
+		if err != nil {
+			return err
+		}
+		change.ActionID, change.Action = actionID, action.action
+		change.SubjectURI = moderation.AccountSubjectURI(action.subjectDID)
+		return notifyModerationOutcomeTx(ctx, tx, r.gates, change)
 	})
 }
 
@@ -434,7 +469,7 @@ func (r *CommunityBanRepository) ApplyBanRecordEvent(ctx context.Context, event 
 // the event's rev (an older delayed commit is not), and a ban's body has the
 // event's CID, or an unban's pre-read CID is the ban the index holds. The
 // caller has claimed the record's rev gate at the event's rev.
-func completeBanIntentFromEvent(ctx context.Context, tx *sql.Tx, uri string, event communities.BanRecordEvent) (bool, error) {
+func completeBanIntentFromEvent(ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, uri string, event communities.BanRecordEvent) (bool, error) {
 	if event.Rev == "" {
 		return false, nil
 	}
@@ -479,7 +514,7 @@ func completeBanIntentFromEvent(ctx context.Context, tx *sql.Tx, uri string, eve
 			return false, nil
 		}
 	}
-	if _, err := (&communityActionTransaction{tx: tx}).completeBanIntent(ctx, intent, commit, intent.IdempotencyRetention); err != nil {
+	if _, err := (&communityActionTransaction{tx: tx, gates: gates}).completeBanIntent(ctx, intent, commit, intent.IdempotencyRetention); err != nil {
 		return false, err
 	}
 	return true, nil

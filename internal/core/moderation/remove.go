@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"Coves/internal/core/imageproxy"
+	"Coves/internal/core/notifications"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
@@ -164,6 +165,11 @@ func (s *service) removeContent(ctx context.Context, actorDID string, request Re
 			if err := tx.SetRemovalDecision(ctx, s.config.InstanceDID, request.Subject.URI, action.ID, true); err != nil {
 				return unavailable(err)
 			}
+			// The author hears of the removal in its transaction: a failed
+			// notification write fails the removal.
+			if err := tx.NotifyModerationOutcome(ctx, instanceContentRemovalChange(action, subject.AuthorDID, action.Reason)); err != nil {
+				return unavailable(err)
+			}
 			if err := s.publishLabel(ctx, tx, request.Subject.URI, takedownLabelValue, false, action.ID, now); err != nil {
 				return unavailable(err)
 			}
@@ -229,4 +235,24 @@ func (s *service) removeContent(ctx context.Context, actorDID string, request Re
 		s.config.CommunityRecordWrites.WriteAfterCommit(ctx, *recordWrite)
 	}
 	return result, nil
+}
+
+// instanceContentRemovalChange is the moderation change of an instance
+// removal or restore action on a post or comment, for the subject's indexed
+// author (empty when unknown). removalReason is the public reason token of
+// the removal (for a restore, the lifted removal's), which the notification
+// carries as both its code and its reason. The admin's private note is never
+// part of the change.
+func instanceContentRemovalChange(action *Action, authorDID, removalReason string) notifications.ModerationChange {
+	subjectKind := "post"
+	if action.SubjectCollection == CommentCollection {
+		subjectKind = "comment"
+	}
+	return notifications.ModerationChange{
+		ActionID: action.ID, Scope: ScopeInstance, SubjectKind: subjectKind,
+		SubjectURI: action.SubjectURI, SubjectCID: action.ObservedCID, RootPostURI: action.SubjectRootURI,
+		Action: action.Action, ActorDID: action.ActorDID, AuthorDID: authorDID,
+		CommunityDID: action.SubjectCommunityDID,
+		RemovalScope: notifications.RemovalScopeInstance, RemovalCode: removalReason, RemovalReason: removalReason,
+	}
 }

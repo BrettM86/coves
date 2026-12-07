@@ -8,6 +8,7 @@ import (
 	"Coves/internal/atproto/jetstream"
 	"Coves/internal/atproto/oauth"
 	"Coves/internal/config"
+	"Coves/internal/core/notifications"
 
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +32,7 @@ func TestRegisterFeedConsumers_UserAndCommunityConsumersGetTheUncachedIdentityRe
 		identityResolver:         unusedIdentityResolver{},
 		uncachedIdentityResolver: unusedUncachedIdentityResolver{},
 		oauthStore:               oauth.NewMobileAwareStoreWrapper(nil),
+		moderationOutcomeGates:   testModerationOutcomeGates(t),
 	}
 
 	consumers, err := a.registerFeedConsumers()
@@ -73,6 +75,7 @@ func TestRegisterFeedConsumers_UserConsumerGetsTheIdentityRefreshLock(t *testing
 		return pool
 	}
 	a := &application{
+		moderationOutcomeGates:   testModerationOutcomeGates(t),
 		cfg:                      &config.Config{},
 		db:                       openUndialedPool(),
 		sessionCoordinationDB:    openUndialedPool(),
@@ -102,4 +105,13 @@ func TestRegisterFeedConsumers_UserConsumerGetsTheIdentityRefreshLock(t *testing
 		"the user consumer must serialize identity refreshes of one DID through the Postgres refresh lock")
 	require.True(t, communityConsumer.HasIdentityRefreshLock(),
 		"the community consumer must serialize identity refreshes of one DID through the Postgres refresh lock")
+}
+
+// testModerationOutcomeGates builds the gates value the ban and action
+// repositories require at construction.
+func testModerationOutcomeGates(t *testing.T) notifications.ModerationOutcomeGates {
+	t.Helper()
+	gates, err := notifications.NewModerationOutcomeGates("did:web:coves.test", notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	return gates
 }

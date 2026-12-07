@@ -13,6 +13,7 @@ import (
 	"Coves/internal/config"
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -78,6 +79,10 @@ type cdnWiringTransaction struct {
 }
 
 func (*cdnWiringTransaction) LockActor(context.Context, string) error { return nil }
+func (*cdnWiringTransaction) NotifyModerationOutcome(context.Context, notifications.ModerationChange) error {
+	return nil
+}
+
 func (*cdnWiringTransaction) InsertContentSnapshot(context.Context, string, string, moderation.ContentSnapshot) error {
 	return nil
 }

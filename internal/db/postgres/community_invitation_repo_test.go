@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
 	"Coves/tests/testkit"
@@ -73,7 +75,7 @@ func utcInvitationList(invitations []communities.Invitation) []communities.Invit
 func TestCommunityInvitationRepository_ListsOnlyPendingInvitations(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
-	store := NewCommunityActionRepository(db, db)
+	store := NewCommunityActionRepository(db, db, fixtures.ModerationOutcomeGates(t))
 	reader := NewCommunityInvitationRepository(db)
 	ctx := context.Background()
 	day := 24 * time.Hour
@@ -156,7 +158,7 @@ func TestCommunityInvitationRepository_CreateInvitationWaitsForInviterErasure(t 
 	db := testkit.DB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	store := NewCommunityActionRepository(db, db)
+	store := NewCommunityActionRepository(db, db, fixtures.ModerationOutcomeGates(t))
 	inviterDID := "did:plc:invitationerasedinviter" + testkit.UniqueID(t)
 	inviteeDID := "did:plc:invitationerasureinvitee" + testkit.UniqueID(t)
 	createTestUser(t, db, "inviter"+testkit.UniqueID(t)+".test", inviterDID)
@@ -275,7 +277,7 @@ func TestCommunityInvitationRepository_CreateInvitationRefusesAnErasedParty(t *t
 			t.Parallel()
 			db := testkit.DB(t)
 			ctx := context.Background()
-			store := NewCommunityActionRepository(db, db)
+			store := NewCommunityActionRepository(db, db, fixtures.ModerationOutcomeGates(t))
 			inviterDID := "did:plc:partyerasedinviter" + testkit.UniqueID(t)
 			inviteeDID := "did:plc:partyerasedinvitee" + testkit.UniqueID(t)
 			createTestUser(t, db, "inviter"+testkit.UniqueID(t)+".test", inviterDID)

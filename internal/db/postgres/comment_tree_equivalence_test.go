@@ -113,7 +113,7 @@ func newCommentTreeHarness(t *testing.T) *commentTreeHarness {
 			commentRepo, NewUserRepository(env.db), NewPostRepository(env.db, accountRestriction),
 			NewCommunityRepository(env.db, credentialciphertest.Fixed(), accountRestriction),
 			nil, nil, nil,
-			comments.WithCommunityBans(NewCommunityBanRepository(env.db)),
+			comments.WithCommunityBans(NewCommunityBanRepository(env.db, fixtures.ModerationOutcomeGates(t))),
 			comments.WithCommunityRemovals(NewCommunityRemovalReader(env.db, instanceDID)),
 			comments.WithAccountBans(NewAccountBanReader(env.db, instanceDID)),
 			comments.WithInstanceDID(instanceDID),

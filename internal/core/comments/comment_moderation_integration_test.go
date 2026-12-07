@@ -35,7 +35,7 @@ func moderationThreadFixture(t *testing.T) (*sql.DB, comments.Service, moderatio
 	service := setupCommentService(db)
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepository, commentRepository),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	name := testkit.UniqueIDWithPrefix(t, "threadauthor")

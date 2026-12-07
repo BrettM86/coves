@@ -13,6 +13,7 @@ import (
 	"Coves/internal/core/adminreports"
 	"Coves/internal/core/classification"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -49,7 +50,9 @@ func newAppealResolutionHarness(t *testing.T, label string) *appealResolutionHar
 	postURI := f.seedGalleryPost(t, pds, label, 1, 561)
 	service := f.autoLabelModerationServiceWith(t, moderation.RetractedLabelSuppression(classificationInstanceDID))
 	option, _ := f.autoLabelOptionOn(f.repo, service)
-	repo := NewAdminReportRepository(f.db, classificationInstanceDID, nil)
+	gates, err := notifications.NewModerationOutcomeGates(classificationInstanceDID, notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	repo := NewAdminReportRepository(f.db, gates)
 	reader, ok := repo.(adminreports.AppealSubjectReader)
 	require.True(t, ok, "the admin report repository is the appeal subject reader")
 	return &appealResolutionHarness{
@@ -322,9 +325,11 @@ func TestAppealRetractionAfterDenialKeepsTheDenial(t *testing.T) {
 	h := newAppealResolutionHarness(t, "apdenythenretract")
 	labelActionID := h.labelAutomatically(t)
 	appeal := h.appeal(t, h.cidA)
-	queueRepo, ok := NewAdminReportRepository(h.f.db, classificationInstanceDID, nil).(adminreports.AppealQueueRepository)
+	gates, err := notifications.NewModerationOutcomeGates(classificationInstanceDID, notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	queueRepo, ok := NewAdminReportRepository(h.f.db, gates).(adminreports.AppealQueueRepository)
 	require.True(t, ok, "the admin report repository is the appeal queue repository")
-	_, err := adminreports.NewAppealQueueService(queueRepo).DenyAppeal(t.Context(), adminreports.DenyAppealRequest{
+	_, err = adminreports.NewAppealQueueService(queueRepo).DenyAppeal(t.Context(), adminreports.DenyAppealRequest{
 		AppealID: appeal.ID, AdminDID: denyingAdmin, IdempotencyKey: "deny-then-retract",
 	})
 	require.NoError(t, err, "fixture: the admin denies the appeal")

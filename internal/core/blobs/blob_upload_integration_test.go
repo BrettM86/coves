@@ -89,7 +89,7 @@ func TestBlobUpload_E2E_PostWithImages(t *testing.T) {
 	community := createTestCommunityWithBlobCredentials(t, communityRepo, "blobtest")
 	consumer := jetstream.NewPostEventConsumer(
 		postRepo, communityRepo, userService, db,
-		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db)),
+		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 
 	// Serve URLs the way production does: through the image proxy on the media

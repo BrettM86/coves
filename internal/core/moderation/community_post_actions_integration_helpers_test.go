@@ -14,9 +14,11 @@ import (
 	"Coves/internal/core/communities"
 	"Coves/internal/core/feedgen"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/ipfs/go-cid"
@@ -156,7 +158,7 @@ func (f *communityPostDBFixture) indexAcceptedPost(t *testing.T, communityDID st
 		VALUES ($1, $2, $3, $4, $5, $6, NOW())
 	`, post.URI, post.CID, seed.RKey, postDBAuthor, communityDID, "post "+seed.RKey)
 	require.NoError(t, err)
-	result, err := postgres.NewAdmissionRepository(f.db).ApplyAcceptance(ctx, posts.ApplyAcceptanceCommand{
+	result, err := postgres.NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t)).ApplyAcceptance(ctx, posts.ApplyAcceptanceCommand{
 		CommunityDID: communityDID, PostURI: post.URI,
 		AcceptanceURI: post.AcceptanceURI, AcceptanceRkey: post.SubjectRkey, PinnedCID: post.CID,
 		Watermark: posts.CommunityWatermark{Rev: rosterHeadZeroRev, OpRank: posts.CommunityOpPut},
@@ -199,7 +201,7 @@ func (f *communityPostDBFixture) admission(t *testing.T, postURI string) *posts.
 // admissionIn is the post's admission row in communityDID.
 func (f *communityPostDBFixture) admissionIn(t *testing.T, communityDID, postURI string) *posts.Admission {
 	t.Helper()
-	admission, err := postgres.NewAdmissionRepository(f.db).Get(context.Background(), communityDID, postURI)
+	admission, err := postgres.NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t)).Get(context.Background(), communityDID, postURI)
 	require.NoError(t, err)
 	require.NotNil(t, admission, "the post has an admission row")
 	return admission
@@ -309,14 +311,14 @@ func localPostAction(action, actorDID string, adminActing bool, postURI, reason 
 // wired for community-repo acceptance and removal events, including removals
 // whose subject is a comment.
 func (f *communityPostDBFixture) postConsumer() *jetstream.PostEventConsumer {
-	return postConsumerOn(f.db)
+	return postConsumerOn(f.db, f.outcomeGates)
 }
 
-func postConsumerOn(db *sql.DB) *jetstream.PostEventConsumer {
+func postConsumerOn(db *sql.DB, gates notifications.ModerationOutcomeGates) *jetstream.PostEventConsumer {
 	return jetstream.NewPostEventConsumer(postgres.NewPostRepository(db),
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()), nil, db,
-		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db)),
-		jetstream.WithPostCommunityCommentRemovals(postgres.NewCommunityCommentRemovalRepository(db)),
+		jetstream.WithAdmissions(postgres.NewAdmissionRepository(db, gates)),
+		jetstream.WithPostCommunityCommentRemovals(postgres.NewCommunityCommentRemovalRepository(db, gates)),
 		jetstream.WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)))
 }
 
@@ -370,7 +372,7 @@ func (f *communityPostDBFixture) banAccount(t *testing.T, accountDID string) {
 	t.Helper()
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(f.db), postgres.NewCommentRepository(f.db)),
-		postgres.NewModerationRepository(f.db, "", nil),
+		postgres.NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{
 			InstanceDID: rosterInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			Communities: postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed()),
@@ -521,11 +523,11 @@ type postDBInstanceModeration struct {
 // over the fixture.
 func (f *communityPostDBFixture) instanceModeration(t *testing.T) *postDBInstanceModeration {
 	t.Helper()
-	store := postgres.NewModerationRepository(f.db, "", nil)
+	store := postgres.NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t))
 	clock := &queueClock{now: time.Now().UTC().Add(time.Minute)}
 	queue := moderation.NewCommunityRecordWriteQueue(store,
 		posts.NewInstanceRemovalWriter(f.factory.open, clock.Now),
-		postgres.NewAdmissionRepository(f.db),
+		postgres.NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t)),
 		moderation.CommunityRecordWriteQueueConfig{Now: clock.Now})
 	t.Cleanup(queue.Close)
 	service := moderation.NewService(

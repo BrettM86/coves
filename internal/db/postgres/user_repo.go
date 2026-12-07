@@ -751,6 +751,13 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM notifications WHERE recipient_did = $1 OR actor_did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete notifications for did=%s: %w", did, err)
 	}
+	// Other recipients' ban notifications keep their reason and expiry but no
+	// longer name the erased moderator. The expression is served by migration
+	// 116's partial expression index; keep the two identical.
+	if _, err := tx.ExecContext(ctx, `UPDATE notifications SET moderation_detail = moderation_detail - 'moderatorDid'
+		WHERE moderation_detail->>'moderatorDid' = $1`, did); err != nil {
+		return fmt.Errorf("failed to strip moderator from notifications for did=%s: %w", did, err)
+	}
 	// The split_part expression is served by migration 055's expression index;
 	// keep the two identical.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM notification_public_post_withdrawals

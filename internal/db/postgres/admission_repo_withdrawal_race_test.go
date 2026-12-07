@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"Coves/internal/core/posts"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,7 @@ func TestAdmissionRepo_CommunityWithdrawal_ConcurrentExistingRow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 4)
 			subject, cid := newWithdrawalSubject(t, db)
 			if tc.initialAccepted {
@@ -140,7 +141,7 @@ func TestAdmissionRepo_CommunityWithdrawal_ConcurrentExistingRow(t *testing.T) {
 func TestAdmissionRepo_CommunityWithdrawal_ConcurrentAbsentRow(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	revs := increasingRevs(t, 2)
 	subject, cid := newWithdrawalSubject(t, db)
 	acceptanceURI, acceptanceRkey := acceptanceRecord(t, subject.CommunityDID)

@@ -51,7 +51,7 @@ func requirePersistedLabelState(t *testing.T, state moderation.SubjectState, id,
 func TestModerationLabelPostgresApplyPersistsOverlayAndReplay(t *testing.T) {
 	db := testkit.DB(t)
 	subject := indexedLabelPost(t, db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("labelpersistadmin")
 	var beforeRow, afterRow string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT row_to_json(p)::text FROM posts p WHERE uri = $1`, subject.URI).Scan(&beforeRow))
@@ -106,7 +106,7 @@ func TestModerationLabelPostgresApplyPersistsOverlayAndReplay(t *testing.T) {
 func TestModerationLabelPostgresRetractAndReactivateSameDecision(t *testing.T) {
 	db := testkit.DB(t)
 	subject := indexedLabelPost(t, db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("labelcycleadmin")
 	first := labelPost(t, service, actor, subject, "v0", "cycle-first")
 	retracted, err := service.RetractContentLabel(t.Context(), actor, moderation.RetractContentLabelRequest{
@@ -157,7 +157,7 @@ func TestModerationLabelPostgresRetractAndReactivateSameDecision(t *testing.T) {
 func TestModerationLabelPostgresCoexistsWithRemoval(t *testing.T) {
 	db := testkit.DB(t)
 	subject := indexedLabelPost(t, db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("labeloverlayadmin")
 	label := labelPost(t, service, actor, subject, "v0", "overlay-label")
 	removed, err := service.RemoveContent(t.Context(), actor, moderation.RemoveContentRequest{
@@ -188,7 +188,7 @@ func TestModerationLabelPostgresCoexistsWithRemoval(t *testing.T) {
 func TestModerationLabelPostgresConcurrentAppliesRejectStaleVersion(t *testing.T) {
 	db := testkit.DB(t)
 	subject := indexedLabelPost(t, db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	// Establish the subject row before either request so the second waiter is
 	// demonstrably blocked on LockSubject, not on a concurrent INSERT.
 	_, err := db.ExecContext(t.Context(), `INSERT INTO moderation_subjects (subject_uri, version) VALUES ($1, 0)`, subject.URI)
@@ -235,12 +235,12 @@ func TestModerationLabelPostgresConcurrentAppliesRejectStaleVersion(t *testing.T
 func TestModerationLabelPostgresActivateRejectsAlreadyActiveDecision(t *testing.T) {
 	db := testkit.DB(t)
 	subject := indexedLabelPost(t, db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("labeldoubleadmin")
 	first := labelPost(t, service, actor, subject, "v0", "double-activate")
 	var activateErr error
 	var secondID string
-	require.NoError(t, postgres.NewModerationRepository(db, "", nil).InTransaction(t.Context(), func(ctx context.Context, tx moderation.Transaction) error {
+	require.NoError(t, postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)).InTransaction(t.Context(), func(ctx context.Context, tx moderation.Transaction) error {
 		second, err := tx.InsertAction(ctx, moderation.Action{
 			ActorDID: actor, AuthorityDID: fixtures.InstanceDID(), ScopeKind: moderation.ScopeInstance,
 			SubjectURI: subject.URI, SubjectCollection: first.Action.SubjectCollection,
@@ -269,7 +269,7 @@ func TestModerationLabelPostgresActivateRejectsAlreadyActiveDecision(t *testing.
 func TestModerationLabelPostgresCommentLabelAndRetract(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, communityDID := indexedModerationComment(t, db, true, "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("commentlabeladmin")
 	first := labelPost(t, service, actor, subject, "v0", "comment-label-first")
 	id := first.Action.ID

@@ -6,6 +6,7 @@ import (
 
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/labels"
+	"Coves/internal/core/notifications"
 )
 
 // Action kinds, scope kinds and origins recorded on moderation actions.
@@ -255,12 +256,16 @@ const (
 	AppealOutcomeDenied  = "denied"
 )
 
-// ModerationNotification is a contentLabeled or appealResolved notification a
-// moderation transaction writes.
+// ModerationNotification is a moderation outcome notification row: an
+// appealResolved one a moderation transaction writes, or the row
+// NotifyModerationOutcome maps a change to.
 type ModerationNotification struct {
 	Reason                                                           string
 	EventID                                                          string
 	RecipientDID, SubjectURI, SubjectCID, RootPostURI, AppealOutcome string
+	// Detail is stored as the row's moderation_detail; the zero value stores
+	// NULL (contentLabeled, appealResolved).
+	Detail notifications.ModerationDetail
 }
 
 // GrantedAppeal is an appeal ResolveGrantedAppeals resolved as granted.
@@ -310,8 +315,12 @@ type Transaction interface {
 	// labelActionID as granted by adminDID at now through the retraction
 	// retractActionID.
 	ResolveGrantedAppeals(ctx context.Context, labelActionID, retractActionID, adminDID string, now time.Time) ([]GrantedAppeal, error)
-	// WriteModerationNotification writes a contentLabeled or appealResolved
-	// notification in the mutation's transaction.
+	// NotifyModerationOutcome writes the notification the committed change
+	// produces, if any, in the mutation's transaction.
+	NotifyModerationOutcome(ctx context.Context, change notifications.ModerationChange) error
+	// WriteModerationNotification writes an appealResolved notification in
+	// the mutation's transaction. Other outcomes go through
+	// NotifyModerationOutcome.
 	WriteModerationNotification(ctx context.Context, n ModerationNotification) error
 	// InsertContentSnapshot stores the snapshot of a removal's subject,
 	// written by authorDID, keyed to the removal's action.

@@ -148,7 +148,7 @@ func (c *bhClock) Now() time.Time { return c.now }
 func newBanHideFixture(t *testing.T, clock *bhClock) ccrFixture {
 	t.Helper()
 	f := newCCRFixture(t,
-		withCCRCommunityBans(),
+		withCCRCommunityBans(t),
 		withCCRCommentOptions(WithCommentClock(clock.Now)),
 		withCCRVoteOptions(WithVoteClock(clock.Now)))
 	insertBridgedUser(t, f.db, bhAuthor, "bhauthor.test")
@@ -843,7 +843,7 @@ func TestCommunityBanHide_RootArrivalDuringUncommittedPendingComment(t *testing.
 	clock := &bhClock{now: bhClockStart}
 	held := &bhHeldCommitReconciler{reached: make(chan struct{}), release: make(chan struct{})}
 	f := newCCRFixture(t,
-		withCCRCommunityBans(),
+		withCCRCommunityBans(t),
 		withCCRCommentOptions(WithCommentClock(clock.Now), WithCommentMediaReconciler(held)),
 		withCCRVoteOptions(WithVoteClock(clock.Now)))
 	insertBridgedUser(t, f.db, bhAuthor, "bhauthor.test")

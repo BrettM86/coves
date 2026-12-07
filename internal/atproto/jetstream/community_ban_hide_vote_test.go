@@ -592,7 +592,7 @@ func TestCommunityBanHide_PendingUpvoteCountedLaterBumpsUpvoteGroup(t *testing.T
 			t.Parallel()
 			clock := &bhClock{now: bhClockStart}
 			f := newCCRFixture(t,
-				withCCRCommunityBans(),
+				withCCRCommunityBans(t),
 				func(db *sql.DB, o *ccrConsumerOptions) {
 					o.posts = append(o.posts, WithPostNotifications(postgres.NewNotificationRepository(db)))
 				},

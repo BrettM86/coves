@@ -74,7 +74,7 @@ func TestModerationRemoveReplayRechecksInstanceAdminAllowlist(t *testing.T) {
 	db := testkit.DB(t)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	uris, cids := moderationRouteComments(t, db, 1)
@@ -111,7 +111,7 @@ func TestModerationRemoveLiveKeyCapNamesTheLimit(t *testing.T) {
 	db := testkit.DB(t)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1},
 	)
 	uris, cids := moderationRouteComments(t, db, 2)

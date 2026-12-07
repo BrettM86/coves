@@ -396,7 +396,7 @@ func TestGetAuthorPosts_ServesAPostIndexedByTheConsumer(t *testing.T) {
 	communityDID, err := fixtures.Community(ctx, f.db, "jetstream-author-test", "owner.test")
 	require.NoError(t, err)
 
-	admissions := postgres.NewAdmissionRepository(f.db)
+	admissions := postgres.NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t))
 	postConsumer := jetstream.NewPostEventConsumer(
 		f.postRepo, f.communityRepo, f.userService, f.db,
 		jetstream.WithAdmissions(admissions),

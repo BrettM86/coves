@@ -21,7 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func moderationPostGetService(db *sql.DB, repo posts.Repository) posts.Service {
+func moderationPostGetService(t testing.TB, db *sql.DB, repo posts.Repository) posts.Service {
+	t.Helper()
 	communityRepo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
 	communityService := communities.NewCommunityServiceWithPDSFactory(
 		communityRepo, testkit.Endpoints().PDS.BaseURL, fixtures.InstanceDID(), "", nil, nil, nil, nil,
@@ -29,7 +30,7 @@ func moderationPostGetService(db *sql.DB, repo posts.Repository) posts.Service {
 	)
 	return posts.NewPostService(repo, communityService, nil, nil, nil, nil, testkit.Endpoints().PDS.BaseURL,
 		posts.WithAdmissionPolicy(posts.NewAllowAllAdmissionPolicyForTests()),
-		posts.WithSyncAcceptance(postgres.NewAdmissionRepository(db), nil),
+		posts.WithSyncAcceptance(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)), nil),
 	)
 }
 
@@ -59,7 +60,7 @@ func TestModerationPostActiveRemovalsByURIs(t *testing.T) {
 	restored := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "restored decision", "")
 	control := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "never removed", "")
 	labelled := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "labelled only", "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	removeIndexedModerationPost(t, service, active)
 	labelPost(t, service, fixtures.DID("postlabeladmin"), labelled, "v0", "label-only-post")
 	previous, err := service.RemoveContent(t.Context(), fixtures.DID("postremovaladminb"), moderation.RemoveContentRequest{
@@ -109,8 +110,8 @@ func TestModerationPostGetTombstone(t *testing.T) {
 				_, err := db.ExecContext(t.Context(), `UPDATE posts SET deleted_at = NOW() WHERE uri = $1`, subject.URI)
 				require.NoError(t, err)
 			}
-			moderationService := newPostgresModerationService(db)
-			postService := moderationPostGetService(db, postgres.NewPostRepository(db))
+			moderationService := newPostgresModerationService(t, db)
+			postService := moderationPostGetService(t, db, postgres.NewPostRepository(db))
 			if scenario.communityRemoved {
 				before, err := postService.GetPosts(t.Context(), posts.GetPostsRequest{URIs: []string{subject.URI}})
 				require.NoError(t, err)
@@ -180,8 +181,8 @@ func TestModerationPostGetCommunityRemovedLabelledPost(t *testing.T) {
 		WHERE community_did = $1 AND post_uri = $2
 	`, communityDID, subject.URI)
 	require.NoError(t, err)
-	labelPost(t, newPostgresModerationService(db), fixtures.DID("tombstonelabeladmin"), subject, "v0", "community-removed-label")
-	results, err := moderationPostGetService(db, postgres.NewPostRepository(db)).GetPosts(t.Context(), posts.GetPostsRequest{URIs: []string{subject.URI}})
+	labelPost(t, newPostgresModerationService(t, db), fixtures.DID("tombstonelabeladmin"), subject, "v0", "community-removed-label")
+	results, err := moderationPostGetService(t, db, postgres.NewPostRepository(db)).GetPosts(t.Context(), posts.GetPostsRequest{URIs: []string{subject.URI}})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].Removed, "with no instance removal, the community's #removedPost must stand")
@@ -201,8 +202,8 @@ func TestModerationPostGetBatchPreservesOrder(t *testing.T) {
 			subject = post
 		}
 	}
-	removeIndexedModerationPost(t, newPostgresModerationService(db), subject)
-	results, err := moderationPostGetService(db, postgres.NewPostRepository(db)).GetPosts(t.Context(), posts.GetPostsRequest{URIs: uris})
+	removeIndexedModerationPost(t, newPostgresModerationService(t, db), subject)
+	results, err := moderationPostGetService(t, db, postgres.NewPostRepository(db)).GetPosts(t.Context(), posts.GetPostsRequest{URIs: uris})
 	require.NoError(t, err)
 	require.Len(t, results, len(uris))
 	for i, result := range results {
@@ -229,10 +230,10 @@ func TestModerationPostGetRemovalLookupFailure(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostTombstoneActors(t, db)
 	subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "removed subject", "")
-	removeIndexedModerationPost(t, newPostgresModerationService(db), subject)
+	removeIndexedModerationPost(t, newPostgresModerationService(t, db), subject)
 	lookupFailure := errors.New("removal lookup failed")
 	repo := failingPostRemovalRepository{PostRepository: postgres.NewPostRepository(db), err: lookupFailure}
-	results, err := moderationPostGetService(db, repo).GetPosts(t.Context(), posts.GetPostsRequest{URIs: []string{subject.URI}})
+	results, err := moderationPostGetService(t, db, repo).GetPosts(t.Context(), posts.GetPostsRequest{URIs: []string{subject.URI}})
 	assert.ErrorIs(t, err, lookupFailure, "a failed instance-removal lookup must fail post.get, never return #notFoundPost")
 	assert.Nil(t, results)
 }
@@ -263,13 +264,13 @@ func TestModerationPostGetTombstoneDoesNotWidenAccess(t *testing.T) {
 			subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "never public", "")
 			_, err := db.ExecContext(t.Context(), scenario.admissionSQL, communityDID, subject.URI)
 			require.NoError(t, err)
-			postService := moderationPostGetService(db, postgres.NewPostRepository(db))
+			postService := moderationPostGetService(t, db, postgres.NewPostRepository(db))
 			before, err := postService.GetPosts(t.Context(), posts.GetPostsRequest{URIs: []string{subject.URI}})
 			require.NoError(t, err)
 			require.Len(t, before, 1)
 			require.NotNil(t, before[0].NotFound, "fixture: the post must be #notFoundPost to the public before the removal")
 
-			removeIndexedModerationPost(t, newPostgresModerationService(db), subject)
+			removeIndexedModerationPost(t, newPostgresModerationService(t, db), subject)
 
 			for _, viewer := range []struct{ name, did string }{{"anonymous", ""}, {"other viewer", otherViewerDID}} {
 				t.Run(viewer.name, func(t *testing.T) {

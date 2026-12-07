@@ -43,7 +43,7 @@ func hiddenReasonContentServer(t *testing.T, f *modlogFixture) *httptest.Server 
 	)
 	postService := posts.NewPostService(postRepo, communityService, nil, nil, nil, nil, pdsURL,
 		posts.WithAdmissionPolicy(posts.NewAllowAllAdmissionPolicyForTests()),
-		posts.WithSyncAcceptance(postgres.NewAdmissionRepository(f.db), nil),
+		posts.WithSyncAcceptance(postgres.NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t)), nil),
 	)
 	commentService := comments.NewCommentService(postgres.NewCommentRepository(f.db),
 		postgres.NewUserRepository(f.db), postRepo, communityRepo, nil, nil, nil,

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/api/middleware"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/posts"
@@ -486,7 +488,7 @@ func newLedgerFixture(t *testing.T) *ledgerFixture {
 			append(base.writePathOptions(),
 				posts.WithAdmissionPolicy(posts.AdmissionPolicy{
 					Ledger:      postgres.NewSubmissionLedger(base.db),
-					Bans:        postgres.NewCommunityBanRepository(base.db),
+					Bans:        postgres.NewCommunityBanRepository(base.db, fixtures.ModerationOutcomeGates(t)),
 					AccountBans: noAccountBans{},
 					Limits: posts.SubmissionLimits{
 						MaxPerAuthorPerCommunity: 10,

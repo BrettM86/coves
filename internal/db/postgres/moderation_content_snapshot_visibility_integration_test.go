@@ -22,7 +22,7 @@ import (
 func TestModerationContentSnapshotWithheldAfterAuthorDeletedCommentIsRecreated(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	repository, ok := postgres.NewCommentRepository(db).(comments.RepositoryTx)
 	require.True(t, ok)
 	root := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Recreated comment thread root", "")
@@ -81,7 +81,7 @@ func TestModerationContentSnapshotWithheldAfterAuthorDeletedCommentIsRecreated(t
 func TestModerationContentSnapshotRootURIWithheldForHiddenOrUnindexedRoot(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 
 	for _, test := range []struct {
 		name         string

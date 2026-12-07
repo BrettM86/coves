@@ -13,6 +13,7 @@ import (
 	"Coves/internal/api/handlers/adminreport"
 	"Coves/internal/api/routes"
 	"Coves/internal/core/adminreports"
+	"Coves/internal/core/notifications"
 	"Coves/internal/db/postgres"
 	"Coves/tests/testkit"
 
@@ -46,7 +47,9 @@ func TestAppealQueueRoutesRequireAdmin(t *testing.T) {
 	postURI := f.insertPost("labelled post whose author appeals")
 	f.label(t, postURI, "v0", "")
 
-	reportRepo := postgres.NewAdminReportRepository(f.db, f.instanceDID, nil)
+	gates, err := notifications.NewModerationOutcomeGates(f.instanceDID, notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	reportRepo := postgres.NewAdminReportRepository(f.db, gates)
 	subjectReader, ok := reportRepo.(adminreports.AppealSubjectReader)
 	require.True(t, ok, "the admin report repository is the appeal subject reader")
 	appealQueueRepo, ok := reportRepo.(adminreports.AppealQueueRepository)
@@ -98,7 +101,9 @@ func TestAppealQueueListsOpenAppealsNewestFirst(t *testing.T) {
 	resolvedURI := f.insertPost("resolved appeal post")
 	f.label(t, resolvedURI, "v0", "")
 
-	reportRepo := postgres.NewAdminReportRepository(f.db, f.instanceDID, nil)
+	gates, err := notifications.NewModerationOutcomeGates(f.instanceDID, notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	reportRepo := postgres.NewAdminReportRepository(f.db, gates)
 	subjectReader, ok := reportRepo.(adminreports.AppealSubjectReader)
 	require.True(t, ok, "the admin report repository is the appeal subject reader")
 	appealQueueRepo, ok := reportRepo.(adminreports.AppealQueueRepository)

@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -89,7 +90,7 @@ func TestCommunityRecordWriteQueue_NeverAcceptedPostReturnsToTheBacklogAfterRest
 					require.NoError(t, err, "fixture: the engine rejected the post")
 				}
 
-				moderationRepository := postgres.NewModerationRepository(db, "", nil)
+				moderationRepository := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 				removedAt := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 				var actionID string
 				require.NoError(t, moderationRepository.InTransaction(ctx, func(ctx context.Context, tx moderation.Transaction) error {

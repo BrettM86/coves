@@ -1,6 +1,9 @@
 package moderation
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // CommunityCommentRemoval is a social.coves.community.removal record whose
 // subject is a comment, as it arrives from the community's repo.
@@ -11,8 +14,10 @@ type CommunityCommentRemoval struct {
 	Rev           string
 	SubjectURI    string
 	SubjectCID    string
-	Code          string // the record's removal code
-	Reason        string // the record's optional reason
+	Code          string    // the record's removal code
+	Reason        string    // the record's optional reason
+	CreatedAt     time.Time // the record's createdAt
+	HasModerator  bool      // the record has a moderator key, whatever its value
 }
 
 // ReasonSubjectMoved is the reason of the system actions that end and restore
@@ -70,7 +75,7 @@ type CommunityCommentRemovalStore interface {
 	// DeleteRemoval handles the delete commit of a removal record: a held
 	// removal is discarded, an applied one is retracted. NotFound means the key
 	// names no comment removal, so the record may have been about a post.
-	DeleteRemoval(ctx context.Context, repositoryDID, recordKey, rev string) (CommunityCommentRemovalOutcome, error)
+	DeleteRemoval(ctx context.Context, repositoryDID, recordKey, rev string, eventTime time.Time) (CommunityCommentRemovalOutcome, error)
 	// ApplyHeldForComment reconciles every removal, held or applied, of a
 	// newly indexed comment and of comments already indexed beneath it.
 	ApplyHeldForComment(ctx context.Context, commentURI string) error

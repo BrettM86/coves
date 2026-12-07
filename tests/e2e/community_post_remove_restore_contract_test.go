@@ -42,76 +42,16 @@ func TestCommunityPostRemoveRestoreContract(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*contractBudget)
 	defer cancel()
 
-	var created struct {
-		DID string `json:"did"`
-	}
-	require.NoError(t, ownerClient.Procedure(ctx, "social.coves.community.create", map[string]any{
-		"name": testkit.UniqueIDWithPrefix(t, "prr"), "description": "a community whose moderator removes posts",
-	}, &created), "the owner creates a community through the AppView, which hosts it")
-	require.NotEmpty(t, created.DID)
-	communityDID := created.DID
-
+	communityDID := communityWithModerator(ctx, t, ownerClient, moderatorClient, moderator.DID,
+		"prr", "a community whose moderator removes posts")
 	communityVersion := func(client *testkit.AppView, subject string) int64 {
 		t.Helper()
-		var state struct {
-			Version int64 `json:"version"`
-		}
-		require.NoError(t, client.Query(ctx, "social.coves.moderation.getCommunityState",
-			url.Values{"subject": {subject}, "community": {communityDID}}, &state))
-		return state.Version
+		return communityStateVersion(ctx, t, client, communityDID, subject)
 	}
-
-	// The owner invites the moderator, who accepts.
-	var invited struct {
-		Invitation struct {
-			ID string `json:"id"`
-		} `json:"invitation"`
-	}
-	require.NoError(t, ownerClient.Procedure(ctx, "social.coves.community.inviteModerator", map[string]any{
-		"community": communityDID, "subject": moderator.DID,
-		"expectedVersion": communityVersion(ownerClient, communityDID), "idempotencyKey": testkit.UniqueID(t),
-	}, &invited), "the owner invites the moderator")
-	require.NotEmpty(t, invited.Invitation.ID)
-	var inbox struct {
-		Invitations []struct {
-			Invitation struct {
-				ID string `json:"id"`
-			} `json:"invitation"`
-			RosterVersion int64 `json:"rosterVersion"`
-		} `json:"invitations"`
-	}
-	require.NoError(t, moderatorClient.Query(ctx, "social.coves.community.listViewerInvitations", url.Values{}, &inbox))
-	require.Len(t, inbox.Invitations, 1, "the moderator's inbox holds the invitation")
-	require.Equal(t, invited.Invitation.ID, inbox.Invitations[0].Invitation.ID)
-	require.NoError(t, moderatorClient.Procedure(ctx, "social.coves.community.acceptInvitation", map[string]any{
-		"invitation": invited.Invitation.ID, "expectedVersion": inbox.Invitations[0].RosterVersion,
-		"idempotencyKey": testkit.UniqueID(t),
-	}, nil), "the moderator accepts the invitation")
-
-	// The author's post is accepted.
-	var post struct {
-		URI string `json:"uri"`
-		CID string `json:"cid"`
-	}
-	require.NoError(t, authorClient.Procedure(ctx, "social.coves.community.post.create", map[string]any{
-		"community": communityDID,
-		"title":     "a post a moderator will remove " + testkit.UniqueID(t),
-		"content":   "a post in a hosted community",
-	}, &post), "the author posts in the hosted community")
-	require.NotEmpty(t, post.URI)
-	require.NotEmpty(t, post.CID)
+	post := acceptedCommunityPost(ctx, t, p, author, authorClient, communityDID, "a post a moderator will remove")
 	recordKey := subjectRkey(post.URI)
 	removalURI := "at://" + communityDID + "/" + removalCollection + "/" + recordKey
 	acceptanceURI := "at://" + communityDID + "/" + acceptanceCollection + "/" + recordKey
-	awaitStatus(t, p, post.URI, communityDID, "accepted", "the hosted community to accept the author's post")
-	p.Await(t, "the community's repo to hold the acceptance pinning the post", func() (bool, error) {
-		acceptance, err := readCommunityRecord(author, communityDID, acceptanceCollection, recordKey)
-		if err != nil || !acceptance.Present {
-			return false, err
-		}
-		uri, cid := recordSubject(acceptance.Value)
-		return uri == post.URI && cid == post.CID, nil
-	})
 
 	authorView := func() map[string]any {
 		t.Helper()
@@ -123,17 +63,6 @@ func TestCommunityPostRemoveRestoreContract(t *testing.T) {
 		require.Len(t, response.Posts, 1, "post.get returns one union member for one URI")
 		return response.Posts[0]
 	}
-	p.Await(t, "the author's post to be indexed", func() (bool, error) {
-		var response struct {
-			Posts []map[string]any `json:"posts"`
-		}
-		if err := authorClient.Query(context.Background(), "social.coves.community.post.get",
-			url.Values{"uris": {post.URI}}, &response); err != nil {
-			return false, err
-		}
-		return len(response.Posts) == 1 && response.Posts[0]["uri"] == post.URI &&
-			response.Posts[0]["cid"] == post.CID && response.Posts[0]["record"] != nil, nil
-	})
 	type postActionResponse struct {
 		URI            string `json:"uri"`
 		Version        int64  `json:"version"`
@@ -223,4 +152,148 @@ func TestCommunityPostRemoveRestoreContract(t *testing.T) {
 	for _, kind := range []string{"remove", "restore"} {
 		require.Equalf(t, map[string]any{"did": moderator.DID}, byKind[kind][0]["actor"], "the %s action names the moderator", kind)
 	}
+}
+
+// TestCommunityPostRemovalNotificationContract is the production wiring of a
+// community removal notification. The owner creates a hosted community and
+// makes a second account its moderator; a third, local account's post is
+// accepted. The moderator removes the post through removePost with code spam
+// and a reason: the author's listNotifications serves a contentRemoved row for
+// the post naming the community, the code, the reason, scope community and the
+// moderator's profile, and getUnreadCount counts it.
+func TestCommunityPostRemovalNotificationContract(t *testing.T) {
+	p := newPipeline(t)
+	owner := p.IndexedAccount(t, "prno")
+	moderator := p.IndexedAccount(t, "prnm")
+	author := p.IndexedAccount(t, "prna")
+	ownerClient := p.AppView.As(p.AppView.SignIn(t, owner))
+	moderatorClient := p.AppView.As(p.AppView.SignIn(t, moderator))
+	authorClient := p.AppView.As(p.AppView.SignIn(t, author))
+	ctx, cancel := context.WithTimeout(context.Background(), 6*contractBudget)
+	defer cancel()
+
+	communityDID := communityWithModerator(ctx, t, ownerClient, moderatorClient, moderator.DID,
+		"prn", "a community whose moderator removes a post and notifies its author")
+	post := acceptedCommunityPost(ctx, t, p, author, authorClient, communityDID, "a post whose removal notifies its author")
+
+	const removalReason = "Selling followers in the comments"
+	require.NoError(t, moderatorClient.Procedure(ctx, "social.coves.community.removePost", map[string]any{
+		"subject": post.URI, "code": "spam", "reason": removalReason,
+		"expectedVersion": communityStateVersion(ctx, t, moderatorClient, communityDID, post.URI),
+		"idempotencyKey":  testkit.UniqueID(t),
+	}, nil), "the moderator removes the author's post")
+
+	found := awaitNotificationContractRow(t, p, authorClient, "the author's contentRemoved notification for the post",
+		func(row notificationContractRow) bool {
+			return row.Reason == "contentRemoved" && row.Subject.URI == post.URI
+		})
+	require.Equal(t, "community", found.RemovalScope, "the row says the community's moderators removed it")
+	require.Equal(t, "spam", found.RemovalCode, "with the removal's code")
+	require.Equal(t, removalReason, found.RemovalReason, "and the moderator's reason")
+	require.Equal(t, communityDID, found.Community.DID, "the row names the post's community")
+	require.Equal(t, moderator.DID, found.Moderator.DID, "and the moderator who removed it")
+	require.Equal(t, moderator.Handle, found.Moderator.Handle, "as the moderator's profile")
+	unread, err := notificationContractUnread(authorClient)
+	require.NoError(t, err)
+	require.Equal(t, 1, unread, "getUnreadCount counts the removal notification")
+}
+
+// communityWithModerator creates a community through community.create as the
+// owner, which the AppView hosts, and makes the moderator its moderator: the
+// owner invites them and they accept. It returns the community's DID.
+func communityWithModerator(ctx context.Context, t *testing.T, ownerClient, moderatorClient *testkit.AppView,
+	moderatorDID, namePrefix, description string,
+) string {
+	t.Helper()
+	var created struct {
+		DID string `json:"did"`
+	}
+	require.NoError(t, ownerClient.Procedure(ctx, "social.coves.community.create", map[string]any{
+		"name": testkit.UniqueIDWithPrefix(t, namePrefix), "description": description,
+	}, &created), "the owner creates a community through the AppView, which hosts it")
+	require.NotEmpty(t, created.DID)
+
+	var invited struct {
+		Invitation struct {
+			ID string `json:"id"`
+		} `json:"invitation"`
+	}
+	require.NoError(t, ownerClient.Procedure(ctx, "social.coves.community.inviteModerator", map[string]any{
+		"community": created.DID, "subject": moderatorDID,
+		"expectedVersion": communityStateVersion(ctx, t, ownerClient, created.DID, created.DID),
+		"idempotencyKey":  testkit.UniqueID(t),
+	}, &invited), "the owner invites the moderator")
+	require.NotEmpty(t, invited.Invitation.ID)
+	var inbox struct {
+		Invitations []struct {
+			Invitation struct {
+				ID string `json:"id"`
+			} `json:"invitation"`
+			RosterVersion int64 `json:"rosterVersion"`
+		} `json:"invitations"`
+	}
+	require.NoError(t, moderatorClient.Query(ctx, "social.coves.community.listViewerInvitations", url.Values{}, &inbox))
+	require.Len(t, inbox.Invitations, 1, "the moderator's inbox holds the invitation")
+	require.Equal(t, invited.Invitation.ID, inbox.Invitations[0].Invitation.ID)
+	require.NoError(t, moderatorClient.Procedure(ctx, "social.coves.community.acceptInvitation", map[string]any{
+		"invitation": invited.Invitation.ID, "expectedVersion": inbox.Invitations[0].RosterVersion,
+		"idempotencyKey": testkit.UniqueID(t),
+	}, nil), "the moderator accepts the invitation")
+	return created.DID
+}
+
+// communityStateVersion is the subject's community moderation version, the
+// expectedVersion a moderator action on it sends.
+func communityStateVersion(ctx context.Context, t *testing.T, client *testkit.AppView, communityDID, subject string) int64 {
+	t.Helper()
+	var state struct {
+		Version int64 `json:"version"`
+	}
+	require.NoError(t, client.Query(ctx, "social.coves.moderation.getCommunityState",
+		url.Values{"subject": {subject}, "community": {communityDID}}, &state))
+	return state.Version
+}
+
+type communityPostRef struct {
+	URI string `json:"uri"`
+	CID string `json:"cid"`
+}
+
+// acceptedCommunityPost has the author post in the hosted community and waits
+// until the community's repo holds the acceptance pinning the post and the
+// author's post.get serves it indexed.
+func acceptedCommunityPost(ctx context.Context, t *testing.T, p *pipeline, author *testkit.Account,
+	authorClient *testkit.AppView, communityDID, title string,
+) communityPostRef {
+	t.Helper()
+	var post communityPostRef
+	require.NoError(t, authorClient.Procedure(ctx, "social.coves.community.post.create", map[string]any{
+		"community": communityDID,
+		"title":     title + " " + testkit.UniqueID(t),
+		"content":   "a post in a hosted community",
+	}, &post), "the author posts in the hosted community")
+	require.NotEmpty(t, post.URI)
+	require.NotEmpty(t, post.CID)
+	recordKey := subjectRkey(post.URI)
+	awaitStatus(t, p, post.URI, communityDID, "accepted", "the hosted community to accept the author's post")
+	p.Await(t, "the community's repo to hold the acceptance pinning the post", func() (bool, error) {
+		acceptance, err := readCommunityRecord(author, communityDID, acceptanceCollection, recordKey)
+		if err != nil || !acceptance.Present {
+			return false, err
+		}
+		uri, cid := recordSubject(acceptance.Value)
+		return uri == post.URI && cid == post.CID, nil
+	})
+	p.Await(t, "the author's post to be indexed", func() (bool, error) {
+		var response struct {
+			Posts []map[string]any `json:"posts"`
+		}
+		if err := authorClient.Query(context.Background(), "social.coves.community.post.get",
+			url.Values{"uris": {post.URI}}, &response); err != nil {
+			return false, err
+		}
+		return len(response.Posts) == 1 && response.Posts[0]["uri"] == post.URI &&
+			response.Posts[0]["cid"] == post.CID && response.Posts[0]["record"] != nil, nil
+	})
+	return post
 }

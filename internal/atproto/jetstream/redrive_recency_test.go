@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -72,7 +73,7 @@ func setupRecencyFixtures(t *testing.T, db *sql.DB) *PostEventConsumer {
 	us.users[recencyTestAuthor] = &users.User{DID: recencyTestAuthor, Handle: "rcyauthor.test"}
 	return NewPostEventConsumer(
 		postgres.NewPostRepository(db), postgres.NewCommunityRepository(db, credentialciphertest.Fixed()), us, db,
-		WithAdmissions(postgres.NewAdmissionRepository(db)),
+		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 }
 

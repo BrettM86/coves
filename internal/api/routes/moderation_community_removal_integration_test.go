@@ -26,7 +26,7 @@ func TestModerationRemoveCommunityRouteWiring(t *testing.T) {
 	db := testkit.DB(t)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{
 			InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			Communities: postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),

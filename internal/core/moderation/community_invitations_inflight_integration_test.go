@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/atproto/jetstream"
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/communities"
@@ -239,7 +241,7 @@ func TestCommunityInvitationDB_RetryRechecksTheAcceptPreconditions(t *testing.T)
 			name:    "a ban indexed between the attempts",
 			expires: rosterInvitationExpires,
 			between: func(t *testing.T, f *communityActionDBFixture) {
-				require.NoError(t, postgres.NewCommunityBanRepository(f.db).UpsertCommunityBan(context.Background(), communities.CommunityBan{
+				require.NoError(t, postgres.NewCommunityBanRepository(f.db, fixtures.ModerationOutcomeGates(t)).UpsertCommunityBan(context.Background(), communities.CommunityBan{
 					CommunityDID: rosterCommunity, SubjectDID: rosterOutsider,
 					RecordKey: "3kinviteeban", RecordCID: "bafyreiinviteeban", Reason: "spam",
 				}), "index the ban")

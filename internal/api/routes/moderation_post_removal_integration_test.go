@@ -64,11 +64,11 @@ func TestModerationPostRemovalAcceptance(t *testing.T) {
 	commentRepo := postgres.NewCommentRepository(db)
 	userRepo := postgres.NewUserRepository(db)
 	communityRepo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
-	admissionRepo := postgres.NewAdmissionRepository(db)
+	admissionRepo := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	instanceDID := fixtures.InstanceDID()
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepo, commentRepo),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 	)
 	pdsURL := testkit.Endpoints().PDS.BaseURL

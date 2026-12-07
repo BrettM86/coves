@@ -10,6 +10,7 @@ import (
 
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -88,7 +89,7 @@ func TestAdmissionRepo_UpsertPendingMatrix(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	const decisionCode = "rule_violation"
@@ -336,7 +337,7 @@ func TestAdmissionRepo_CommunityEventsOnAnUnseenPost(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// A community event about a post the AppView has never indexed is ordinary
@@ -396,7 +397,7 @@ func TestAdmissionRepo_AcceptanceWithMismatchedCIDKeepsItsFields(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// The acceptance fields are persisted on a MISMATCH too, and that is the
@@ -443,7 +444,7 @@ func TestAdmissionRepo_AcceptanceDeleteOnANeverAcceptedRow(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// Withdrawing an acceptance this row never had decides nothing, so the
@@ -480,7 +481,7 @@ func TestAdmissionRepo_RepinAcceptedCID(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// The §5.5 bridgedStats exception. A bridge refreshes its record to carry
@@ -551,7 +552,7 @@ func TestAdmissionRepo_RecordRejection(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// A rejection is the AppView's OWN decision — there is no community-repo
@@ -617,7 +618,7 @@ func TestAdmissionRepo_RecordRejectionCAS(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	const decisionCode = "rule_violation"
@@ -798,7 +799,7 @@ func TestAdmissionRepo_RecordRejectionOnAnUnseenSubjectIsAnError(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 
 	// The engine rejects rows it read from its own queue. A subject with no row
 	// cannot have been read from anything, so its absence is a caller bug — a
@@ -827,7 +828,7 @@ func TestAdmissionRepo_OpRankIsDerivedFromTheOperation(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// Every command below carries the WRONG rank on purpose. The rank IS the
@@ -909,7 +910,7 @@ func TestAdmissionRepo_AcceptanceOntoANullEvaluatedTombstoneLandsAccepted(t *tes
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// A restore commit's removal-delete half arriving at an ABSENT subject
@@ -954,7 +955,7 @@ func TestAdmissionRepo_RestoreCommitConvergesOnAnAbsentRow(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// The restore commit {removal-delete@(R,0), acceptance@(R,1)} delivered to
@@ -1026,7 +1027,7 @@ func TestAdmissionRepo_RepinRefusalMatrix(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	const decisionCode = "rule_violation"
@@ -1136,7 +1137,7 @@ func TestAdmissionRepo_StandaloneRemovalDeleteReopensEvaluation(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// A removal withdrawn with NO accompanying acceptance: the subject returns
@@ -1181,7 +1182,7 @@ func TestAdmissionRepo_AcceptanceDeleteAtARemovedRowAdvancesTheWatermarkOnly(t *
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// A later community commit deletes an acceptance while the row is removed —
@@ -1218,7 +1219,7 @@ func TestAdmissionRepo_EmptyWatermarkRevIsAnError(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// Every Jetstream commit carries a rev, so an empty one is an upstream
@@ -1274,7 +1275,7 @@ func TestAdmissionRepo_UpsertPendingSameCIDOnARemovedRowIsAStaleNoOp(t *testing.
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// Re-delivery of the exact content a removed row already records: nothing
@@ -1308,7 +1309,7 @@ func TestAdmissionRepo_AcceptanceUpdateFreezesCreatedAt(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	// created_at is when the SUBJECT entered the system — the moderation

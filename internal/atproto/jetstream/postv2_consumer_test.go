@@ -13,6 +13,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -74,7 +75,7 @@ func newPV2Fixture(t *testing.T, db *sql.DB) pv2Fixture {
 	us := newMockUserService()
 	us.users[pv2Author] = &users.User{DID: pv2Author, Handle: "pv2author.test"}
 
-	admissions := postgres.NewAdmissionRepository(db)
+	admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	consumer := NewPostEventConsumer(
 		postgres.NewPostRepository(db),
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
@@ -184,7 +186,7 @@ func TestCommunitySubjectState_AccountBan(t *testing.T) {
 	newBanFixture := func(t *testing.T) (*sql.DB, accFixture) {
 		t.Helper()
 		db := testkit.DB(t)
-		f := newAccFixture(t, db, WithPostCommunityBans(postgres.NewCommunityBanRepository(db)))
+		f := newAccFixture(t, db, WithPostCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))))
 		markHosted(t, db, accCommunity)
 		return db, f
 	}

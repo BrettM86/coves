@@ -37,13 +37,13 @@ func (lookup banEvasionCommunityLookup) GetByDID(ctx context.Context, did string
 
 // newBanEvasionDecider is the production admission decider over the scene's
 // Postgres clone, with the instance account bans read as production reads them.
-func newBanEvasionDecider(s selfIndexScene) *posts.AdmissionEngineDecider {
+func newBanEvasionDecider(t testing.TB, s selfIndexScene) *posts.AdmissionEngineDecider {
 	return posts.NewAdmissionEngineDecider(posts.DeciderDeps{
 		Posts:       postgres.NewPostRepository(s.db),
 		Communities: banEvasionCommunityLookup{repository: postgres.NewCommunityRepository(s.db, credentialciphertest.Fixed())},
 		Policy: posts.AdmissionPolicy{
 			Ledger:      postgres.NewSubmissionLedger(s.db),
-			Bans:        postgres.NewCommunityBanRepository(s.db),
+			Bans:        postgres.NewCommunityBanRepository(s.db, fixtures.ModerationOutcomeGates(t)),
 			AccountBans: postgres.NewAccountBanReader(s.db, fixtures.InstanceDID()),
 			Now:         time.Now,
 		},
@@ -108,7 +108,7 @@ func TestBanAccount_CommunityFirstDIDWithActivityIsBannedAsAccount(t *testing.T)
 	require.NoError(t, err)
 	assert.Nil(t, during, "the banned community DID's post in C is hidden from another viewer")
 
-	decider := newBanEvasionDecider(s)
+	decider := newBanEvasionDecider(t, s)
 	newPost := s.indexPost(t, evader, "evadernewpost", "bafyreievadernewpost", base+3_000_000)
 	controlPost := s.indexPost(t, clean, "cleanpost", "bafyreicleanpost", base+4_000_000)
 	controlDecision, err := decider.DecideAdmission(ctx, s.community, controlPost)

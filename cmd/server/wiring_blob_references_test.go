@@ -10,7 +10,7 @@ import (
 )
 
 func TestApplication_WiresPostBlobReferences(t *testing.T) {
-	app := &application{cfg: &config.Config{}, credentialCipher: credentialciphertest.Fixed()}
+	app := &application{cfg: &config.Config{}, credentialCipher: credentialciphertest.Fixed(), moderationOutcomeGates: testModerationOutcomeGates(t)}
 	app.buildRepositories()
 	require.True(t, app.buildPostConsumer().BlobReferencesWired(),
 		"the post consumer registered for the feed must carry the blob reference repository")

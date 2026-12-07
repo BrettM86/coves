@@ -69,7 +69,7 @@ func snapshotRowsLabelAndRetract(t *testing.T, service moderation.Service, subje
 func TestModerationContentSnapshotRestoreShowsReversedRemovalSnapshot(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Restored original title", snapshotLinkEmbed)
 	removalID := snapshotRowsRemove(t, service, subject, snapshotReasonSpam, "v0")
 
@@ -92,7 +92,7 @@ func TestModerationContentSnapshotRestoreShowsReversedRemovalSnapshot(t *testing
 func TestModerationContentSnapshotRestoreOfHiddenRemoval(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 
 	for _, test := range []struct {
 		name     string
@@ -131,7 +131,7 @@ func TestModerationContentSnapshotRestoreOfHiddenRemoval(t *testing.T) {
 func TestModerationContentSnapshotRestoreWithheldAfterAuthorDeletion(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	repository, ok := postgres.NewCommentRepository(db).(comments.RepositoryTx)
 	require.True(t, ok)
 	root := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Restore deletion thread root", "")
@@ -204,7 +204,7 @@ func TestModerationContentSnapshotRestoreWithheldAfterAuthorDeletion(t *testing.
 func TestModerationContentSnapshotLabelRowsShowCurrentPost(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 	subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, "Labelled current title", snapshotLinkEmbed)
 	labelID, retractID := snapshotRowsLabelAndRetract(t, service, subject)
 	rows := map[string]string{moderation.ActionLabel: labelID, moderation.ActionRetractLabel: retractID}
@@ -232,7 +232,7 @@ func TestModerationContentSnapshotLabelRowsShowCurrentPost(t *testing.T) {
 // illegal-content action, whose snapshots are deleted even for admins.
 func TestModerationContentSnapshotLabelRowsWithheld(t *testing.T) {
 	db := testkit.DB(t)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 
 	for _, test := range []struct {
 		name     string
@@ -300,7 +300,7 @@ func TestModerationContentSnapshotLabelRowsWithheld(t *testing.T) {
 func TestModerationContentSnapshotLabelRowsOmitUnavailableFields(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 
 	for _, test := range []struct {
 		name     string

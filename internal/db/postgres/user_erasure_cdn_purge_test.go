@@ -10,6 +10,7 @@ import (
 
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/moderation"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/ipfs/go-cid"
@@ -192,7 +193,7 @@ func TestUserRepoErasureCDNPurgeConfiguredSweepPurgesEveryPresetAndCompletes(t *
 	})
 	require.NoError(t, err)
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
-	queue := moderation.NewCDNPurgeQueue(NewModerationRepository(db, "", nil), purger,
+	queue := moderation.NewCDNPurgeQueue(NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), purger,
 		moderation.CDNPurgeQueueConfig{WriteTimeout: time.Second, Now: func() time.Time { return now }})
 	t.Cleanup(queue.Close)
 

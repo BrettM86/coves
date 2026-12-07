@@ -112,7 +112,7 @@ type abhFixture struct {
 
 func newAccountBanHideFixture(t *testing.T) abhFixture {
 	t.Helper()
-	f := newCCRFixture(t, withCCRCommunityBans(),
+	f := newCCRFixture(t, withCCRCommunityBans(t),
 		withCCRCommentOptions(WithCommentAccountBanAuthority(fixtures.InstanceDID())),
 		withCCRVoteOptions(WithVoteAccountBanAuthority(fixtures.InstanceDID())))
 	insertBridgedUser(t, f.db, bhAuthor, "bhauthor.test")

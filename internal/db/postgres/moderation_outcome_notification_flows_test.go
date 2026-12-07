@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"Coves/internal/core/accountstatus"
 	"Coves/internal/core/adminreports"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 	"Coves/tests/fixtures"
+	"Coves/tests/fixtures/accountstatusfixture"
 	"Coves/tests/testkit"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -49,13 +51,15 @@ func newOutcomeNotificationFixture(t *testing.T) *outcomeNotificationFixture {
 	db := testkit.DB(t)
 	key, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
+	gates, err := notifications.NewModerationOutcomeGates(fixtures.InstanceDID(), bridgedNotificationHosts{})
+	require.NoError(t, err)
 	service := NewIndexedModerationServiceForTest(db,
-		NewModerationRepository(db, fixtures.InstanceDID(), bridgedNotificationHosts{}),
+		NewModerationRepository(db, gates),
 		moderation.Config{
 			InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			LabelSigningKey: key, CursorSecret: "outcome-notification-flows-cursor-secret",
 		})
-	reportRepo := NewAdminReportRepository(db, fixtures.InstanceDID(), bridgedNotificationHosts{})
+	reportRepo := NewAdminReportRepository(db, gates)
 	reader, ok := reportRepo.(adminreports.AppealSubjectReader)
 	require.True(t, ok, "the admin report repository is the appeal subject reader")
 	queueRepo, ok := reportRepo.(adminreports.AppealQueueRepository)
@@ -195,6 +199,34 @@ func (f *outcomeNotificationFixture) storedRows(t *testing.T, recipientDID, reas
 	return count
 }
 
+// storedOutcomeNotification is one stored notifications row's columns.
+type storedOutcomeNotification struct {
+	EventID       sql.NullString
+	SubjectURI    sql.NullString
+	SubjectCID    sql.NullString
+	RootPostURI   sql.NullString
+	AppealOutcome sql.NullString
+	ActorDID      sql.NullString
+	RecordURI     sql.NullString
+	RecordCID     sql.NullString
+}
+
+// storedRow is recipientDID's one stored notification row with reason.
+func (f *outcomeNotificationFixture) storedRow(t *testing.T, recipientDID, reason string) storedOutcomeNotification {
+	t.Helper()
+	require.Equal(t, 1, f.storedRows(t, recipientDID, reason), "one stored %s row", reason)
+	var row storedOutcomeNotification
+	require.NoError(t, f.db.QueryRowContext(t.Context(), `
+		SELECT event_id, subject_uri, subject_cid, root_post_uri, appeal_outcome, actor_did, record_uri, record_cid
+		FROM notifications WHERE recipient_did = $1 AND reason = $2`, recipientDID, reason).Scan(
+		&row.EventID, &row.SubjectURI, &row.SubjectCID, &row.RootPostURI, &row.AppealOutcome,
+		&row.ActorDID, &row.RecordURI, &row.RecordCID))
+	return row
+}
+
+// valid is a non-NULL column value.
+func valid(value string) sql.NullString { return sql.NullString{String: value, Valid: true} }
+
 func (f *outcomeNotificationFixture) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var count int
@@ -248,6 +280,62 @@ func TestModerationOutcomeNotification_CommentLabelNamesTheThreadPost(t *testing
 	}
 }
 
+// Characterization: the stored contentLabeled row of an automatic label on a
+// postv2 post, a comment, and a legacy community-repo post whose URI repo is
+// the community: the indexed author is the recipient, the event is the label
+// action, no actor or record, the comment's thread post as root post, and no
+// row for the community.
+func TestModerationOutcomeNotification_AutomaticLabelStoredRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// subject seeds authorDID's subject and returns it with its thread
+		// post URI (empty for a post).
+		subject func(t *testing.T, f *outcomeNotificationFixture, authorDID string) (moderation.StrongRef, string)
+	}{
+		{name: "postv2 post", subject: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) (moderation.StrongRef, string) {
+			return f.post(t, authorDID), ""
+		}},
+		{name: "comment", subject: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) (moderation.StrongRef, string) {
+			root := f.post(t, f.author(t, "storedroot"))
+			return f.comment(t, authorDID, root), root.URI
+		}},
+		{name: "legacy post in the community repo", subject: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) (moderation.StrongRef, string) {
+			rkey := testkit.TID()
+			uri := seedLegacyPost(t, f.db, f.community, authorDID, rkey, "Legacy outcome post", time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
+			require.Equal(t, "at://"+f.community+"/social.coves.community.post/"+rkey, uri, "fixture: the URI repo is the community")
+			return moderation.StrongRef{URI: uri, CID: "bafylegacy" + rkey}, ""
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOutcomeNotificationFixture(t)
+			authorDID := f.author(t, "stored")
+			subject, rootURI := row.subject(t, f, authorDID)
+
+			labelActionID := f.autoLabel(t, subject)
+
+			stored := f.storedRow(t, authorDID, "contentLabeled")
+			assert.Equal(t, valid(labelActionID), stored.EventID, "the event is the label action")
+			assert.Equal(t, valid(subject.URI), stored.SubjectURI)
+			assert.Equal(t, valid(subject.CID), stored.SubjectCID)
+			if rootURI == "" {
+				assert.False(t, stored.RootPostURI.Valid, "a post subject has no root post")
+			} else {
+				assert.Equal(t, valid(rootURI), stored.RootPostURI, "the comment's thread post is the root post")
+			}
+			assert.False(t, stored.AppealOutcome.Valid, "no appeal outcome")
+			assert.False(t, stored.ActorDID.Valid, "no actor")
+			assert.False(t, stored.RecordURI.Valid, "no record")
+			assert.False(t, stored.RecordCID.Valid, "no record CID")
+			assert.Zero(t, f.count(t, `SELECT count(*) FROM notifications WHERE recipient_did = $1`, f.community),
+				"the community is never a recipient")
+			assert.Equal(t, 1, f.count(t, `SELECT count(*) FROM notifications WHERE reason = 'contentLabeled' AND subject_uri = $1`, subject.URI),
+				"exactly one contentLabeled row for the subject")
+		})
+	}
+}
+
 // B6: a granted appeal (retractContentLabel) and a denied appeal (DenyAppeal)
 // of a post or a comment each notify the appellant once with the outcome,
 // served by the list service and carried on the wire as appealOutcome. A
@@ -293,6 +381,19 @@ func TestModerationOutcomeNotification_AppealOutcomeNotifiesTheAppellant(t *test
 
 				row.resolve(t, f, subject, labelActionID, appeal)
 
+				stored := f.storedRow(t, authorDID, "appealResolved")
+				assert.Equal(t, valid(strconv.FormatInt(appeal.ID, 10)), stored.EventID, "the event is the appeal")
+				assert.Equal(t, valid(row.outcome), stored.AppealOutcome)
+				assert.Equal(t, valid(subject.URI), stored.SubjectURI)
+				assert.Equal(t, valid(subject.CID), stored.SubjectCID, "the CID the label was at")
+				if root == nil {
+					assert.False(t, stored.RootPostURI.Valid)
+				} else {
+					assert.Equal(t, valid(root.URI), stored.RootPostURI)
+				}
+				assert.False(t, stored.ActorDID.Valid, "no actor")
+				assert.False(t, stored.RecordURI.Valid, "no record")
+				assert.False(t, stored.RecordCID.Valid, "no record CID")
 				resolved := f.listedOf(t, authorDID, notifications.ReasonAppealResolved)
 				require.Len(t, resolved, 1, "the appellant is notified of the outcome once")
 				notification := resolved[0]
@@ -327,12 +428,12 @@ func TestModerationOutcomeNotification_ReplayedEventsNotifyOnce(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		reason string
-		replay func(t *testing.T, f *outcomeNotificationFixture, authorDID string, subject moderation.StrongRef)
+		replay func(t *testing.T, f *outcomeNotificationFixture, authorDID string, subject moderation.StrongRef, labelActionID string)
 	}{
 		{
 			name:   "DenyAppeal replayed with the same key",
 			reason: "appealResolved",
-			replay: func(t *testing.T, f *outcomeNotificationFixture, authorDID string, subject moderation.StrongRef) {
+			replay: func(t *testing.T, f *outcomeNotificationFixture, authorDID string, subject moderation.StrongRef, _ string) {
 				appeal := f.appeal(t, authorDID, subject)
 				require.NoError(t, f.deny(t.Context(), appeal.ID, "outcome-deny-replay"))
 				require.Equal(t, 1, f.storedRows(t, authorDID, "appealResolved"), "the denial notifies the appellant")
@@ -342,10 +443,28 @@ func TestModerationOutcomeNotification_ReplayedEventsNotifyOnce(t *testing.T) {
 		{
 			name:   "AutoLabelContent re-run for the same result",
 			reason: "contentLabeled",
-			replay: func(t *testing.T, f *outcomeNotificationFixture, authorDID string, subject moderation.StrongRef) {
+			replay: func(t *testing.T, f *outcomeNotificationFixture, _ string, subject moderation.StrongRef, _ string) {
 				result, err := f.autoLabelUnder(t.Context(), subject, f.results)
 				require.NoError(t, err)
 				require.NotNil(t, result)
+			},
+		},
+		{
+			name:   "RetractContentLabel granting an appeal replayed with the same key",
+			reason: "appealResolved",
+			replay: func(t *testing.T, f *outcomeNotificationFixture, authorDID string, subject moderation.StrongRef, labelActionID string) {
+				f.appeal(t, authorDID, subject)
+				request := moderation.RetractContentLabelRequest{
+					ActionID: labelActionID, ReviewedSubject: &subject,
+					ExpectedVersion: moderationSubjectVersion(t, f.db, subject.URI), IdempotencyKey: "outcome-grant-replay",
+				}
+				result, err := f.moderation.RetractContentLabel(t.Context(), outcomeNotificationAdmin, request)
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, moderation.OutcomeApplied, result.Outcome, "fixture: the admin retracts the label")
+				require.Equal(t, 1, f.storedRows(t, authorDID, "appealResolved"), "the grant notifies the appellant")
+				_, err = f.moderation.RetractContentLabel(t.Context(), outcomeNotificationAdmin, request)
+				require.NoError(t, err, "the replay succeeds")
 			},
 		},
 	} {
@@ -354,9 +473,9 @@ func TestModerationOutcomeNotification_ReplayedEventsNotifyOnce(t *testing.T) {
 			f := newOutcomeNotificationFixture(t)
 			authorDID := f.author(t, "replay")
 			subject := f.post(t, authorDID)
-			f.autoLabel(t, subject)
+			labelActionID := f.autoLabel(t, subject)
 
-			row.replay(t, f, authorDID, subject)
+			row.replay(t, f, authorDID, subject, labelActionID)
 
 			assert.Equal(t, 1, f.storedRows(t, authorDID, row.reason), "the replay writes no second notification")
 			assert.Len(t, f.listedOf(t, authorDID, notifications.Reason(row.reason)), 1)
@@ -561,7 +680,8 @@ func TestModerationOutcomeNotification_AppealOutcomeOnADeletedPost(t *testing.T)
 }
 
 // B10: a gated author (erasure marker with the indexed post retained, a
-// trusted-bridge PDS, an instance account ban) gets no contentLabeled row and
+// trusted-bridge PDS, an instance account ban, a PDS account status
+// restriction read under the gates' authority) gets no contentLabeled row and
 // the label still commits, and an instance-banned appellant gets no
 // appealResolved row from a grant or denial. The ungated rows are the
 // positive controls.
@@ -583,6 +703,20 @@ func TestModerationOutcomeNotification_GatedAuthorIsNotNotified(t *testing.T) {
 		}},
 		{name: "author banned by the instance", gate: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) {
 			seedNotificationAccountBan(t, f.db, authorDID)
+		}},
+		{name: "author takendown at the PDS", gate: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) {
+			accountstatusfixture.Set(t, f.db, authorDID, accountstatus.Takendown)
+		}},
+		{name: "author with no users row", gate: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) {
+			_, err := f.db.ExecContext(t.Context(), `DELETE FROM users WHERE did = $1`, authorDID)
+			require.NoError(t, err)
+			require.Equal(t, 1, f.count(t, `SELECT count(*) FROM posts WHERE author_did = $1`, authorDID), "fixture: the post stays indexed")
+		}},
+		{name: "author is an aggregator", gate: func(t *testing.T, f *outcomeNotificationFixture, authorDID string) {
+			_, err := f.db.ExecContext(t.Context(),
+				`INSERT INTO aggregators (did, display_name, record_uri, record_cid) VALUES ($1, $2, $3, $4)`,
+				authorDID, "Outcome notification aggregator", "at://"+authorDID+"/social.coves.aggregator.service/self", "bafyoutcomeaggregator")
+			require.NoError(t, err)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

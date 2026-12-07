@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/moderation"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ func TestPlacedImageModerationDurableCDNPurge(t *testing.T) {
 	require.NoError(t, err)
 	h, _ := newModerationMediaHarness(t, false, func(options *moderationMediaHarnessConfig) {
 		options.targets = func(db *sql.DB, now func() time.Time) moderation.CDNPurgeTargets {
-			return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db, "", nil), purger,
+			return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), purger,
 				moderation.CDNPurgeQueueConfig{Now: now, WriteTimeout: 90 * time.Second, BatchSize: 100})
 		}
 	})

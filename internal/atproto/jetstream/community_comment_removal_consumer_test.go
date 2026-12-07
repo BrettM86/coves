@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
 	"Coves/tests/testkit"
@@ -56,9 +58,9 @@ type ccrOption func(db *sql.DB, o *ccrConsumerOptions)
 
 // withCCRCommunityBans installs the real community ban index on the post
 // consumer, so ban records are indexed exactly as production indexes them.
-func withCCRCommunityBans() ccrOption {
+func withCCRCommunityBans(t testing.TB) ccrOption {
 	return func(db *sql.DB, o *ccrConsumerOptions) {
-		o.posts = append(o.posts, WithPostCommunityBans(postgres.NewCommunityBanRepository(db)))
+		o.posts = append(o.posts, WithPostCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))))
 	}
 }
 
@@ -88,7 +90,7 @@ func (f *ccrRootFetcher) FetchPost(_ context.Context, postURI string) (*FetchedP
 func newCCRFixture(t *testing.T, opts ...ccrOption) ccrFixture {
 	t.Helper()
 	db := testkit.DB(t)
-	removals := postgres.NewCommunityCommentRemovalRepository(db)
+	removals := postgres.NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 	rootFetcher := &ccrRootFetcher{}
 	var extra ccrConsumerOptions
 	for _, opt := range opts {
@@ -440,7 +442,7 @@ func TestCommunityCommentRemoval_HeldApplyFailureKeepsRootAdmission(t *testing.T
 	db := testkit.DB(t)
 	errHeldApply := errors.New("held apply failed")
 	f := newAccFixture(t, db, WithPostCommunityCommentRemovals(failingHeldRootStore{
-		CommunityCommentRemovalRepository: postgres.NewCommunityCommentRemovalRepository(db),
+		CommunityCommentRemovalRepository: postgres.NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t)),
 		err:                               errHeldApply,
 	}))
 
@@ -481,7 +483,7 @@ func TestCommunityCommentRemoval_AcceptanceReplayAppliesHeldRemovalAfterFailure(
 	var store *failFirstHeldRootStore
 	f := newCCRFixture(t, func(db *sql.DB, o *ccrConsumerOptions) {
 		store = &failFirstHeldRootStore{
-			CommunityCommentRemovalRepository: postgres.NewCommunityCommentRemovalRepository(db),
+			CommunityCommentRemovalRepository: postgres.NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t)),
 			err:                               errHeldApply,
 		}
 		o.posts = append(o.posts, WithPostCommunityCommentRemovals(store))

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"Coves/internal/config"
+	"Coves/internal/core/notifications"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 
 	"github.com/stretchr/testify/require"
@@ -64,7 +65,7 @@ func TestApplication_WiresVoteBridgeTrust(t *testing.T) {
 }
 
 func TestApplication_WiresPostNotifications(t *testing.T) {
-	app := &application{cfg: &config.Config{}, credentialCipher: credentialciphertest.Fixed()}
+	app := &application{cfg: &config.Config{}, credentialCipher: credentialciphertest.Fixed(), moderationOutcomeGates: testModerationOutcomeGates(t)}
 	app.buildRepositories()
 
 	require.NotNil(t, app.notificationRepo, "buildRepositories must construct the notification repository")
@@ -84,13 +85,34 @@ func TestApplication_WiresModerationNotificationGates(t *testing.T) {
 		credentialCipher: credentialciphertest.Fixed(),
 	}
 	app.buildRepositories()
+	require.NoError(t, app.buildModerationOutcomeGates())
 
-	require.True(t, app.buildModerationStore().NotificationGatesWired(),
-		"the moderation store must carry the instance DID and bridge trust")
-	adminReportRepository, ok := app.buildAdminReportRepository().(interface{ NotificationGatesWired() bool })
+	adminReportRepository, ok := app.buildAdminReportRepository().(interface {
+		NotificationGates() notifications.ModerationOutcomeGates
+	})
 	require.True(t, ok, "the admin report repository must report its notification gates")
-	require.True(t, adminReportRepository.NotificationGatesWired(),
-		"the admin report repository's appeal denial path must carry the instance DID and bridge trust")
+	for _, test := range []struct {
+		name  string
+		gates notifications.ModerationOutcomeGates
+	}{
+		{"moderation store", app.buildModerationStore().NotificationGates()},
+		{"admin report repository", adminReportRepository.NotificationGates()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, "did:web:coves.test", test.gates.AuthorityDID())
+			require.NotNil(t, test.gates.BridgeHosts())
+			require.True(t, test.gates.BridgeHosts().TrustsPDS(trustedBridgeHost))
+		})
+	}
+}
+
+// An instance without a DID has no authority to gate moderation outcome
+// notifications on, so the application refuses to build the gates.
+func TestApplication_RefusesModerationNotificationGatesWithoutInstanceDID(t *testing.T) {
+	app := &application{cfg: &config.Config{}, credentialCipher: credentialciphertest.Fixed()}
+	app.buildRepositories()
+
+	require.Error(t, app.buildModerationOutcomeGates())
 }
 
 func TestApplication_WiresCommentErasureGate(t *testing.T) {

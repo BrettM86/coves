@@ -20,6 +20,7 @@ import (
 	"Coves/internal/core/feedgen"
 	"Coves/internal/core/media"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 
 	indigooauth "github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -160,6 +161,8 @@ func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
 	clientConfig := indigooauth.NewLocalhostConfig("http://127.0.0.1:0/oauth/callback", []string{"atproto"})
 	db := sql.OpenDB(emptyDatabase{})
 	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	gates, err := notifications.NewModerationOutcomeGates(viewerModerationInstanceDID, notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
 	app := &application{
 		cfg:                     &config.Config{Instance: config.InstanceConfig{DID: viewerModerationInstanceDID}},
 		db:                      db,
@@ -173,6 +176,7 @@ func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
 		userService:             unreachableUserService{},
 		communityStateService:   &moderation.CommunityStateService{},
 		communityService:        hostedCommunityService{},
+		moderationOutcomeGates:  gates,
 		communityRepo:           unsubscribedCommunityRepo{},
 		postService:             communityPostService{},
 		commentService:          oneLiveCommentService{},

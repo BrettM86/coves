@@ -25,6 +25,8 @@ type CommunityBan struct {
 	Reason       string
 	ExpiresAt    *time.Time
 	IndexedAt    time.Time
+	// RecordCreatedAt is the ban record's createdAt.
+	RecordCreatedAt time.Time
 }
 
 // URI is the AT-URI of the ban record.
@@ -56,6 +58,8 @@ const BanSubjectLockKeySQL = "hashtext('community-ban-subject:' || $1)"
 type BanRecordEvent struct {
 	CommunityDID, RKey, Rev string
 	Ban                     *CommunityBan
+	// EventTime is the firehose event's time_us; zero when missing.
+	EventTime time.Time
 }
 
 // BanRepository maintains the community ban index.

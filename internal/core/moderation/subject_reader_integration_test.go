@@ -116,7 +116,7 @@ func TestRepositorySubjectReaderIndexedRecords(t *testing.T) {
 		})
 	}
 
-	service := moderation.NewService(reader, postgres.NewModerationRepository(db, "", nil), moderation.Config{
+	service := moderation.NewService(reader, postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), moderation.Config{
 		InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 	})
 	t.Run("service author-deleted comment", func(t *testing.T) {

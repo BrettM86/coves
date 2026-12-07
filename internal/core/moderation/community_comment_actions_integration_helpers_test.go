@@ -78,7 +78,7 @@ func newCommunityCommentDBFixture(t *testing.T) *communityCommentDBFixture {
 	return &communityCommentDBFixture{
 		communityPostDBFixture: base,
 		comments: jetstream.NewCommentEventConsumer(postgres.NewCommentRepository(base.db), base.db,
-			jetstream.WithCommentCommunityRemovals(postgres.NewCommunityCommentRemovalRepository(base.db))),
+			jetstream.WithCommentCommunityRemovals(postgres.NewCommunityCommentRemovalRepository(base.db, base.outcomeGates))),
 		reads: comments.NewCommentServiceWithPDSFactory(
 			postgres.NewCommentRepository(base.db), postgres.NewUserRepository(base.db),
 			postgres.NewPostRepository(base.db, postgres.WithAccountRestrictionAuthority(rosterInstanceDID)),

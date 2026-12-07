@@ -50,7 +50,7 @@ type holdingLabelStore struct {
 func newHoldingLabelStore(t *testing.T, db *sql.DB, point labelHoldPoint, subjectURI string) *holdingLabelStore {
 	t.Helper()
 	store := &holdingLabelStore{
-		ModerationRepository: postgres.NewModerationRepository(db, "", nil),
+		ModerationRepository: postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		point:                point, subjectURI: subjectURI,
 		reached: make(chan struct{}), released: make(chan struct{}),
 	}
@@ -257,7 +257,7 @@ func TestLabelExportConcurrentRestoreEndsNegated(t *testing.T) {
 			t.Cleanup(background.Wait)
 			subject := indexedLabelPost(t, db)
 			actor := fixtures.DID("labelexportraceadmin")
-			removed, err := newPostgresModerationService(db).RemoveContent(t.Context(), actor, moderation.RemoveContentRequest{
+			removed, err := newPostgresModerationService(t, db).RemoveContent(t.Context(), actor, moderation.RemoveContentRequest{
 				Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "export-race-remove", Reason: moderationConcurrencyReason,
 			})
 			require.NoError(t, err)

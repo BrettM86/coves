@@ -25,6 +25,7 @@ import (
 	"Coves/internal/classifier/cloudflare/cloudflaretest"
 	"Coves/internal/core/classification"
 	"Coves/internal/core/imageproxy"
+	"Coves/tests/fixtures"
 
 	cidlib "github.com/ipfs/go-cid"
 	multihash "github.com/multiformats/go-multihash"
@@ -138,7 +139,7 @@ func (f *classificationFixture) imageWorker(t *testing.T, pds *classificationIma
 	processor, err := imageproxy.NewProcessor(imageproxy.DefaultMaxSourceMegapixels)
 	require.NoError(t, err)
 	service, err := imageproxy.NewService(cache, processor, pds,
-		NewModerationRepository(f.db, "", nil), NewBlobReferenceRepository(f.db), imageproxy.DefaultConfig())
+		NewModerationRepository(f.db, fixtures.ModerationOutcomeGates(t)), NewBlobReferenceRepository(f.db), imageproxy.DefaultConfig())
 	require.NoError(t, err)
 	fetcher := classification.NewProxyImageFetcher(service, classificationImageResolver{})
 	return f.workerOn(t, f.transport, adjust, append([]classification.WorkerOption{classification.WithImageFetcher(fetcher)}, opts...)...)

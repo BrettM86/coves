@@ -23,13 +23,32 @@ const (
 	ReasonContentLabeled Reason = "contentLabeled"
 	// ReasonAppealResolved: an admin decided the recipient's label appeal.
 	ReasonAppealResolved Reason = "appealResolved"
+	// ReasonCommunityBanned: a community banned the recipient, or changed
+	// the reason or expiry of their ban; the subject is at://<community DID>.
+	ReasonCommunityBanned Reason = "communityBanned"
+	// ReasonCommunityUnbanned: a community lifted the recipient's ban; the
+	// subject is at://<community DID>.
+	ReasonCommunityUnbanned Reason = "communityUnbanned"
+	// ReasonContentRemoved: a moderator removed the recipient's post or
+	// comment.
+	ReasonContentRemoved Reason = "contentRemoved"
+	// ReasonContentRestored: a moderator restored the recipient's post or
+	// comment.
+	ReasonContentRestored Reason = "contentRestored"
 )
 
 // IsModerationOutcome reports whether reason is a moderation outcome
-// notification (contentLabeled or appealResolved): the recipient's post or
-// comment as subject, no actor and no record.
+// notification, written with no actor and no record: contentLabeled,
+// appealResolved, contentRemoved or contentRestored (the recipient's post or
+// comment as subject), or communityBanned or communityUnbanned (the community
+// as subject).
 func IsModerationOutcome(reason Reason) bool {
-	return reason == ReasonContentLabeled || reason == ReasonAppealResolved
+	switch reason {
+	case ReasonContentLabeled, ReasonAppealResolved, ReasonCommunityBanned, ReasonCommunityUnbanned,
+		ReasonContentRemoved, ReasonContentRestored:
+		return true
+	}
+	return false
 }
 
 // CommunityReportGroupIntent is one recipient's communityReport group to bump.

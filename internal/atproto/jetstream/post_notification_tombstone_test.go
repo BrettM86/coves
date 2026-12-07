@@ -12,6 +12,7 @@ import (
 	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/lib/pq"
@@ -270,7 +271,7 @@ func TestPostNotificationTombstone_AuthorDeleteMarkerRecordsOnlyPubliclyVisibleP
 				require.Empty(t, markers, "post hidden from anonymous viewers must have no authorDelete marker")
 			}
 			if testCase.withdrawLater {
-				result, err := postgres.NewAdmissionRepository(fixture.db).ApplyAcceptanceDelete(ctx, posts.CommunityDeleteCommand{
+				result, err := postgres.NewAdmissionRepository(fixture.db, fixtures.ModerationOutcomeGates(t)).ApplyAcceptanceDelete(ctx, posts.CommunityDeleteCommand{
 					CommunityDID: pv2Community, PostURI: fixture.uri,
 					Watermark: posts.CommunityWatermark{Rev: testkit.TID(), OpRank: posts.CommunityOpDelete},
 				})

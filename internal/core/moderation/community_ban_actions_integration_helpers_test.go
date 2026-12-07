@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/atproto/jetstream"
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/blobs"
@@ -81,7 +83,7 @@ func newCommunityBanDBFixture(t *testing.T) *communityBanDBFixture {
 	base.repo.writeCIDs[communities.BanCollection+"/"+banSubjectKey] = banWrittenCID
 	base.repo.mu.Unlock()
 
-	f := &communityBanDBFixture{communityCommentDBFixture: base, bans: postgres.NewCommunityBanRepository(base.db)}
+	f := &communityBanDBFixture{communityCommentDBFixture: base, bans: postgres.NewCommunityBanRepository(base.db, fixtures.ModerationOutcomeGates(t))}
 	require.EqualValues(t, 0, f.accountVersion(t, banSubject), "fixture: banSubject's version starts at zero")
 	require.Nil(t, f.inForceBan(t, banSubject, rosterClockStart), "fixture: banSubject is not banned")
 	return f
@@ -274,7 +276,7 @@ func (f *communityBanDBFixture) admissionDecider(trusted map[string]bool) *posts
 		Communities: banDBCommunityLookup{repository: postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed())},
 		Policy: posts.AdmissionPolicy{
 			Ledger:      postgres.NewSubmissionLedger(f.db),
-			Bans:        postgres.NewCommunityBanRepository(f.db),
+			Bans:        f.bans,
 			AccountBans: postgres.NewAccountBanReader(f.db, rosterInstanceDID),
 			Now:         time.Now,
 		},
@@ -375,7 +377,7 @@ func (f *communityBanDBFixture) createComment(t *testing.T, accountDID string, p
 	service := comments.NewCommentServiceWithPDSFactory(
 		postgres.NewCommentRepository(f.db), nil, postgres.NewPostRepository(f.db), nil, nil,
 		func(context.Context, *oauthlib.ClientSessionData) (pds.Client, error) { return account, nil },
-		comments.WithCommunityBans(postgres.NewCommunityBanRepository(f.db)),
+		comments.WithCommunityBans(postgres.NewCommunityBanRepository(f.db, fixtures.ModerationOutcomeGates(t))),
 	)
 	_, err := service.CreateComment(context.Background(), banDBSession(t, accountDID), comments.CreateCommentRequest{
 		Reply: comments.ReplyRef{
@@ -395,7 +397,7 @@ func (f *communityBanDBFixture) createVote(t *testing.T, accountDID string, post
 	account := &refusingPDS{did: accountDID}
 	service := votes.NewServiceWithPDSFactory(postgres.NewVoteRepository(f.db), nil,
 		func(context.Context, *oauthlib.ClientSessionData) (votes.PDSClient, error) { return account, nil },
-		votes.WithCommunityBans(postgres.NewCommunityBanRepository(f.db)))
+		votes.WithCommunityBans(postgres.NewCommunityBanRepository(f.db, fixtures.ModerationOutcomeGates(t))))
 	_, err := service.CreateVote(context.Background(), banDBSession(t, accountDID), votes.CreateVoteRequest{
 		Subject:   votes.StrongRef{URI: post.URI, CID: post.CID},
 		Direction: "up",
@@ -547,9 +549,9 @@ func (f *communityBanDBFixture) banRowIn(t *testing.T, communityDID, accountDID 
 func (f *communityBanDBFixture) banFirehose() *jetstream.PostEventConsumer {
 	return jetstream.NewPostEventConsumer(postgres.NewPostRepository(f.db),
 		postgres.NewCommunityRepository(f.db, credentialciphertest.Fixed()), nil, f.db,
-		jetstream.WithAdmissions(postgres.NewAdmissionRepository(f.db)),
-		jetstream.WithPostCommunityCommentRemovals(postgres.NewCommunityCommentRemovalRepository(f.db)),
-		jetstream.WithPostCommunityBans(postgres.NewCommunityBanRepository(f.db)),
+		jetstream.WithAdmissions(postgres.NewAdmissionRepository(f.db, f.outcomeGates)),
+		jetstream.WithPostCommunityCommentRemovals(postgres.NewCommunityCommentRemovalRepository(f.db, f.outcomeGates)),
+		jetstream.WithPostCommunityBans(f.bans),
 		jetstream.WithDeletedAccounts(postgres.NewDeletedAccountRepository(f.db)))
 }
 

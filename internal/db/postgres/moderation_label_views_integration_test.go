@@ -103,7 +103,7 @@ func TestModerationLabelServedPostViews(t *testing.T) {
 	communityFeedRepo := postgres.NewCommunityFeedViaFeed(db)
 	timelineRepo := postgres.NewTimelineViaFeed(db)
 	discoverRepo := postgres.NewDiscoverViaFeed(db)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	allURIs := []string{controlFirst.URI, labelled.URI, controlLast.URI}
 	reads := []struct {
 		name string
@@ -343,7 +343,7 @@ func TestModerationLabelDecisionSourcesInServedViews(t *testing.T) {
 		require.Contains(t, views, uri)
 		require.Nil(t, views[uri].Moderation, "raw fixtures have not been inserted yet")
 	}
-	labelPost(t, newPostgresModerationService(db), fixtures.DID("labelsourcesadmin"), local, "v0", "sources-local")
+	labelPost(t, newPostgresModerationService(t, db), fixtures.DID("labelsourcesadmin"), local, "v0", "sources-local")
 	foreignAuthority := fixtures.DID("foreignlabels")
 	insertDecision := func(subject moderation.StrongRef, authority, scopeKind, scopeCommunity string, active bool) {
 		t.Helper()

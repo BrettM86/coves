@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"Coves/internal/core/adminreports"
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 	"Coves/tests/testkit"
 
@@ -39,7 +40,9 @@ type ordinaryReportFixture struct {
 func newOrdinaryReportFixture(t *testing.T) ordinaryReportFixture {
 	t.Helper()
 	db := testkit.DB(t)
-	repo := NewAdminReportRepository(db, ordinaryReportInstanceDID, nil)
+	gates, err := notifications.NewModerationOutcomeGates(ordinaryReportInstanceDID, notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	repo := NewAdminReportRepository(db, gates)
 	reader, ok := repo.(adminreports.ReportableSubjectReader)
 	require.True(t, ok, "the admin report repository is the reportable subject reader")
 	return ordinaryReportFixture{

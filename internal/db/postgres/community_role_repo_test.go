@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
@@ -131,7 +133,7 @@ func TestCommunityRoleRepository_DeletedCommunityRolesAreRemovedAndNotListed(t *
 	// invitation and keeps the other's.
 	keptInvitation := invitationAt("inv-roledelete-kept", kept, subject, invitationReaderNow.Add(-time.Hour))
 	deletedInvitation := invitationAt("inv-roledelete-gone", deleted, subject, invitationReaderNow.Add(-time.Hour))
-	applyInvitationSteps(t, NewCommunityActionRepository(db, db), []invitationStep{
+	applyInvitationSteps(t, NewCommunityActionRepository(db, db, fixtures.ModerationOutcomeGates(t)), []invitationStep{
 		{kept, func(tx moderation.CommunityActionTx) error { return tx.CreateInvitation(ctx, keptInvitation) }},
 		{deleted, func(tx moderation.CommunityActionTx) error { return tx.CreateInvitation(ctx, deletedInvitation) }},
 	})

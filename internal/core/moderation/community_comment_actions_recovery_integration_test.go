@@ -211,27 +211,9 @@ func TestCommunityCommentRecoveryDB_RestoreOfAnUnindexedRewriteWhoseDeleteArrive
 	comment := thread.Comment
 	f.standExternalCommentRemoval(t, comment, pds.LatestCommit{CID: rosterHeadOneCID, Rev: rosterHeadOneRev},
 		commentRemovalCID, commentRemovalBody(comment, "spam", commentRemovalReason, commentDBExternalCreatedAt))
-	f.setCommitHead(pds.LatestCommit{CID: commentDBHeadThreeCID, Rev: rosterHeadThreeRev})
 	before := len(f.commentActions(t, comment.URI))
 
-	// The rewrite lands right after the writer's first head read, as in
-	// TestCommunityCommentActionsDB_RestoreLogsTheCodeItsBatchDeleted; the
-	// batch then commits at head three and its response is lost.
-	f.repo.mu.Lock()
-	f.repo.afterHeadRead = func(r *fakeRosterRepo) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.afterHeadRead = func(r *fakeRosterRepo) {
-			r.setPostRecord(posts.RemovalCollection, comment.SubjectRkey, commentDBRewrittenCID,
-				commentRemovalBody(comment, "doxing", "", commentDBExternalCreatedAt))
-			r.landCommit(pds.LatestCommit{CID: rosterHeadTwoCID, Rev: rosterHeadTwoRev})
-		}
-	}
-	f.repo.applyThenErr = errors.New("pds: connection reset by peer")
-	f.repo.mu.Unlock()
-	_, err := f.restoreComment(rosterModerator, comment.URI, 1, "restore-comment-1")
-	require.ErrorIs(t, err, moderation.ErrModerationUnavailable, "the lost response reads as unavailable")
-	require.False(t, f.repo.hasRecord(posts.RemovalCollection, comment.SubjectRkey), "fixture: the batch deleted the rewritten record")
+	loseRestoreOfAnUnindexedRewrite(t, f, comment, rosterModerator, commentRemovalBody(comment, "doxing", "", commentDBExternalCreatedAt))
 
 	require.NoError(t, f.deliverPost(postStandEvent("delete", posts.RemovalCollection, comment.SubjectRkey,
 		rosterHeadThreeRev, "", nil)), "the batch's firehose delete is handled")

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
@@ -54,7 +56,7 @@ func newReplayPostEnvironment(t *testing.T) replayEnvironment {
 func newReplayBanEnvironment(t *testing.T) replayEnvironment {
 	t.Helper()
 	db := testkit.DB(t)
-	f := newAccFixture(t, db, WithPostCommunityBans(postgres.NewCommunityBanRepository(db)))
+	f := newAccFixture(t, db, WithPostCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))))
 	markHosted(t, db, accCommunity)
 	return replayEnvironment{db: db, deliver: f.consumer.HandleEvent}
 }

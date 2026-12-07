@@ -18,7 +18,7 @@ import (
 
 func TestModerationRepositoryListsActiveBlockedBlobs(t *testing.T) {
 	db := testkit.DB(t)
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	remove := func(subject moderation.StrongRef, reason string) *moderation.MutationResult {
 		t.Helper()
 		result, err := service.RemoveContent(t.Context(), fixtures.DID(testkit.UniqueIDWithPrefix(t, "modadmin")), moderation.RemoveContentRequest{
@@ -52,7 +52,7 @@ func TestModerationRepositoryListsActiveBlockedBlobs(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `UPDATE moderation_media_blocks SET active = FALSE WHERE action_id = $1`, inactive.Action.ID)
 	require.NoError(t, err)
 
-	blobs, err := postgres.NewModerationRepository(db, "", nil).ListActiveBlockedBlobs(t.Context())
+	blobs, err := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)).ListActiveBlockedBlobs(t.Context())
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []imageproxy.BlockedBlob{
 		{OwnerDID: spamOwner, CID: moderationImageCIDOne},

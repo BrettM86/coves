@@ -60,8 +60,8 @@ func indexedModerationComment(t *testing.T, db *sql.DB, indexedRoot bool, embed 
 	return subject, authorDID, communityDID
 }
 
-func newPostgresModerationService(db *sql.DB) moderation.Service {
-	return newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, "", nil), nil)
+func newPostgresModerationService(t testing.TB, db *sql.DB) moderation.Service {
+	return newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), nil)
 }
 
 // newPostgresModerationServiceWith is newPostgresModerationService over store,
@@ -104,7 +104,7 @@ func TestModerationRepositoryPersistsRemovalAndAssociation(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			db := testkit.DB(t)
 			subject, authorDID, communityDID := indexedModerationComment(t, db, test.indexedRoot, test.embed)
-			service := newPostgresModerationService(db)
+			service := newPostgresModerationService(t, db)
 			adminA := fixtures.DID(testkit.UniqueIDWithPrefix(t, "modadmina"))
 			adminB := fixtures.DID(testkit.UniqueIDWithPrefix(t, "modadminb"))
 			request := moderation.RemoveContentRequest{
@@ -240,7 +240,7 @@ func TestModerationRepositoryRollsBackAfterActionInsertFailure(t *testing.T) {
 		FOR EACH ROW EXECUTE FUNCTION reject_moderation_decision();
 	`)
 	require.NoError(t, err)
-	result, err := newPostgresModerationService(db).RemoveContent(t.Context(), fixtures.DID("modrollback"), moderation.RemoveContentRequest{
+	result, err := newPostgresModerationService(t, db).RemoveContent(t.Context(), fixtures.DID("modrollback"), moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "rollback-key",
 		Reason: "social.coves.moderation.defs#reasonSpam",
 	})
@@ -280,7 +280,7 @@ func TestModerationRepositoryRemovesAuthorDeletedCommentWithDifferentCID(t *test
 	require.NoError(t, err)
 	lastIndexedCID := subject.CID
 	subject.CID = moderationImageCIDTwo // Deliberately different from the last indexed comment CID.
-	removed, err := newPostgresModerationService(db).RemoveContent(t.Context(), fixtures.DID("moddeleteadmin"), moderation.RemoveContentRequest{
+	removed, err := newPostgresModerationService(t, db).RemoveContent(t.Context(), fixtures.DID("moddeleteadmin"), moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "deleted-comment-removal",
 		Reason: "social.coves.moderation.defs#reasonSpam",
 	})
@@ -296,7 +296,7 @@ func TestModerationRepositoryRemovesAuthorDeletedCommentWithDifferentCID(t *test
 	assert.Equal(t, lastIndexedCID, observedCID)
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM moderation_actions WHERE subject_uri = $1`, subject.URI).Scan(&actionCount))
 	assert.Equal(t, 1, actionCount)
-	state, err := newPostgresModerationService(db).GetSubjectState(t.Context(), subject.URI)
+	state, err := newPostgresModerationService(t, db).GetSubjectState(t.Context(), subject.URI)
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	assert.Equal(t, moderation.RecordStateDeleted, state.RecordState)

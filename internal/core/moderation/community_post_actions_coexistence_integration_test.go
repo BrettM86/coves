@@ -6,6 +6,8 @@ import (
 	"context"
 	"testing"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
@@ -304,7 +306,7 @@ func TestCommunityPostActionsDB_OutboxNeverWroteARemovalWithAModeratorKey(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
-			tx, err := postgres.NewCommunityActionRepository(f.db, f.db).BeginAction(ctx, moderation.CommunityActionLock{
+			tx, err := postgres.NewCommunityActionRepository(f.db, f.db, fixtures.ModerationOutcomeGates(t)).BeginAction(ctx, moderation.CommunityActionLock{
 				CommunityDID: rosterCommunity,
 				TargetURI:    "at://" + rosterCommunity + "/" + posts.RemovalCollection + "/" + post.SubjectRkey,
 			})

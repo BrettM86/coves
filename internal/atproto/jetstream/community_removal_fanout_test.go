@@ -55,7 +55,7 @@ func newCommunityRemovalFanoutScene(t *testing.T) communityRemovalFanoutScene {
 	postConsumer := NewPostEventConsumer(
 		postgres.NewPostRepository(db),
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
-		userService, db, WithAdmissions(postgres.NewAdmissionRepository(db)),
+		userService, db, WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 	indexPost := func(community string) notificationGatePost {
 		key := testkit.TID()

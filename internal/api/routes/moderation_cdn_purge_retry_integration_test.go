@@ -15,6 +15,7 @@ import (
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/moderation"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -51,8 +52,8 @@ func (purger *moderationCDNScriptedPurger) Calls() [][]imageproxy.BlockedBlob {
 	return calls
 }
 
-func moderationCDNRetryQueue(h *moderationMediaHarness, clock *moderationCDNClock, purger moderation.CDNPurger, timeout time.Duration, batchSize int) *moderation.CDNPurgeQueue {
-	return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, "", nil), purger,
+func moderationCDNRetryQueue(t testing.TB, h *moderationMediaHarness, clock *moderationCDNClock, purger moderation.CDNPurger, timeout time.Duration, batchSize int) *moderation.CDNPurgeQueue {
+	return moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, fixtures.ModerationOutcomeGates(t)), purger,
 		moderation.CDNPurgeQueueConfig{Now: clock.Now, WriteTimeout: timeout, BatchSize: batchSize})
 }
 
@@ -94,7 +95,7 @@ func TestModerationCDNPurgeSweepDrainsAllDueBatches(t *testing.T) {
 	endpoint.SetResponse(http.StatusOK, `{"success":true}`)
 	clock.Set(time.Date(2026, 9, 28, 12, 2, 0, 0, time.UTC))
 	before := len(endpoint.Requests())
-	queue := moderationCDNRetryQueue(h, clock, newMediaCloudflarePurger(t, endpoint, "batch-token"), 30*time.Second, 1)
+	queue := moderationCDNRetryQueue(t, h, clock, newMediaCloudflarePurger(t, endpoint, "batch-token"), 30*time.Second, 1)
 	require.NoError(t, queue.Sweep(t.Context()))
 	require.Len(t, endpoint.Requests(), before+2, "one Sweep must drain both batches")
 	assert.Len(t, endpoint.Requests()[before].Files, 6)
@@ -161,7 +162,7 @@ func TestModerationCDNPurgeMixedResultsRetryOnlyFailedPair(t *testing.T) {
 		}
 		return imageproxy.CDNPurgeResult{Acknowledged: blobs}
 	}}
-	queue := moderationCDNRetryQueue(h, clock, purger, 90*time.Second, 100)
+	queue := moderationCDNRetryQueue(t, h, clock, purger, 90*time.Second, 100)
 	clock.Set(time.Date(2026, 9, 28, 12, 1, 30, 0, time.UTC))
 	require.NoError(t, queue.Sweep(t.Context()))
 	require.Len(t, purger.Calls(), 1)
@@ -205,7 +206,7 @@ func TestModerationCDNPurgeExpiredLeaseFencesStaleWorker(t *testing.T) {
 			t.Cleanup(func() { releaseFirst.Do(func() { close(first.release) }) })
 			firstFinished := make(chan error, 1)
 			go func() {
-				firstFinished <- moderationCDNRetryQueue(h, clock, first, 90*time.Second, 100).Sweep(t.Context())
+				firstFinished <- moderationCDNRetryQueue(t, h, clock, first, 90*time.Second, 100).Sweep(t.Context())
 			}()
 			awaitModerationCDN(t, "first worker to claim", first.enter)
 			assert.ElementsMatch(t, []imageproxy.BlockedBlob{{OwnerDID: h.ownerA, CID: cid}}, first.Calls()[0])
@@ -220,7 +221,7 @@ func TestModerationCDNPurgeExpiredLeaseFencesStaleWorker(t *testing.T) {
 			t.Cleanup(func() { releaseSecond.Do(func() { close(second.release) }) })
 			secondFinished := make(chan error, 1)
 			go func() {
-				secondFinished <- moderationCDNRetryQueue(h, clock, second, 90*time.Second, 100).Sweep(t.Context())
+				secondFinished <- moderationCDNRetryQueue(t, h, clock, second, 90*time.Second, 100).Sweep(t.Context())
 			}()
 			awaitModerationCDN(t, "replacement worker to claim expired lease", second.enter)
 			third := &moderationCDNScriptedPurger{result: func(blobs []imageproxy.BlockedBlob) imageproxy.CDNPurgeResult {
@@ -230,7 +231,7 @@ func TestModerationCDNPurgeExpiredLeaseFencesStaleWorker(t *testing.T) {
 				releaseFirst.Do(func() { close(first.release) })
 				require.NoError(t, awaitModerationCDN(t, "stale failure", firstFinished))
 			}
-			require.NoError(t, moderationCDNRetryQueue(h, clock, third, 90*time.Second, 100).Sweep(t.Context()))
+			require.NoError(t, moderationCDNRetryQueue(t, h, clock, third, 90*time.Second, 100).Sweep(t.Context()))
 			assert.Empty(t, third.Calls(), "the stale failure cannot steal the replacement worker's lease")
 			releaseSecond.Do(func() { close(second.release) })
 			require.NoError(t, awaitModerationCDN(t, "replacement worker success", secondFinished))
@@ -241,7 +242,7 @@ func TestModerationCDNPurgeExpiredLeaseFencesStaleWorker(t *testing.T) {
 			}
 			assert.Equal(t, "completed", moderationCDNTarget(t, h.db, h.ownerA, cid).state)
 			clock.Set(time.Date(2026, 9, 28, 14, 0, 0, 0, time.UTC))
-			require.NoError(t, moderationCDNRetryQueue(h, clock, third, 90*time.Second, 100).Sweep(t.Context()))
+			require.NoError(t, moderationCDNRetryQueue(t, h, clock, third, 90*time.Second, 100).Sweep(t.Context()))
 			assert.Empty(t, third.Calls())
 		})
 	}
@@ -269,13 +270,13 @@ func TestModerationCDNPurgeRestartRecoversAbandonedLeaseAtDeadline(t *testing.T)
 		require.NoError(t, awaitModerationCDN(t, "abandoned worker cleanup", firstFinished))
 	})
 	go func() {
-		firstFinished <- moderationCDNRetryQueue(h, clock, first, 90*time.Second, 100).Sweep(context.Background())
+		firstFinished <- moderationCDNRetryQueue(t, h, clock, first, 90*time.Second, 100).Sweep(context.Background())
 	}()
 	awaitModerationCDN(t, "abandoned worker to claim", first.enter)
 	restarted := &moderationCDNScriptedPurger{result: func(blobs []imageproxy.BlockedBlob) imageproxy.CDNPurgeResult {
 		return imageproxy.CDNPurgeResult{Acknowledged: blobs}
 	}}
-	queue := moderationCDNRetryQueue(h, clock, restarted, 90*time.Second, 100)
+	queue := moderationCDNRetryQueue(t, h, clock, restarted, 90*time.Second, 100)
 	clock.Set(time.Date(2026, 9, 28, 12, 3, 29, 999999000, time.UTC))
 	require.NoError(t, queue.Sweep(t.Context()))
 	assert.Empty(t, restarted.Calls())
@@ -311,7 +312,7 @@ func TestModerationCDNPurgeAnchorIsSampledAfterRemovalCommit(t *testing.T) {
 	})
 	cid := mediaImageCID("cdn after commit anchor")
 	subject = h.comment(t, h.ownerA, cid)
-	queue := moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, "", nil),
+	queue := moderation.NewCDNPurgeQueue(postgres.NewModerationRepository(h.db, fixtures.ModerationOutcomeGates(t)),
 		newMediaCloudflarePurger(t, endpoint, "anchor-token"),
 		moderation.CDNPurgeQueueConfig{Now: now, WriteTimeout: 90 * time.Second, BatchSize: 100})
 	armed.Store(true)
@@ -356,7 +357,7 @@ func TestModerationCDNPurgeSweepSkipsRowLockedByConcurrentClaim(t *testing.T) {
 	purger := &moderationCDNScriptedPurger{result: func(blobs []imageproxy.BlockedBlob) imageproxy.CDNPurgeResult {
 		return imageproxy.CDNPurgeResult{Acknowledged: blobs}
 	}}
-	queue := moderationCDNRetryQueue(h, clock, purger, 90*time.Second, 100)
+	queue := moderationCDNRetryQueue(t, h, clock, purger, 90*time.Second, 100)
 	sweepCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	require.NoError(t, queue.Sweep(sweepCtx), "a sweep must skip a row another claim holds instead of waiting on it")

@@ -52,7 +52,7 @@ func buildListNotificationsSQL(bridgedTotals bool) string {
 		) END AS is_read,
 		` + visibility.rootPostState + ` AS root_state, root_post.cid,
 		COALESCE(` + visibility.subjectPostState + `, ` + visibility.subjectCommentState + `) AS subject_state,
-		CASE WHEN n.reason IN ('contentLabeled', 'appealResolved') THEN n.subject_cid
+		CASE WHEN n.reason IN ('contentLabeled', 'appealResolved', ` + contentRemovalReasons + `) THEN n.subject_cid
 		ELSE COALESCE(subject_post.cid, subject_comment.cid) END AS subject_cid,
 		COALESCE(` + visibility.recordPostState + `, ` + visibility.recordCommentState + `) AS record_state,
 		COALESCE(record_post.cid, record_comment.cid) AS record_cid
@@ -118,7 +118,7 @@ func (r *postgresNotificationRepo) List(ctx context.Context, recipientDID, curso
 		notification.ActorDID = actorDID.String
 		notification.SubjectURI = subjectURI.String
 		notification.SortAt = notification.SortAt.UTC()
-		if notification.Reason == notifications.ReasonCommunityInvitation || notification.Reason == notifications.ReasonCommunityReport {
+		if namesCommunity(notification.Reason) {
 			// It references no post or comment, only its community, read
 			// below.
 			page.Notifications = append(page.Notifications, notification)
@@ -162,6 +162,11 @@ func (r *postgresNotificationRepo) List(ctx context.Context, recipientDID, curso
 		last := page.Notifications[limit-1]
 		page.Cursor = notifications.EncodeCursor(notifications.Cursor{SortAt: last.SortAt, ID: last.ID})
 	}
+	// A content removal row's community comes from its moderation detail, so
+	// details are read first.
+	if err := listModerationDetails(ctx, transaction, page.Notifications); err != nil {
+		return notifications.ListPage{}, err
+	}
 	if err := listNotificationCommunities(ctx, transaction, page.Notifications); err != nil {
 		return notifications.ListPage{}, err
 	}
@@ -169,6 +174,9 @@ func (r *postgresNotificationRepo) List(ctx context.Context, recipientDID, curso
 		return notifications.ListPage{}, err
 	}
 	if err := listAppealOutcomes(ctx, transaction, page.Notifications); err != nil {
+		return notifications.ListPage{}, err
+	}
+	if err := listWithheldReferences(ctx, transaction, page.Notifications); err != nil {
 		return notifications.ListPage{}, err
 	}
 	var subjects []string
@@ -212,17 +220,45 @@ func hasRecord(reason notifications.Reason) bool {
 // namesCommunity reports whether a notification of reason has subject
 // at://<community DID> and serves that community.
 func namesCommunity(reason notifications.Reason) bool {
-	return reason == notifications.ReasonCommunityInvitation || reason == notifications.ReasonCommunityReport
+	switch reason {
+	case notifications.ReasonCommunityInvitation, notifications.ReasonCommunityReport,
+		notifications.ReasonCommunityBanned, notifications.ReasonCommunityUnbanned:
+		return true
+	}
+	return false
 }
 
-// listNotificationCommunities sets the community of each communityInvitation
-// and communityReport in listed, read in the list's snapshot. The visibility
-// predicate admitted only rows whose community is indexed.
+// isContentRemoval reports whether reason is contentRemoved or
+// contentRestored.
+func isContentRemoval(reason notifications.Reason) bool {
+	return reason == notifications.ReasonContentRemoved || reason == notifications.ReasonContentRestored
+}
+
+// servedCommunityDID is the DID of the community a listed notification
+// serves: the subject community of a communityInvitation, communityReport,
+// communityBanned or communityUnbanned, or the stored community of a
+// contentRemoved or contentRestored. ok is false for other reasons and for a
+// removal row that stored no community.
+func servedCommunityDID(notification notifications.ListedNotification) (did string, ok bool) {
+	if namesCommunity(notification.Reason) {
+		return strings.TrimPrefix(notification.SubjectURI, "at://"), true
+	}
+	if isContentRemoval(notification.Reason) && notification.ModerationDetail.CommunityDID != "" {
+		return notification.ModerationDetail.CommunityDID, true
+	}
+	return "", false
+}
+
+// listNotificationCommunities sets the community of each communityInvitation,
+// communityReport, communityBanned, communityUnbanned, contentRemoved and
+// contentRestored in listed, read in the list's snapshot. The visibility
+// predicate admitted only rows naming a community whose community is indexed;
+// a removal row whose community is no longer indexed serves none.
 func listNotificationCommunities(ctx context.Context, transaction *sql.Tx, listed []notifications.ListedNotification) error {
 	var dids []string
 	for _, notification := range listed {
-		if namesCommunity(notification.Reason) {
-			dids = append(dids, strings.TrimPrefix(notification.SubjectURI, "at://"))
+		if did, ok := servedCommunityDID(notification); ok {
+			dids = append(dids, did)
 		}
 	}
 	if len(dids) == 0 {
@@ -246,10 +282,14 @@ func listNotificationCommunities(ctx context.Context, transaction *sql.Tx, liste
 	}
 	for index := range listed {
 		notification := &listed[index]
-		if !namesCommunity(notification.Reason) {
+		did, served := servedCommunityDID(*notification)
+		if !served {
 			continue
 		}
-		community, ok := found[strings.TrimPrefix(notification.SubjectURI, "at://")]
+		community, ok := found[did]
+		if !ok && isContentRemoval(notification.Reason) {
+			continue
+		}
 		if !ok {
 			return fmt.Errorf("listed %s notification %d: community %s is not indexed", notification.Reason, notification.ID, notification.SubjectURI)
 		}
@@ -334,6 +374,127 @@ func listAppealOutcomes(ctx context.Context, transaction *sql.Tx, listed []notif
 		}
 	}
 	return nil
+}
+
+// listWithheldReferencesSQL selects which of the given post and comment URIs
+// are withheld now (subjectWithheldSQL).
+var listWithheldReferencesSQL = `SELECT reference.uri FROM unnest($1::text[]) AS reference(uri)
+	WHERE ` + subjectWithheldSQL("reference.uri")
+
+// listWithheldReferences marks each subject, record and root post position of
+// listed whose post or comment is withheld, read in the list's snapshot, so no
+// row of any reason carries its text. Withholding needs an active removal, so
+// only positions reading a removal status, and the deleted subject of a
+// removal row (its author's delete leaves the removal active), are checked,
+// and a page without one costs no statement.
+func listWithheldReferences(ctx context.Context, transaction *sql.Tx, listed []notifications.ListedNotification) error {
+	seen := make(map[string]bool)
+	var uris []string
+	for _, notification := range listed {
+		if namesCommunity(notification.Reason) {
+			continue
+		}
+		for _, position := range []struct {
+			uri       string
+			reference notifications.ListedReference
+			// removalSubject marks the subject of a contentRemoved or
+			// contentRestored row, whose removal stays active when its author
+			// deletes it, so a deleted one is checked too.
+			removalSubject bool
+		}{
+			{notification.SubjectURI, notification.Subject, isContentRemoval(notification.Reason)},
+			{notification.RecordURI, notification.Record, false},
+			{notification.RootPostURI, notification.RootPost, false},
+		} {
+			removed := position.reference.State == notifications.ReferenceRemovedByModerator ||
+				position.reference.State == notifications.ReferenceRemovedByServerAdmin ||
+				(position.removalSubject && position.reference.State == notifications.ReferenceDeleted)
+			if removed && position.uri != "" && !seen[position.uri] {
+				seen[position.uri] = true
+				uris = append(uris, position.uri)
+			}
+		}
+	}
+	if len(uris) == 0 {
+		return nil
+	}
+	rows, err := transaction.QueryContext(ctx, listWithheldReferencesSQL, pq.Array(uris))
+	if err != nil {
+		return fmt.Errorf("list withheld notification references: %w", err)
+	}
+	defer rows.Close()
+	withheld := make(map[string]bool)
+	for rows.Next() {
+		var uri string
+		if err := rows.Scan(&uri); err != nil {
+			return fmt.Errorf("scan withheld notification reference: %w", err)
+		}
+		withheld[uri] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate withheld notification references: %w", err)
+	}
+	for index := range listed {
+		notification := &listed[index]
+		if namesCommunity(notification.Reason) {
+			continue
+		}
+		notification.Subject.Withheld = withheld[notification.SubjectURI]
+		notification.Record.Withheld = withheld[notification.RecordURI]
+		notification.RootPost.Withheld = withheld[notification.RootPostURI]
+	}
+	return nil
+}
+
+// listModerationDetails sets the ModerationDetail of each communityBanned,
+// communityUnbanned, contentRemoved and contentRestored in listed, read in the
+// list's snapshot.
+func listModerationDetails(ctx context.Context, transaction *sql.Tx, listed []notifications.ListedNotification) error {
+	var ids []int64
+	for _, notification := range listed {
+		if hasModerationDetail(notification.Reason) {
+			ids = append(ids, notification.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := transaction.QueryContext(ctx, `SELECT id, moderation_detail FROM notifications
+		WHERE id = ANY($1) AND moderation_detail IS NOT NULL`, pq.Array(ids))
+	if err != nil {
+		return fmt.Errorf("list notification moderation details: %w", err)
+	}
+	defer rows.Close()
+	details := make(map[int64]notifications.ModerationDetail, len(ids))
+	for rows.Next() {
+		var id int64
+		var encoded []byte
+		if err := rows.Scan(&id, &encoded); err != nil {
+			return fmt.Errorf("scan notification moderation detail: %w", err)
+		}
+		detail, err := notifications.ParseModerationDetail(encoded)
+		if err != nil {
+			return fmt.Errorf("notification %d: %w", id, err)
+		}
+		details[id] = detail
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate notification moderation details: %w", err)
+	}
+	for index := range listed {
+		notification := &listed[index]
+		if hasModerationDetail(notification.Reason) {
+			notification.ModerationDetail = details[notification.ID]
+		}
+	}
+	return nil
+}
+
+// hasModerationDetail reports whether a notification of reason serves its
+// stored moderation_detail.
+func hasModerationDetail(reason notifications.Reason) bool {
+	return reason == notifications.ReasonCommunityBanned || reason == notifications.ReasonCommunityUnbanned ||
+		isContentRemoval(reason)
 }
 
 func listedReference(state, cid sql.NullString) (notifications.ListedReference, error) {

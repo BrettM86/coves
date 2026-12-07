@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -63,7 +64,7 @@ func indexAuthorOwnedPost(t *testing.T, db *sql.DB) (postURI, postCID string) {
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
 		userService,
 		db,
-		WithAdmissions(postgres.NewAdmissionRepository(db)),
+		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 
 	const rkey = "aggpost"

@@ -10,6 +10,7 @@ import (
 
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/require"
@@ -19,7 +20,7 @@ func removeNotificationReferencePost(t *testing.T, db *sql.DB, uri string) {
 	t.Helper()
 	var community string
 	require.NoError(t, db.QueryRow(`SELECT community_did FROM posts WHERE uri = $1`, uri).Scan(&community))
-	result, err := postgres.NewAdmissionRepository(db).ApplyRemoval(context.Background(), posts.ApplyRemovalCommand{
+	result, err := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ApplyRemoval(context.Background(), posts.ApplyRemovalCommand{
 		CommunityDID: community, PostURI: uri, DecisionCode: string(posts.DecisionRuleViolation),
 		Watermark: posts.CommunityWatermark{Rev: testkit.TID()},
 	})
@@ -156,7 +157,7 @@ func TestCommentConsumer_RestoredPostOnlyNotifiesNewComments(t *testing.T) {
 	first := f.createReply(t, testkit.TID(), testkit.TID(), "bafyreiwithdrawnwhile", f.replyRecord("A replies while removed", f.postURI, f.postCID))
 	var community string
 	require.NoError(t, f.db.QueryRow(`SELECT community_did FROM posts WHERE uri = $1`, f.postURI).Scan(&community))
-	admissions := postgres.NewAdmissionRepository(f.db)
+	admissions := postgres.NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t))
 	removed, err := admissions.ApplyRemovalDelete(context.Background(), posts.CommunityDeleteCommand{
 		CommunityDID: community, PostURI: f.postURI, Watermark: posts.CommunityWatermark{Rev: testkit.TID()},
 	})

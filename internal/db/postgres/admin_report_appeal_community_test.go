@@ -61,7 +61,7 @@ func TestAdminReportAppeal_StaysOutOfTheCommunityQueue(t *testing.T) {
 	require.Equal(t, []string{commentURI}, communityQueueSubjects(f.list(t, community.DID)),
 		"fixture: the comment is in the community's queue")
 
-	applied, err := NewCommunityCommentRemovalRepository(f.db).RecordRemoval(ctx, moderation.CommunityCommentRemoval{
+	applied, err := NewCommunityCommentRemovalRepository(f.db, fixtures.ModerationOutcomeGates(t)).RecordRemoval(ctx, moderation.CommunityCommentRemoval{
 		RepositoryDID: community.DID, RecordKey: "apcqremoval", RecordCID: "bafyreiapcqremoval",
 		Rev: testkit.TID(), SubjectURI: commentURI, SubjectCID: commentCID, Code: "spam",
 	})

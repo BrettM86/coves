@@ -6,6 +6,8 @@ import (
 	"context"
 	"testing"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
 	"Coves/tests/testkit"
@@ -27,7 +29,7 @@ func TestCommunityBanRepository_RedeliveredBanAdvancesVersionOnce(t *testing.T) 
 		subject   = "did:plc:banredeliversubject"
 	)
 	insertRoleTestCommunity(t, db, community)
-	repo := NewCommunityBanRepository(db)
+	repo := NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 	reader := NewCommunitySubjectStateReader(db)
 	ban := communities.CommunityBan{
 		CommunityDID: community, SubjectDID: subject,

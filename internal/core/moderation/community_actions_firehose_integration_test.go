@@ -15,6 +15,7 @@ import (
 	"Coves/internal/core/moderation"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -164,10 +165,10 @@ func actorlessRoleAction(action, communityDID, subjectDID string) storedAction {
 
 // modlogServiceOn is the moderation service's action log over db: the real
 // moderation repository, subject reader and community resolver.
-func modlogServiceOn(db *sql.DB) moderation.Service {
+func modlogServiceOn(t testing.TB, db *sql.DB) moderation.Service {
 	return moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{
 			InstanceDID: rosterInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			CursorSecret: "community-modlog-cursor-secret",
@@ -182,7 +183,7 @@ func modlogServiceOn(db *sql.DB) moderation.Service {
 // first.
 func publicModlog(t *testing.T, db *sql.DB, params moderation.ListActionsParams) []map[string]any {
 	t.Helper()
-	page, err := modlogServiceOn(db).ListActions(context.Background(), params)
+	page, err := modlogServiceOn(t, db).ListActions(context.Background(), params)
 	require.NoError(t, err)
 	object, _ := modlogJSON(t, page)
 	return modlogEntries(t, object)
@@ -191,7 +192,7 @@ func publicModlog(t *testing.T, db *sql.DB, params moderation.ListActionsParams)
 // adminModlog is the served JSON of each listAdminActions entry, newest first.
 func adminModlog(t *testing.T, db *sql.DB, params moderation.ListAdminActionsParams) []map[string]any {
 	t.Helper()
-	page, err := modlogServiceOn(db).ListAdminActions(context.Background(), params)
+	page, err := modlogServiceOn(t, db).ListAdminActions(context.Background(), params)
 	require.NoError(t, err)
 	object, _ := modlogJSON(t, page)
 	return modlogEntries(t, object)

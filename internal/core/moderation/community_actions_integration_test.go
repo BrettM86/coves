@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/db/postgres"
 	"Coves/tests/testkit"
 
@@ -42,6 +45,8 @@ type communityActionDBFixture struct {
 	config      moderation.CommunityActionConfig
 	authorizer  communities.RoleAuthorizer
 	state       *moderation.CommunityStateService
+	// outcomeGates are the instance's moderation outcome notification gates.
+	outcomeGates notifications.ModerationOutcomeGates
 }
 
 // newCommunityActionDBFixture: rosteralpha is hosted (a stored PDS refresh
@@ -98,11 +103,11 @@ func newCommunityActionDBFixture(t *testing.T) *communityActionDBFixture {
 
 	clock := &queueClock{now: rosterClockStart}
 	authorizer := rosterAuthorizer(db, clock)
-	state := moderation.NewCommunityStateService(postgres.NewCommunityBanRepository(db), authorizer,
+	state := moderation.NewCommunityStateService(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t)), authorizer,
 		postgres.NewCommunitySubjectStateReader(db))
 	config := moderation.CommunityActionConfig{
 		Authorizer:     authorizer,
-		Store:          postgres.NewCommunityActionRepository(db, openTestPool(t, db, "community-actions", 0)),
+		Store:          postgres.NewCommunityActionRepository(db, openTestPool(t, db, "community-actions", 0), fixtures.ModerationOutcomeGates(t)),
 		Repos:          factory.open,
 		Now:            clock.Now,
 		IntentTTL:      10 * time.Minute,
@@ -135,6 +140,7 @@ func newCommunityActionDBFixture(t *testing.T) *communityActionDBFixture {
 	return &communityActionDBFixture{
 		db: db, clock: clock, repo: repo, factory: factory, service: service, invitations: invitations,
 		config: config, authorizer: authorizer, state: state,
+		outcomeGates: fixtures.ModerationOutcomeGates(t),
 	}
 }
 
@@ -550,7 +556,7 @@ func TestCommunityActionDB_RemovedModeratorCannotFinishAnAction(t *testing.T) {
 		{
 			name: "removal waits on the subject's account lock held by its other action",
 			run: func(ctx context.Context, t *testing.T, f *communityActionDBFixture) {
-				holder, err := postgres.NewCommunityActionRepository(f.db, f.db).BeginAction(ctx, moderation.CommunityActionLock{
+				holder, err := postgres.NewCommunityActionRepository(f.db, f.db, fixtures.ModerationOutcomeGates(t)).BeginAction(ctx, moderation.CommunityActionLock{
 					CommunityDID: rosterCommunity,
 					AccountDIDs:  []string{rosterModerator},
 					TargetURI:    "at://did:plc:rosteralpha/social.coves.community.post/3m5otherrecord",
@@ -721,7 +727,7 @@ func TestCommunityActionDB_RemovalLogsAfterAChangeCommittedWhileItWaited(t *test
 	f := newCommunityActionDBFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	holder, err := postgres.NewCommunityActionRepository(f.db, f.db).BeginAction(ctx, moderation.CommunityActionLock{
+	holder, err := postgres.NewCommunityActionRepository(f.db, f.db, fixtures.ModerationOutcomeGates(t)).BeginAction(ctx, moderation.CommunityActionLock{
 		CommunityDID: rosterCommunity, Roster: true,
 	})
 	require.NoError(t, err, "another roster action takes the roster lock")
@@ -793,7 +799,7 @@ func TestCommunityActionDB_RemovalLogsAfterAChangeCommittedWhileItWaited(t *test
 func TestCommunityActionDB_SecondOpenIntentOnATargetConflicts(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
-	store := postgres.NewCommunityActionRepository(db, db)
+	store := postgres.NewCommunityActionRepository(db, db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 	intent := moderation.CommunityIntent{
 		ID: "intent-1", Action: moderation.ActionRemoveRole, ActorDID: rosterOwner,
@@ -823,10 +829,10 @@ func TestCommunityActionDB_RosterLockWaitersDoNotStarveTheHolder(t *testing.T) {
 	requests := openTestPool(t, f.db, "roster-requests", 2)
 	config := f.config
 	config.Authorizer = rosterAuthorizer(requests, f.clock)
-	config.Store = postgres.NewCommunityActionRepository(requests, openTestPool(t, f.db, "roster-actions", 3))
+	config.Store = postgres.NewCommunityActionRepository(requests, openTestPool(t, f.db, "roster-actions", 3), fixtures.ModerationOutcomeGates(t))
 	service := moderation.NewCommunityActionService(config)
 
-	holder, err := postgres.NewCommunityActionRepository(f.db, f.db).BeginAction(ctx, moderation.CommunityActionLock{
+	holder, err := postgres.NewCommunityActionRepository(f.db, f.db, fixtures.ModerationOutcomeGates(t)).BeginAction(ctx, moderation.CommunityActionLock{
 		CommunityDID: rosterCommunity, Roster: true,
 	})
 	require.NoError(t, err, "another roster action takes the roster lock")

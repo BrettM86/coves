@@ -11,6 +11,7 @@ import (
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -103,7 +104,7 @@ func newEngineFixture(t *testing.T) *engineFixture {
 	require.Truef(t, ok, "the PDS client must implement pds.CommitClient — the community-repo "+
 		"writers need the commit rev and applyWrites, and neither is on the base Client")
 
-	admissions := postgres.NewAdmissionRepository(base.db)
+	admissions := postgres.NewAdmissionRepository(base.db, fixtures.ModerationOutcomeGates(t))
 	decider := &scriptedDecider{}
 	refreshes := &countingRefresher{}
 

@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/labels"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 )
 
 type inMemoryModerationDecisionKey struct {
@@ -52,6 +53,12 @@ type inMemoryModerationState struct {
 	// moderationNotifications are the contentLabeled and appealResolved
 	// notifications written, in write order.
 	moderationNotifications []moderation.ModerationNotification
+	// moderationChanges are the changes NotifyModerationOutcome received, in
+	// call order, whether or not they mapped to a notification.
+	moderationChanges []notifications.ModerationChange
+	// moderationOutcomeDetails are the details of the outcomes those changes
+	// mapped to, in write order.
+	moderationOutcomeDetails []notifications.ModerationDetail
 }
 
 func (state inMemoryModerationState) copy() inMemoryModerationState {
@@ -67,6 +74,9 @@ func (state inMemoryModerationState) copy() inMemoryModerationState {
 		cdnPurgeTargets:         append([]imageproxy.BlockedBlob(nil), state.cdnPurgeTargets...),
 		nextActionID:            state.nextActionID,
 		moderationNotifications: append([]moderation.ModerationNotification(nil), state.moderationNotifications...),
+		moderationChanges:       append([]notifications.ModerationChange(nil), state.moderationChanges...),
+		moderationOutcomeDetails: append([]notifications.ModerationDetail(nil),
+			state.moderationOutcomeDetails...),
 		communityRecordWrites: make(map[moderation.CommunityRecordSubject]moderation.CommunityRecordWrite,
 			len(state.communityRecordWrites)),
 	}
@@ -255,9 +265,33 @@ func (transaction *inMemoryModerationTransaction) ResolveGrantedAppeals(context.
 	return append([]moderation.GrantedAppeal(nil), transaction.store.grantedAppeals...), nil
 }
 
+// NotifyModerationOutcome records the change, maps it with
+// notifications.ModerationOutcomeFor and records the resulting notification
+// and its detail in the transaction's state, so they commit or roll back with
+// the transaction.
+func (transaction *inMemoryModerationTransaction) NotifyModerationOutcome(_ context.Context, change notifications.ModerationChange) error {
+	transaction.state.moderationChanges = append(transaction.state.moderationChanges, change)
+	outcome, ok := notifications.ModerationOutcomeFor(change)
+	if !ok {
+		return nil
+	}
+	transaction.state.moderationOutcomeDetails = append(transaction.state.moderationOutcomeDetails, outcome.Detail)
+	transaction.state.moderationNotifications = append(transaction.state.moderationNotifications, moderation.ModerationNotification{
+		Reason: string(outcome.Reason), EventID: outcome.EventID,
+		RecipientDID: outcome.RecipientDID, SubjectURI: outcome.SubjectURI,
+		SubjectCID: outcome.SubjectCID, RootPostURI: outcome.RootPostURI,
+	})
+	return nil
+}
+
 // WriteModerationNotification records the notification in the transaction's
-// state, so it commits or rolls back with the transaction.
+// state, so it commits or rolls back with the transaction. Only appeal
+// resolutions go through it: a contentLabeled notification comes from
+// NotifyModerationOutcome, so one written here is an error.
 func (transaction *inMemoryModerationTransaction) WriteModerationNotification(_ context.Context, notification moderation.ModerationNotification) error {
+	if notification.Reason == moderation.NotificationReasonContentLabeled {
+		return fmt.Errorf("contentLabeled notification written directly; use NotifyModerationOutcome")
+	}
 	transaction.state.moderationNotifications = append(transaction.state.moderationNotifications, notification)
 	return nil
 }

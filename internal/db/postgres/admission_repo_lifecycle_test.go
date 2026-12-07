@@ -230,7 +230,7 @@ func TestAdmissionRepo_Lifecycle(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	ctx := context.Background()
 
 	subject := newAdmissionSubject(t, db)

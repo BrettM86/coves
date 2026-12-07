@@ -59,7 +59,7 @@ func TestModerationCovesQuoteProjectionAcrossReadPaths(t *testing.T) {
 			communityRepo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
 			instanceDID := fixtures.InstanceDID()
 			moderationService := moderation.NewService(
-				moderation.NewRepositorySubjectReader(postRepo, commentRepo), postgres.NewModerationRepository(db, "", nil),
+				moderation.NewRepositorySubjectReader(postRepo, commentRepo), postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 				moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000},
 			)
 			pdsURL := testkit.Endpoints().PDS.BaseURL
@@ -69,7 +69,7 @@ func TestModerationCovesQuoteProjectionAcrossReadPaths(t *testing.T) {
 			)
 			postService := posts.NewPostService(postRepo, communityService, nil, nil, nil, nil, pdsURL,
 				posts.WithAdmissionPolicy(posts.NewAllowAllAdmissionPolicyForTests()),
-				posts.WithSyncAcceptance(postgres.NewAdmissionRepository(db), nil),
+				posts.WithSyncAcceptance(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)), nil),
 			)
 			commentService := comments.NewCommentService(commentRepo, userRepo, postRepo, communityRepo, nil, nil, nil,
 				comments.WithFeedRegistry(commentfeedfixture.Registry(db)))

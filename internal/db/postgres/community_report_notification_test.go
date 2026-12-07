@@ -35,7 +35,7 @@ type reportNotificationFixture struct {
 func newReportNotificationFixture(t *testing.T) reportNotificationFixture {
 	t.Helper()
 	f := newCommunityQueueFixture(t)
-	f.reports = NewAdminReportRepository(f.db, fixtures.InstanceDID(), nil)
+	f.reports = NewAdminReportRepository(f.db, fixtures.ModerationOutcomeGates(t))
 	return reportNotificationFixture{
 		communityQueueFixture: f,
 		notifications: NewNotificationRepository(f.db,

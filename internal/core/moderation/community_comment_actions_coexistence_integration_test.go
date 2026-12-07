@@ -37,7 +37,9 @@ var (
 //	    comment stays removed, attributed to the community
 //	(c) the admin removes (the outbox writes the community's removal record,
 //	    which the firehose indexes); the moderator restores, deleting that
-//	    record → the comment stays removed by the instance decision
+//	    record → the comment stays removed by the instance decision, and the
+//	    restore of the outbox's echo notifies nobody: the author's instance
+//	    row stands alone
 //	(d) the admin removes (outbox record indexed); the moderator rewrites the
 //	    record to off-topic; the admin restores → the community's removal stays
 //	    in force with the moderator's record standing
@@ -68,6 +70,9 @@ func TestCommunityCommentActionsDB_CommunityAndInstanceRemovalsAreIndependent(t 
 		// wantRecordCID is the removal record standing in the community repo
 		// after the first restore, "" for none.
 		wantRecordCID string
+		// restoreNotifiesNobody: the moderator's restore lifts only the
+		// outbox's echo, so the author's notifications do not change.
+		restoreNotifiesNobody bool
 	}{
 		{
 			name:             "(a) moderator then admin remove, moderator restores",
@@ -83,7 +88,8 @@ func TestCommunityCommentActionsDB_CommunityAndInstanceRemovalsAreIndependent(t 
 		{
 			name:          "(c) admin removes through the outbox, moderator restores",
 			instanceFirst: true, communityRestores: true,
-			wantAfterFirst: []comments.ModerationSourceView{coexistInstanceSource},
+			wantAfterFirst:        []comments.ModerationSourceView{coexistInstanceSource},
+			restoreNotifiesNobody: true,
 		},
 		{
 			name:          "(d) admin removes through the outbox, moderator rewrites, admin restores",
@@ -184,10 +190,16 @@ func TestCommunityCommentActionsDB_CommunityAndInstanceRemovalsAreIndependent(t 
 				assert.Len(t, f.repo.batchesSnapshot(), batchesBefore, "the instance restore sends no batch to the community repo")
 			}
 
+			notificationsBefore := f.commentContentNotifications(t)
 			if tt.communityRestores {
 				moderatorRestores()
 			} else {
 				adminRestores()
+			}
+			if tt.restoreNotifiesNobody {
+				require.NotEmpty(t, notificationsBefore, "fixture: the instance removal notified the author")
+				assert.Equal(t, notificationsBefore, f.commentContentNotifications(t),
+					"the restore of the outbox's echo writes no community row and leaves the instance row unchanged")
 			}
 
 			served := f.servedComment(t, thread.Post.URI, comment.URI)

@@ -50,8 +50,9 @@ type statusStack struct {
 	admissions posts.AdmissionRepository
 }
 
-func newStatusStack(db *sql.DB) statusStack {
-	admissions := postgres.NewAdmissionRepository(db)
+func newStatusStack(t testing.TB, db *sql.DB) statusStack {
+	t.Helper()
+	admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	return statusStack{
 		handler:    post.NewGetStatusHandler(posts.NewStatusService(admissions)),
 		admissions: admissions,
@@ -129,7 +130,7 @@ func TestGetStatus_Pending(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	_, err := stack.admissions.UpsertPending(ctx, posts.UpsertPendingCommand{
@@ -157,7 +158,7 @@ func TestGetStatus_AcceptedNamesTheAcceptanceRecord(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	const acceptedCID = "bafyreiacceptedcontent"
@@ -200,7 +201,7 @@ func TestGetStatus_RejectedCarriesTheReasonAndWhen(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	const judgedCID = "bafyreirejectedcontent"
@@ -248,7 +249,7 @@ func TestGetStatus_RemovedCarriesTheModerationCode(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	_, err := stack.admissions.UpsertPending(ctx, posts.UpsertPendingCommand{
@@ -281,7 +282,7 @@ func TestGetStatus_PendingReacceptance(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	const originalCID = "bafyreioriginalcontent"
@@ -327,7 +328,7 @@ func TestGetStatus_UnknownSubjectIsNotFound(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	// The post and the community both exist; what does not exist is a decision.
@@ -349,7 +350,7 @@ func TestGetStatus_RequiresBothHalvesOfTheSubject(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	// A post carries independent decisions from several communities (§2), so
@@ -381,7 +382,7 @@ func TestGetStatus_ScopesTheAnswerToTheNamedCommunity(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 
 	// One post, two communities, opposite decisions. This is the fork case the
 	// per-(community, post) key exists for (§2, §6.1), and it is the sharpest
@@ -438,7 +439,7 @@ func TestGetStatus_AcceptsALegalLongDID(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 
 	// A DID may legally run to 2048 bytes (the same fact that killed the
 	// readable-rkey transform in docs/POSTS.md §3.2 and forced the SHA-256
@@ -479,7 +480,7 @@ func TestGetStatus_RefusesAMalformedURI(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	// Raising the cap must not become "accept anything long". The URI is parsed
@@ -508,7 +509,7 @@ func TestGetStatus_IsNotCacheable(t *testing.T) {
 
 	db := testkit.DB(t)
 	ctx := context.Background()
-	stack := newStatusStack(db)
+	stack := newStatusStack(t, db)
 	subject := newStatusSubject(t, db)
 
 	_, err := stack.admissions.UpsertPending(ctx, posts.UpsertPendingCommand{

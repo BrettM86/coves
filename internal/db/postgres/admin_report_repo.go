@@ -22,39 +22,29 @@ import (
 
 type postgresAdminReportRepo struct {
 	db *sql.DB
-	// notificationAuthorityDID is the instance DID. Its account bans,
-	// restrictions and community removals exclude recipients of community
-	// report notifications, its community removals make a subject
-	// unreportable in ReportableSubject, and its nsfw labels are the ones an
-	// appeal may contest. Empty names no instance: no account or community
-	// counts as banned, restricted or removed, and no label can be appealed.
-	notificationAuthorityDID string
-	// notificationBridgeHosts excludes recipients on trusted-bridge PDS
-	// hosts; nil trusts no host.
-	notificationBridgeHosts notifications.BridgeHostChecker
+	// gates hold the instance DID and the trusted-bridge hosts. The instance
+	// DID's account bans, restrictions and community removals exclude
+	// recipients of community report notifications, its community removals
+	// make a subject unreportable in ReportableSubject, and its nsfw labels
+	// are the ones an appeal may contest. Recipients on trusted-bridge PDS
+	// hosts get no notification.
+	gates notifications.ModerationOutcomeGates
 }
 
 // NewAdminReportRepository creates a new PostgreSQL admin report repository.
-// notificationAuthorityDID names the instance whose account bans and
-// restrictions exclude a roster member from community report notifications,
-// and whose removal of a community notifies nobody of its reports and makes
-// its posts and comments unreportable (ReportableSubject); empty names no
-// instance and disables the removed-community check. Production passes
-// cfg.Instance.DID. notificationBridgeHosts excludes recipients on trusted-bridge
-// PDS hosts from those notifications; nil trusts no host.
-func NewAdminReportRepository(db *sql.DB, notificationAuthorityDID string, notificationBridgeHosts notifications.BridgeHostChecker) adminreports.Repository {
-	return &postgresAdminReportRepo{
-		db:                       db,
-		notificationAuthorityDID: notificationAuthorityDID,
-		notificationBridgeHosts:  notificationBridgeHosts,
+// gates names the instance authority DID and the trusted-bridge hosts that gate
+// the recipients of the notifications the repository writes. It panics on zero
+// gates: the only valid gates come from notifications.NewModerationOutcomeGates.
+func NewAdminReportRepository(db *sql.DB, gates notifications.ModerationOutcomeGates) adminreports.Repository {
+	if !moderationOutcomeGatesSet(gates) {
+		panic("postgres.NewAdminReportRepository: zero moderation outcome gates")
 	}
+	return &postgresAdminReportRepo{db: db, gates: gates}
 }
 
-// NotificationGatesWired reports whether the repository holds both the
-// instance authority DID and the bridge host gate for the notifications it
-// writes, such as the appeal denial in DenyOpenAppeal.
-func (r *postgresAdminReportRepo) NotificationGatesWired() bool {
-	return r.notificationAuthorityDID != "" && r.notificationBridgeHosts != nil
+// NotificationGates returns the gates the repository was built with.
+func (r *postgresAdminReportRepo) NotificationGates() notifications.ModerationOutcomeGates {
+	return r.gates
 }
 
 // ReportableSubject reports whether uri may receive an ordinary report: it is
@@ -91,7 +81,7 @@ func (r *postgresAdminReportRepo) ReportableSubject(ctx context.Context, uri str
 			  AND NOT ` + communityRemovedSQL("subject_community.did", "$3::text") + `
 		)`
 	var reportable bool
-	if err := r.db.QueryRowContext(ctx, query, uri, string(targetType), r.notificationAuthorityDID).Scan(&reportable); err != nil {
+	if err := r.db.QueryRowContext(ctx, query, uri, string(targetType), r.gates.AuthorityDID()).Scan(&reportable); err != nil {
 		return false, fmt.Errorf("read reportable subject: %w", err)
 	}
 	return reportable, nil
@@ -388,7 +378,7 @@ func (r *postgresAdminReportRepo) CreateAppeal(ctx context.Context, report *admi
 		return adminreports.ErrAppealAlreadyOpen
 	}
 
-	activeActionID, err := activeInstanceNSFWLabelTx(ctx, tx, r.notificationAuthorityDID, report.TargetURI, true)
+	activeActionID, err := activeInstanceNSFWLabelTx(ctx, tx, r.gates.AuthorityDID(), report.TargetURI, true)
 	if err != nil {
 		return err
 	}
@@ -451,7 +441,7 @@ func (r *postgresAdminReportRepo) AppealSubject(ctx context.Context, uri string)
 	if err != nil {
 		return nil, err
 	}
-	actionID, err := activeInstanceNSFWLabelTx(ctx, tx, r.notificationAuthorityDID, uri, false)
+	actionID, err := activeInstanceNSFWLabelTx(ctx, tx, r.gates.AuthorityDID(), uri, false)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +682,7 @@ func (r *postgresAdminReportRepo) DenyOpenAppeal(ctx context.Context, id int64, 
 	if err != nil {
 		return false, fmt.Errorf("deny appeal %d: %w", id, err)
 	}
-	if err := writeModerationNotificationTx(ctx, tx, r.notificationAuthorityDID, r.notificationBridgeHosts, moderation.ModerationNotification{
+	if err := writeModerationNotificationTx(ctx, tx, r.gates, moderation.ModerationNotification{
 		Reason: moderation.NotificationReasonAppealResolved, EventID: strconv.FormatInt(id, 10),
 		RecipientDID: appellantDID, SubjectURI: subjectURI, SubjectCID: subjectCID, RootPostURI: rootPostURI.String,
 		AppealOutcome: moderation.AppealOutcomeDenied,

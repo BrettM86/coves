@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/adminreports"
 	"Coves/internal/core/posts"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,7 +45,7 @@ func (f *communityPostDBFixture) fileReport(t *testing.T, reporterDID, targetURI
 		ReporterDID: reporterDID, TargetURI: targetURI, TargetType: targetType,
 		Reason: reason, Status: adminreports.StatusOpen,
 	}
-	require.NoError(t, postgres.NewAdminReportRepository(f.db, "", nil).Create(context.Background(), report))
+	require.NoError(t, postgres.NewAdminReportRepository(f.db, fixtures.ModerationOutcomeGates(t)).Create(context.Background(), report))
 	return report.ID
 }
 

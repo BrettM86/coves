@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"Coves/internal/core/posts"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/require"
@@ -114,7 +115,7 @@ func TestAdmissionRepo_CommunityWithdrawal_RemovalFirst(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 2)
 			subject, cid := newWithdrawalSubject(t, db)
 			acceptWithdrawalSubject(t, repo, subject, cid, revs[0])
@@ -192,7 +193,7 @@ func TestAdmissionRepo_CommunityWithdrawal_NotVisibleRemoval(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 3)
 			subject := setupWithdrawalNotVisible(t, db, repo, tc.fixture, revs[1])
 			var before *withdrawalMarkerRow
@@ -235,7 +236,7 @@ func TestAdmissionRepo_CommunityWithdrawal_AcceptanceDeleteFirst(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 3)
 			var subject admissionSubject
 			if tc.fixture == "visible" {
@@ -282,7 +283,7 @@ func TestAdmissionRepo_CommunityWithdrawal_StaleMarkersCleared(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 4)
 			subject, cid := newWithdrawalSubject(t, db)
 			acceptWithdrawalSubject(t, repo, subject, cid, revs[0])
@@ -324,7 +325,7 @@ func TestAdmissionRepo_CommunityWithdrawal_MarkersLeftAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 4)
 			subject, cid := newWithdrawalSubject(t, db)
 			switch tc.name {
@@ -385,7 +386,7 @@ func TestAdmissionRepo_CommunityWithdrawal_SoftDeleted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 3)
 			subject, cid := newWithdrawalSubject(t, db)
 			acceptWithdrawalSubject(t, repo, subject, cid, revs[1])
@@ -432,7 +433,7 @@ func TestAdmissionRepo_CommunityWithdrawal_RollsBackWithMarkerFailure(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 3)
 			subject, cid := newWithdrawalSubject(t, db)
 			if tc.initialAccepted {
@@ -494,7 +495,7 @@ func TestAdmissionRepo_CommunityWithdrawal_AdminRemovedPost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testkit.DB(t)
-			repo := NewAdmissionRepository(db)
+			repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 			revs := increasingRevs(t, 2)
 			subject, cid := newWithdrawalSubject(t, db)
 			acceptWithdrawalSubject(t, repo, subject, cid, revs[0])

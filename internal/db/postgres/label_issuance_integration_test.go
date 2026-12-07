@@ -57,7 +57,7 @@ func labelPublicKey(t *testing.T, multibase string) atcrypto.PublicKey {
 // label publication enabled under the fixed issuance key.
 func newLabelPublishingModerationService(t *testing.T, db *sql.DB) moderation.Service {
 	t.Helper()
-	return newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, "", nil), issuanceLabelSigningKey(t))
+	return newPostgresModerationServiceWith(db, postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), issuanceLabelSigningKey(t))
 }
 
 // storedLabels reads the published labels for one subject URI, oldest first.
@@ -257,9 +257,9 @@ func TestLabelIssuanceWritesOnlyForCommittedPublishedDecisions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			db := testkit.DB(t)
 			control, subject := indexedLabelPost(t, db), indexedLabelPost(t, db)
-			var store moderation.Store = postgres.NewModerationRepository(db, "", nil)
+			var store moderation.Store = postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 			if test.failSubjectSave {
-				store = failingIdempotencySaveStore{ModerationRepository: postgres.NewModerationRepository(db, "", nil)}
+				store = failingIdempotencySaveStore{ModerationRepository: postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))}
 			}
 			var signingKey atcrypto.PrivateKey
 			if test.publish {

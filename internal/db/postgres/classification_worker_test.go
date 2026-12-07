@@ -18,6 +18,7 @@ import (
 	"Coves/internal/core/accountstatus"
 	"Coves/internal/core/classification"
 	"Coves/internal/core/posts"
+	"Coves/tests/fixtures"
 	"Coves/tests/fixtures/accountstatusfixture"
 	"Coves/tests/testkit"
 
@@ -699,7 +700,7 @@ func TestClassificationWorkerBacksOffDeferralUntilRearmed(t *testing.T) {
 func TestClassificationAuthorEventConvergingOnAcceptanceRearmsJobs(t *testing.T) {
 	f := newClassificationFixture(t, cloudflaretest.Canned(classificationCanned, classificationCannedInputTokens))
 	worker := f.worker(t, nil)
-	repo := NewAdmissionRepository(f.db)
+	repo := NewAdmissionRepository(f.db, fixtures.ModerationOutcomeGates(t))
 	ctx := t.Context()
 	authorDID := f.author(t, "clsconverge")
 	postURI := seedVisibilityPost(t, f.db, f.community, authorDID, "3lclsconverge1", "Converging tide pool", classificationT0.Add(-time.Hour))

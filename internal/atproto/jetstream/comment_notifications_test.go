@@ -14,6 +14,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -51,7 +52,7 @@ func TestCommentConsumer_WritesReplyNotificationsOnNewInsert(t *testing.T) {
 		postgres.NewPostRepository(db),
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
 		userService, db,
-		WithAdmissions(postgres.NewAdmissionRepository(db)),
+		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 	postKey := testkit.TID()
 	postURI := pv2URI(authorDID, postKey)
@@ -566,7 +567,7 @@ func TestCommentConsumer_ImageOnlyReplyNotificationListed(t *testing.T) {
 				postgres.NewPostRepository(db),
 				postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
 				userService, db,
-				WithAdmissions(postgres.NewAdmissionRepository(db)),
+				WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 			)
 			postKey := testkit.TID()
 			postURI := pv2URI(authorDID, postKey)

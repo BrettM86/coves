@@ -18,6 +18,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -78,7 +79,7 @@ func newClsFixtureWithoutErasurePreCheck(t *testing.T) *clsFixture {
 		insertBridgedCommunity(t, db, accCommunity, "acccommunity.test", accAuthor)
 		userService := newMockUserService()
 		userService.users[accAuthor] = &users.User{DID: accAuthor, Handle: "accauthor.test"}
-		admissions := postgres.NewAdmissionRepository(db)
+		admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 		return accFixture{
 			consumer: NewPostEventConsumer(
 				postgres.NewPostRepository(db),

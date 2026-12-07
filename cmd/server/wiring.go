@@ -230,6 +230,9 @@ type application struct {
 	jetstreamState *jetstream.PostgresStateStore
 	revGate        *jetstream.RevGate
 	bridgeTrust    *jetstream.BridgeTrust
+	// moderationOutcomeGates gate the recipients of moderation outcome
+	// notifications; buildModerationOutcomeGates sets them.
+	moderationOutcomeGates notifications.ModerationOutcomeGates
 	// accountStatusStore and accountStatusConfirmer are shared by the users
 	// consumer (#account events) and the account status recheck job, which
 	// retries the confirmations that failed.
@@ -369,6 +372,11 @@ func buildApplication(
 		return nil, err
 	}
 	app.buildRepositories()
+	if err = app.buildModerationOutcomeGates(); err != nil {
+		return nil, err
+	}
+	app.buildAdmissionRepository()
+	app.buildCommunityCommentRemovalRepository()
 	if err = app.buildServices(ctx); err != nil {
 		return nil, err
 	}
@@ -588,22 +596,46 @@ func (a *application) buildRepositories() {
 	a.seenPostsRetentionSweeper = postgresRepo.NewFeedSeenRepository(a.db)
 	a.userBlockRepo = postgresRepo.NewUserBlockRepository(a.db)
 	a.aggregatorRepo = postgresRepo.NewAggregatorRepository(a.db, a.credentialCipher)
-	a.admissionRepo = postgresRepo.NewAdmissionRepository(a.db, postgresRepo.WithAccountBanAuthority(a.cfg.Instance.DID))
-	a.communityCommentRemovals = postgresRepo.NewCommunityCommentRemovalRepository(a.db)
+}
+
+// buildModerationOutcomeGates builds the moderation outcome notification gates
+// from the instance DID and bridge trust. buildRepositories must run first.
+func (a *application) buildModerationOutcomeGates() error {
+	gates, err := notifications.NewModerationOutcomeGates(a.cfg.Instance.DID, a.bridgeTrust)
+	if err != nil {
+		return fmt.Errorf("build moderation outcome notification gates: %w", err)
+	}
+	a.moderationOutcomeGates = gates
+	return nil
+}
+
+// buildAdmissionRepository builds the admission repository, which writes
+// content removal notifications through the moderation outcome gates.
+// buildModerationOutcomeGates must run first.
+func (a *application) buildAdmissionRepository() {
+	a.admissionRepo = postgresRepo.NewAdmissionRepository(a.db, a.moderationOutcomeGates,
+		postgresRepo.WithAccountBanAuthority(a.cfg.Instance.DID))
+}
+
+// buildCommunityCommentRemovalRepository builds the community comment removal
+// store, which writes content removal notifications through the moderation
+// outcome gates. buildModerationOutcomeGates must run first.
+func (a *application) buildCommunityCommentRemovalRepository() {
+	a.communityCommentRemovals = postgresRepo.NewCommunityCommentRemovalRepository(a.db, a.moderationOutcomeGates)
 }
 
 // buildModerationStore builds the moderation store the moderation service
 // writes through, gated on the instance DID and bridge trust for the outcome
-// notifications it inserts. buildRepositories must run first.
+// notifications it inserts. buildModerationOutcomeGates must run first.
 func (a *application) buildModerationStore() *postgresRepo.ModerationRepository {
-	return postgresRepo.NewModerationRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
+	return postgresRepo.NewModerationRepository(a.db, a.moderationOutcomeGates)
 }
 
 // buildAdminReportRepository builds the admin report repository, gated on the
 // instance DID and bridge trust for the appeal denial notifications it
-// inserts. buildRepositories must run first.
+// inserts. buildModerationOutcomeGates must run first.
 func (a *application) buildAdminReportRepository() adminreports.Repository {
-	return postgresRepo.NewAdminReportRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
+	return postgresRepo.NewAdminReportRepository(a.db, a.moderationOutcomeGates)
 }
 
 // buildMailer builds the AppView's SMTP mailer, or returns nil when the SMTP
@@ -789,7 +821,7 @@ func (a *application) buildServices(ctx context.Context) error {
 		Now:           time.Now,
 	})
 	a.communityStateService = moderation.NewCommunityStateService(
-		postgresRepo.NewCommunityBanRepository(a.db), a.communityRoleAuthorizer,
+		postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates), a.communityRoleAuthorizer,
 		postgresRepo.NewCommunitySubjectStateReader(a.db))
 	a.communityService = communities.NewCommunityService(
 		a.communityRepo,
@@ -804,7 +836,7 @@ func (a *application) buildServices(ctx context.Context) error {
 			communities.WithCreationLimits(a.cfg.Instance.CommunityCreationLimits),
 			communities.WithCreationLimitExemption(a.moderationAuthority))...,
 	)
-	communityActions := postgresRepo.NewCommunityActionRepository(a.db, a.communityActionDB)
+	communityActions := postgresRepo.NewCommunityActionRepository(a.db, a.communityActionDB, a.moderationOutcomeGates)
 	a.communityActionService = moderation.NewCommunityActionService(a.communityActionConfig(communityActions))
 	a.communityInvitations = newCommunityInvitationActions(a.communityRoleAuthorizer, communityActions,
 		postgresRepo.NewCommunityInvitationRepository(a.db), a.userService, a.communityActionService,
@@ -907,7 +939,7 @@ func (a *application) buildServices(ctx context.Context) error {
 		posts.WithAcceptanceWithdrawal(a.communityWriter),
 		posts.WithAdmissionPolicy(posts.AdmissionPolicy{
 			Ledger:      postgresRepo.NewSubmissionLedger(a.db),
-			Bans:        postgresRepo.NewCommunityBanRepository(a.db),
+			Bans:        postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates),
 			AccountBans: postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID),
 			Limits: posts.SubmissionLimits{
 				MaxPerAuthorPerCommunity: a.cfg.Submissions.MaxPerAuthorPerCommunity,
@@ -929,7 +961,7 @@ func (a *application) buildServices(ctx context.Context) error {
 	// counts for subjects that still exist. Checking here would trade a
 	// harmless orphan vote for a race against eventual consistency.
 	a.voteService = votes.NewService(a.voteRepo, a.oauthClient, a.oauthStore, nil,
-		votes.WithCommunityBans(postgresRepo.NewCommunityBanRepository(a.db)),
+		votes.WithCommunityBans(postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates)),
 		votes.WithCommunityRemovals(postgresRepo.NewCommunityRemovalReader(a.db, a.cfg.Instance.DID)),
 		votes.WithAccountBans(postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID)))
 
@@ -996,7 +1028,7 @@ func (a *application) buildServices(ctx context.Context) error {
 	a.commentService = comments.NewCommentService(
 		a.commentRepo, a.userRepo, a.postRepo, a.communityRepo,
 		a.oauthClient, a.oauthStore, nil,
-		comments.WithCommunityBans(postgresRepo.NewCommunityBanRepository(a.db)),
+		comments.WithCommunityBans(postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates)),
 		comments.WithCommunityRemovals(postgresRepo.NewCommunityRemovalReader(a.db, a.cfg.Instance.DID)),
 		comments.WithAccountBans(postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID)),
 		comments.WithInstanceDID(a.cfg.Instance.DID),
@@ -1053,7 +1085,7 @@ func (a *application) buildDeciderDeps() posts.DeciderDeps {
 		Aggregators: a.aggregatorService,
 		Policy: posts.AdmissionPolicy{
 			Ledger:      postgresRepo.NewSubmissionLedger(a.db),
-			Bans:        postgresRepo.NewCommunityBanRepository(a.db),
+			Bans:        postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates),
 			AccountBans: postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID),
 			Limits: posts.SubmissionLimits{
 				MaxPerAuthorPerCommunity: a.cfg.Submissions.MaxPerAuthorPerCommunity,
@@ -1331,7 +1363,7 @@ func (a *application) buildImageProxy() (moderation.MediaPurger, error) {
 
 // imageProxyServiceDependencies assembles the service dependencies without I/O.
 func (a *application) imageProxyServiceDependencies(cfg imageproxy.Config, cache imageproxy.Cache, processor imageproxy.Processor) imageProxyDependencies {
-	moderationRepository := postgresRepo.NewModerationRepository(a.db, a.cfg.Instance.DID, a.bridgeTrust)
+	moderationRepository := postgresRepo.NewModerationRepository(a.db, a.moderationOutcomeGates)
 	return imageProxyDependencies{
 		cache:     cache,
 		processor: processor,

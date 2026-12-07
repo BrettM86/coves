@@ -463,7 +463,7 @@ func TestCommunityGet_ViewerBanState(t *testing.T) {
 	ctx := context.Background()
 
 	repo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
-	bans := postgres.NewCommunityBanRepository(db)
+	bans := postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 
 	// Fixed DIDs, so the served ban URI is a literal. The rkey is the unpadded
 	// lowercase base32 SHA-256 of the viewer DID, computed outside the code:

@@ -10,6 +10,7 @@ import (
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -47,7 +48,7 @@ func TestModerationOutcomeNotification_AutomaticLabelNotifiesTheAuthor(t *testin
 
 	key, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
-	service := NewIndexedModerationServiceForTest(db, NewModerationRepository(db, "", nil), moderation.Config{
+	service := NewIndexedModerationServiceForTest(db, NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)), moderation.Config{
 		InstanceDID: outcomeNotificationInstanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 		LabelSigningKey: key, CursorSecret: "outcome-notification-cursor-secret",
 	})

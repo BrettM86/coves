@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 )
 
@@ -29,12 +30,18 @@ import (
 // decision (apply, demote, retract) advances the comment's community version
 // in the transaction that makes it.
 type CommunityCommentRemovalRepository struct {
-	db *sql.DB
+	db    *sql.DB
+	gates notifications.ModerationOutcomeGates
 }
 
-// NewCommunityCommentRemovalRepository builds the repository.
-func NewCommunityCommentRemovalRepository(db *sql.DB) *CommunityCommentRemovalRepository {
-	return &CommunityCommentRemovalRepository{db: db}
+// NewCommunityCommentRemovalRepository builds the repository. gates are the
+// recipient gates of the content removal notifications it writes; zero gates
+// panic.
+func NewCommunityCommentRemovalRepository(db *sql.DB, gates notifications.ModerationOutcomeGates) *CommunityCommentRemovalRepository {
+	if !moderationOutcomeGatesSet(gates) {
+		panic("postgres.NewCommunityCommentRemovalRepository: zero moderation outcome gates")
+	}
+	return &CommunityCommentRemovalRepository{db: db, gates: gates}
 }
 
 var _ moderation.CommunityCommentRemovalStore = (*CommunityCommentRemovalRepository)(nil)
@@ -77,7 +84,9 @@ func advanceRemovalRev(ctx context.Context, tx *sql.Tx, repositoryDID, recordKey
 	return count > 0, nil
 }
 
-// RecordRemoval indexes the record as held, then reconciles it.
+// RecordRemoval indexes the record as held, then reconciles it. The record's
+// createdAt and whether this instance's outbox wrote it are stored with it,
+// for the notification of its application (reconcileTx).
 func (r *CommunityCommentRemovalRepository) RecordRemoval(
 	ctx context.Context, removal moderation.CommunityCommentRemoval,
 ) (moderation.CommunityCommentRemovalOutcome, error) {
@@ -106,7 +115,7 @@ func (r *CommunityCommentRemovalRepository) RecordRemoval(
 		}
 		// A copy of the commit an open comment remove of this instance wrote
 		// completes that intent with its actor, as its local completion would.
-		completed, err := completeCommentRemoveIntentFromEvent(ctx, tx, removal)
+		completed, err := completeCommentRemoveIntentFromEvent(ctx, tx, r.gates, removal)
 		if err != nil || completed {
 			outcome = moderation.CommunityCommentRemovalApplied
 			return err
@@ -121,18 +130,25 @@ func (r *CommunityCommentRemovalRepository) RecordRemoval(
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read community comment removal: %w", err)
 		}
+		outboxEcho, err := instanceOutboxWroteCommentRemoval(ctx, tx, removal)
+		if err != nil {
+			return err
+		}
 		// An update under the same key keeps its state; one naming another
 		// subject is refused, since the record key is derived from the subject.
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO community_comment_removals
-			    (repository_did, record_key, record_cid, subject_uri, subject_cid, state, code, reason)
-			VALUES ($1, $2, $3, $4, $5, 'held', NULLIF($6, ''), NULLIF($7, ''))
+			    (repository_did, record_key, record_cid, subject_uri, subject_cid, state, code, reason,
+			     record_created_at, outbox_echo)
+			VALUES ($1, $2, $3, $4, $5, 'held', NULLIF($6, ''), NULLIF($7, ''), $8, $9)
 			ON CONFLICT (repository_did, record_key) DO UPDATE SET
 			    record_cid = EXCLUDED.record_cid, subject_cid = EXCLUDED.subject_cid,
-			    code = EXCLUDED.code, reason = EXCLUDED.reason, updated_at = NOW()
+			    code = EXCLUDED.code, reason = EXCLUDED.reason,
+			    record_created_at = EXCLUDED.record_created_at, outbox_echo = EXCLUDED.outbox_echo,
+			    updated_at = NOW()
 			WHERE community_comment_removals.subject_uri = EXCLUDED.subject_uri
 		`, removal.RepositoryDID, removal.RecordKey, removal.RecordCID, removal.SubjectURI, removal.SubjectCID,
-			removal.Code, removal.Reason)
+			removal.Code, removal.Reason, sql.NullTime{Time: removal.CreatedAt, Valid: !removal.CreatedAt.IsZero()}, outboxEcho)
 		if err != nil {
 			return fmt.Errorf("index community comment removal: %w", err)
 		}
@@ -147,7 +163,7 @@ func (r *CommunityCommentRemovalRepository) RecordRemoval(
 		// The first reconcile runs in the record's transaction, so applying
 		// the removal to an already-indexed comment commits, and advances the
 		// comment's version, together with the record.
-		reconciled, err := reconcileTx(ctx, tx, removal.RepositoryDID, removal.RecordKey)
+		reconciled, err := reconcileTx(ctx, tx, r.gates, removal.RepositoryDID, removal.RecordKey)
 		if err != nil {
 			return err
 		}
@@ -188,9 +204,14 @@ func (r *CommunityCommentRemovalRepository) RecordRemoval(
 	return reconciled, nil
 }
 
-// DeleteRemoval discards a held removal or retracts an applied one.
+// DeleteRemoval discards a held removal or retracts an applied one. A
+// retraction with no intent of this instance behind it notifies the
+// comment's author with no moderator and the lifted removal's code and
+// reason, when fresh by eventTime (the delete's firehose time), unless the
+// lifted removal is the community copy of an instance removal this
+// instance's outbox wrote.
 func (r *CommunityCommentRemovalRepository) DeleteRemoval(
-	ctx context.Context, repositoryDID, recordKey, rev string,
+	ctx context.Context, repositoryDID, recordKey, rev string, eventTime time.Time,
 ) (moderation.CommunityCommentRemovalOutcome, error) {
 	var outcome moderation.CommunityCommentRemovalOutcome
 	err := r.inTransaction(ctx, func(tx *sql.Tx) error {
@@ -204,12 +225,15 @@ func (r *CommunityCommentRemovalRepository) DeleteRemoval(
 		if err != nil {
 			return err
 		}
-		var subjectURI, recordCID, state, code string
+		var subjectURI, subjectCID, recordCID, state, code, reason string
 		var applyActionID sql.NullString
+		var outboxEcho bool
 		err = tx.QueryRowContext(ctx, `
-			SELECT subject_uri, record_cid, state, apply_action_id, COALESCE(code, '') FROM community_comment_removals
+			SELECT subject_uri, subject_cid, record_cid, state, apply_action_id, COALESCE(code, ''), COALESCE(reason, ''),
+			       outbox_echo
+			FROM community_comment_removals
 			WHERE repository_did = $1 AND record_key = $2 FOR UPDATE
-		`, repositoryDID, recordKey).Scan(&subjectURI, &recordCID, &state, &applyActionID, &code)
+		`, repositoryDID, recordKey).Scan(&subjectURI, &subjectCID, &recordCID, &state, &applyActionID, &code, &reason, &outboxEcho)
 		if errors.Is(err, sql.ErrNoRows) {
 			outcome = moderation.CommunityCommentRemovalNotFound
 			return nil
@@ -223,7 +247,7 @@ func (r *CommunityCommentRemovalRepository) DeleteRemoval(
 		}
 		// A copy of the commit an open comment restore of this instance wrote
 		// completes that intent with its actor, as its local completion would.
-		completed, err := completeCommentRestoreIntentFromEvent(ctx, tx, repositoryDID, recordKey, subjectURI, recordCID, rev)
+		completed, err := completeCommentRestoreIntentFromEvent(ctx, tx, r.gates, repositoryDID, recordKey, subjectURI, recordCID, rev)
 		if err != nil || completed {
 			outcome = moderation.CommunityCommentRemovalRetracted
 			if completed && state != "applied" {
@@ -241,8 +265,16 @@ func (r *CommunityCommentRemovalRepository) DeleteRemoval(
 			return nil
 		}
 		outcome = moderation.CommunityCommentRemovalRetracted
-		if _, err := retractCommunityRemoval(ctx, tx, repositoryDID, subjectURI, applyActionID.String,
-			moderation.CommunityRemovalActionReason(code), inheritedCommentRemovalActor()); err != nil {
+		retractID, rootURI, err := retractCommunityRemoval(ctx, tx, repositoryDID, subjectURI, applyActionID.String,
+			moderation.CommunityRemovalActionReason(code), inheritedCommentRemovalActor())
+		if err != nil {
+			return err
+		}
+		if err := notifyCommentRemovalTx(ctx, tx, r.gates, commentRemovalNotice{
+			action: moderation.ActionRestore, actionID: retractID, communityDID: repositoryDID,
+			subjectURI: subjectURI, subjectCID: subjectCID, rootURI: rootURI, code: code, reason: reason,
+			inherited: true, effectTime: eventTime, outboxEcho: outboxEcho,
+		}); err != nil {
 			return err
 		}
 		return advanceCommunitySubjectVersion(ctx, tx, repositoryDID, subjectURI)
@@ -305,31 +337,32 @@ func insertCommentRemovalAction(ctx context.Context, tx *sql.Tx, action commentR
 
 // retractCommunityRemoval logs a retract-removal of the apply-removal
 // applyActionID, attributed to actor with reason, ends the decision that
-// apply-removal made active, and returns the retract-removal's ID. A decision
-// another action has since taken over is left alone.
+// apply-removal made active, and returns the retract-removal's ID and the
+// comment's thread root as the apply-removal logged it. A decision another
+// action has since taken over is left alone.
 func retractCommunityRemoval(
 	ctx context.Context, tx *sql.Tx, communityDID, subjectURI, applyActionID, reason string, actor commentRemovalActor,
-) (string, error) {
+) (retractID, rootURI string, err error) {
 	applied, err := (&moderationTransaction{tx: tx}).GetAction(ctx, applyActionID)
 	if err != nil {
-		return "", fmt.Errorf("read applied community removal: %w", err)
+		return "", "", fmt.Errorf("read applied community removal: %w", err)
 	}
-	retractID, err := insertCommentRemovalAction(ctx, tx, commentRemovalAction{
+	retractID, err = insertCommentRemovalAction(ctx, tx, commentRemovalAction{
 		action: moderation.ActionRetractRemoval, communityDID: communityDID,
 		subjectURI: subjectURI, rootURI: applied.SubjectRootURI,
 		reason: reason, reversesID: applyActionID, actor: actor,
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE moderation_decisions SET active = FALSE
 		WHERE authority_did = $1 AND scope_kind = 'community' AND scope_community_did = $1
 		  AND subject_uri = $2 AND kind = 'removal' AND active_action_id = $3 AND active
 	`, communityDID, subjectURI, applyActionID); err != nil {
-		return "", fmt.Errorf("deactivate community removal decision: %w", err)
+		return "", "", fmt.Errorf("deactivate community removal decision: %w", err)
 	}
-	return retractID, nil
+	return retractID, applied.SubjectRootURI, nil
 }
 
 // atOrBelowQuery finds removals, held or applied, of $1 and of every comment
@@ -458,7 +491,7 @@ func (r *CommunityCommentRemovalRepository) reconcile(
 	var outcome moderation.CommunityCommentRemovalOutcome
 	err := r.inTransaction(ctx, func(tx *sql.Tx) error {
 		var err error
-		outcome, err = reconcileTx(ctx, tx, repositoryDID, recordKey)
+		outcome, err = reconcileTx(ctx, tx, r.gates, repositoryDID, recordKey)
 		return err
 	})
 	return outcome, err
@@ -466,17 +499,25 @@ func (r *CommunityCommentRemovalRepository) reconcile(
 
 // reconcileTx is reconcile inside tx. Applying or demoting the removal
 // advances the comment's community version in tx; leaving it as it is
-// advances nothing.
+// advances nothing. An application notifies the comment's author with no
+// moderator and the stored code and reason, through gates, when the stored
+// createdAt is fresh at the application (none stored is never fresh); a
+// re-application after a move and the application of the instance outbox's
+// own record notify nobody, nor does a demotion.
 func reconcileTx(
-	ctx context.Context, tx *sql.Tx, repositoryDID, recordKey string,
+	ctx context.Context, tx *sql.Tx, gates notifications.ModerationOutcomeGates, repositoryDID, recordKey string,
 ) (moderation.CommunityCommentRemovalOutcome, error) {
-	var subjectURI, subjectCID, state, code string
+	var subjectURI, subjectCID, state, code, removalReason string
 	var applyActionID, movedActionID sql.NullString
+	var recordCreatedAt sql.NullTime
+	var outboxEcho bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT subject_uri, subject_cid, state, apply_action_id, moved_action_id, COALESCE(code, '')
+		SELECT subject_uri, subject_cid, state, apply_action_id, moved_action_id, COALESCE(code, ''),
+		       COALESCE(reason, ''), record_created_at, outbox_echo
 		FROM community_comment_removals
 		WHERE repository_did = $1 AND record_key = $2 FOR UPDATE
-	`, repositoryDID, recordKey).Scan(&subjectURI, &subjectCID, &state, &applyActionID, &movedActionID, &code)
+	`, repositoryDID, recordKey).Scan(&subjectURI, &subjectCID, &state, &applyActionID, &movedActionID, &code,
+		&removalReason, &recordCreatedAt, &outboxEcho)
 	if errors.Is(err, sql.ErrNoRows) {
 		return moderation.CommunityCommentRemovalNotFound, nil
 	}
@@ -504,18 +545,60 @@ func reconcileTx(
 	if movedActionID.Valid {
 		reason = moderation.ReasonSubjectMoved
 	}
-	_, err = applyRemoval(ctx, tx, commentRemovalApplication{
+	actionID, err := applyRemoval(ctx, tx, commentRemovalApplication{
 		repositoryDID: repositoryDID, recordKey: recordKey, subjectURI: subjectURI, subjectCID: subjectCID,
 		rootURI: rootURI, reason: reason, reversesID: movedActionID.String, actor: inheritedCommentRemovalActor(),
 	})
-	return moderation.CommunityCommentRemovalApplied, err
+	if err != nil {
+		return "", err
+	}
+	return moderation.CommunityCommentRemovalApplied, notifyCommentRemovalTx(ctx, tx, gates, commentRemovalNotice{
+		action: moderation.ActionRemove, actionID: actionID, communityDID: repositoryDID,
+		subjectURI: subjectURI, subjectCID: subjectCID, rootURI: rootURI, code: code, reason: removalReason,
+		inherited: true, effectTime: recordCreatedAt.Time,
+		subjectMoved: movedActionID.Valid, outboxEcho: outboxEcho,
+	})
+}
+
+// instanceOutboxWroteCommentRemoval reports whether the removal record is the
+// community copy of an instance removal this instance's outbox wrote, as
+// instanceOutboxWroteRemoval judges a post's: a record with no moderator key
+// whose CID is the one the outbox row owns, or, once a write started, whose
+// content is the last write's (subject CID, code, no reason, createdAt). The
+// outbox row is read without a lock (PRD § 5.3).
+func instanceOutboxWroteCommentRemoval(ctx context.Context, tx *sql.Tx, removal moderation.CommunityCommentRemoval) (bool, error) {
+	if removal.HasModerator {
+		return false, nil
+	}
+	var ownedCID, writeSubjectCID, writeCode, writeCreatedAt sql.NullString
+	var writeStarted bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT owned_removal_cid, last_write_started_at IS NOT NULL, last_write_subject_cid, last_write_code,
+		       last_write_record_created_at
+		FROM moderation_community_record_writes
+		WHERE community_did = $1 AND subject_uri = $2
+	`, removal.RepositoryDID, removal.SubjectURI).Scan(&ownedCID, &writeStarted, &writeSubjectCID, &writeCode, &writeCreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the instance outbox wrote the removal of %s: %w", removal.SubjectURI, err)
+	}
+	if ownedCID.Valid && ownedCID.String == removal.RecordCID {
+		return true, nil
+	}
+	if !writeStarted || removal.Reason != "" || writeSubjectCID.String != removal.SubjectCID || writeCode.String != removal.Code {
+		return false, nil
+	}
+	written, err := time.Parse(time.RFC3339, writeCreatedAt.String)
+	return err == nil && !removal.CreatedAt.IsZero() && written.Equal(removal.CreatedAt), nil
 }
 
 // demoteRemoval retracts an applied removal whose comment moved to another
 // community's thread and returns it to held. The retract-removal is a system
 // action: no actor, reason reasonSubjectMoved.
 func demoteRemoval(ctx context.Context, tx *sql.Tx, repositoryDID, recordKey, subjectURI, applyActionID string) error {
-	retractID, err := retractCommunityRemoval(ctx, tx, repositoryDID, subjectURI, applyActionID,
+	retractID, _, err := retractCommunityRemoval(ctx, tx, repositoryDID, subjectURI, applyActionID,
 		moderation.ReasonSubjectMoved, inheritedCommentRemovalActor())
 	if err != nil {
 		return err

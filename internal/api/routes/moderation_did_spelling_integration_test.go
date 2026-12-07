@@ -25,7 +25,7 @@ func TestModerationMediaBlockHoldsForEveryDIDSpelling(t *testing.T) {
 	fixtures.User(t, h.db, testkit.UniqueIDWithPrefix(t, "webowner")+".test", webOwner)
 	h.remove(t, h.comment(t, h.ownerA, imageX), "social.coves.moderation.defs#reasonSpam")
 	h.remove(t, h.comment(t, webOwner, imageY), "social.coves.moderation.defs#reasonSpam")
-	store := postgres.NewModerationRepository(h.db, "", nil)
+	store := postgres.NewModerationRepository(h.db, fixtures.ModerationOutcomeGates(t))
 	for _, blockedPair := range []mediaBlobKey{{h.ownerA, imageX}, {webOwner, imageY}} {
 		blocked, err := store.IsBlocked(t.Context(), blockedPair.did, blockedPair.cid)
 		require.NoError(t, err)

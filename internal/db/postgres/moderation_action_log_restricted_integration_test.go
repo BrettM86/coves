@@ -18,10 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func restrictedLogService(db *sql.DB) moderation.Service {
+func restrictedLogService(t testing.TB, db *sql.DB) moderation.Service {
 	return moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{
 			InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour,
 			MaxLiveIdempotencyKeys: 1000, CursorSecret: "restricted-log-cursor-secret",
@@ -80,7 +80,7 @@ func restrictedLogIDs(page *moderation.ActionPage) []string {
 func TestModerationActionLogRestrictsOnlyUnindexedSubjects(t *testing.T) {
 	db := testkit.DB(t)
 	communityDID, authorDID := moderationPostTombstoneActors(t, db)
-	service := restrictedLogService(db)
+	service := restrictedLogService(t, db)
 
 	post := func(title, status string) moderation.StrongRef {
 		subject := indexedModerationPost(t, db, moderation.PostV2Collection, communityDID, authorDID, title, "")

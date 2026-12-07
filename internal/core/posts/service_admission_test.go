@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/api/middleware"
 	"Coves/internal/core/accountbans"
 	"Coves/internal/core/communities"
@@ -119,7 +121,7 @@ func newAdmissionFixtureWithAccountBans(t *testing.T, accountBans func(db *sql.D
 	// "now" is. Advancing forwards is always safe — it ages real rows out of the
 	// window, which is the direction every test here moves.
 	clock := &testClock{now: time.Now().UTC()}
-	bans := postgres.NewCommunityBanRepository(base.db)
+	bans := postgres.NewCommunityBanRepository(base.db, fixtures.ModerationOutcomeGates(t))
 
 	return &admissionFixture{
 		base: base,

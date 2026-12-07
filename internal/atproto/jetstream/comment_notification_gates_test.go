@@ -11,6 +11,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
@@ -68,7 +69,7 @@ func newNotificationGateFixture(t *testing.T, recipientPDS, commenterPDS string,
 	postConsumer := NewPostEventConsumer(
 		postgres.NewPostRepository(db),
 		postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
-		userService, db, WithAdmissions(postgres.NewAdmissionRepository(db)),
+		userService, db, WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 	)
 	fixture := notificationGateFixture{db: db, commenterDID: commenterDID}
 	for _, recipient := range recipients {

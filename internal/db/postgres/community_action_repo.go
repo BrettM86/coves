@@ -31,6 +31,7 @@ type CommunityActionRepository struct {
 	db            *sql.DB
 	actionDB      *sql.DB
 	notifications notifications.Repository
+	gates         notifications.ModerationOutcomeGates
 }
 
 var _ moderation.CommunityActionStore = (*CommunityActionRepository)(nil)
@@ -38,9 +39,13 @@ var _ moderation.CommunityActionStore = (*CommunityActionRepository)(nil)
 // NewCommunityActionRepository builds the community action store. db is the
 // request pool; actionDB is the pool action transactions hold connections
 // from, which the server opens apart from db (cmd/server
-// openCommunityActionDatabase).
-func NewCommunityActionRepository(db, actionDB *sql.DB) *CommunityActionRepository {
-	return &CommunityActionRepository{db: db, actionDB: actionDB, notifications: NewNotificationRepository(db)}
+// openCommunityActionDatabase). gates are the recipient gates of community
+// ban notifications; zero gates panic.
+func NewCommunityActionRepository(db, actionDB *sql.DB, gates notifications.ModerationOutcomeGates) *CommunityActionRepository {
+	if !moderationOutcomeGatesSet(gates) {
+		panic("postgres.NewCommunityActionRepository: zero moderation outcome gates")
+	}
+	return &CommunityActionRepository{db: db, actionDB: actionDB, notifications: NewNotificationRepository(db), gates: gates}
 }
 
 const communityIntentColumns = `id, action, actor_did, admin_acting, community_did, subject_did, target_uri, op,
@@ -69,7 +74,7 @@ func (r *CommunityActionRepository) BeginAction(ctx context.Context, lock modera
 		}
 		return nil, err
 	}
-	return &communityActionTransaction{tx: tx, notifications: r.notifications}, nil
+	return &communityActionTransaction{tx: tx, notifications: r.notifications, gates: r.gates}, nil
 }
 
 func lockCommunityAction(ctx context.Context, tx *sql.Tx, lock moderation.CommunityActionLock) error {
@@ -226,6 +231,9 @@ func scanCommunityIntent(row interface{ Scan(dest ...any) error }) (moderation.C
 type communityActionTransaction struct {
 	tx            *sql.Tx
 	notifications notifications.Repository
+	// gates gate the recipients of the ban notifications a ban completion
+	// writes; zero gates fail a ban completion.
+	gates notifications.ModerationOutcomeGates
 }
 
 func (t *communityActionTransaction) IdempotencyRecord(ctx context.Context, actorDID, communityDID, key string, now time.Time) (*moderation.CommunityIdempotencyRecord, error) {

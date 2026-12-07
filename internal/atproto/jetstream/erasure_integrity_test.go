@@ -57,7 +57,7 @@ func newErasedFixture(t *testing.T, db *sql.DB, opts ...PostEventConsumerOption)
 	insertBridgedUser(t, db, accAuthor, "erasureowner.test")
 	insertBridgedCommunity(t, db, accCommunity, "erasurecommunity.test", accAuthor)
 
-	admissions := postgres.NewAdmissionRepository(db)
+	admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	wired := append([]PostEventConsumerOption{
 		WithAdmissions(admissions),
 		WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),

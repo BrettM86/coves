@@ -56,6 +56,9 @@ func (c *PostEventConsumer) handleCommunityBanEvent(ctx context.Context, event *
 	}
 
 	banEvent := communities.BanRecordEvent{CommunityDID: communityDID, RKey: commit.RKey, Rev: commit.Rev}
+	if event.TimeUS > 0 {
+		banEvent.EventTime = time.UnixMicro(event.TimeUS).UTC()
+	}
 	if commit.Operation != "delete" {
 		if banEvent.Ban, err = parseBanRecord(communityDID, commit); err != nil {
 			return err
@@ -89,7 +92,8 @@ func parseBanRecord(communityDID string, commit *CommitEvent) (*communities.Comm
 		return nil, fmt.Errorf("%w: ban %s/%s is not at the record key of its subject %s",
 			ErrPermanentEvent, communityDID, commit.RKey, record.Subject)
 	}
-	if _, err := time.Parse(time.RFC3339, record.CreatedAt); err != nil {
+	createdAt, err := time.Parse(time.RFC3339, record.CreatedAt)
+	if err != nil {
 		return nil, fmt.Errorf("%w: ban %s/%s has invalid createdAt %q", ErrPermanentEvent, communityDID, commit.RKey, record.CreatedAt)
 	}
 	if len(record.Reason) > maxBanReasonBytes || uniseg.GraphemeClusterCount(record.Reason) > maxBanReasonGraphemes {
@@ -97,11 +101,12 @@ func parseBanRecord(communityDID string, commit *CommitEvent) (*communities.Comm
 	}
 
 	ban := &communities.CommunityBan{
-		CommunityDID: communityDID,
-		SubjectDID:   record.Subject,
-		RecordKey:    commit.RKey,
-		RecordCID:    commit.CID,
-		Reason:       record.Reason,
+		CommunityDID:    communityDID,
+		SubjectDID:      record.Subject,
+		RecordKey:       commit.RKey,
+		RecordCID:       commit.CID,
+		Reason:          record.Reason,
+		RecordCreatedAt: createdAt.UTC(),
 	}
 	if record.ExpiresAt != nil {
 		expiresAt, err := time.Parse(time.RFC3339, *record.ExpiresAt)

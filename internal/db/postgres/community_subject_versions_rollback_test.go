@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/core/posts"
 	"Coves/tests/testkit"
@@ -58,7 +60,7 @@ func TestCommunitySubjectVersions_FailedVersionWriteRollsBackTheIndexChange(t *t
 		{
 			name: "admission acceptance",
 			prepare: func(t *testing.T, db *sql.DB) (func(context.Context) error, func(*testing.T)) {
-				repo := NewAdmissionRepository(db)
+				repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 				subject, cid := newWithdrawalSubject(t, db)
 				_, err := repo.UpsertPending(context.Background(), posts.UpsertPendingCommand{
 					CommunityDID: subject.CommunityDID, PostURI: subject.PostURI, EvaluatedCID: cid,
@@ -85,7 +87,7 @@ func TestCommunitySubjectVersions_FailedVersionWriteRollsBackTheIndexChange(t *t
 		{
 			name: "comment removal record",
 			prepare: func(t *testing.T, db *sql.DB) (func(context.Context) error, func(*testing.T)) {
-				repo := NewCommunityCommentRemovalRepository(db)
+				repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 				thread := seedCCRRepoThread(t, db)
 				const recordKey = "csrollbackremoval"
 				return func(ctx context.Context) error {
@@ -106,7 +108,7 @@ func TestCommunitySubjectVersions_FailedVersionWriteRollsBackTheIndexChange(t *t
 			name: "community ban upsert",
 			prepare: func(t *testing.T, db *sql.DB) (func(context.Context) error, func(*testing.T)) {
 				insertRoleTestCommunity(t, db, roleCommunity)
-				repo := NewCommunityBanRepository(db)
+				repo := NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 				return func(ctx context.Context) error {
 						return repo.UpsertCommunityBan(ctx, communities.CommunityBan{
 							CommunityDID: roleCommunity, SubjectDID: roleSubject,

@@ -37,6 +37,17 @@ const (
 	maxCommunityRemovalReasonBytes     = 10000
 )
 
+// communityDoxingCode is the community removal code for doxing. It is not one
+// of the removal lexicon's known codes, so posts names no constant for it.
+const communityDoxingCode = "doxing"
+
+// HiddenCommunityRemovalCodes returns the community removal codes whose
+// subject's text is withheld from everyone, the community counterpart of
+// HiddenActionReasons.
+func HiddenCommunityRemovalCodes() []string {
+	return []string{communityDoxingCode, string(posts.DecisionIllegalContent)}
+}
+
 // communityRemovalRequestCodes are the codes a moderator may remove a post
 // with: the removal record's known codes plus harassment and doxing. The
 // record carries the code verbatim.
@@ -47,8 +58,8 @@ var communityRemovalRequestCodes = map[string]struct{}{
 	string(posts.DecisionIllegalContent):      {},
 	string(posts.DecisionAuthorBanned):        {},
 	string(posts.DecisionModeratorDiscretion): {},
-	"harassment": {},
-	"doxing":     {},
+	"harassment":        {},
+	communityDoxingCode: {},
 }
 
 // communityRemovalActionReasons maps a community removal code onto the
@@ -58,7 +69,7 @@ var communityRemovalActionReasons = map[string]string{
 	string(posts.DecisionRuleViolation):       "social.coves.moderation.defs#reasonRuleViolation",
 	string(posts.DecisionOffTopic):            "social.coves.moderation.defs#reasonRuleViolation",
 	"harassment":                              "social.coves.moderation.defs#reasonHarassment",
-	"doxing":                                  doxingReason,
+	communityDoxingCode:                       doxingReason,
 	string(posts.DecisionIllegalContent):      illegalContentReason,
 	string(posts.DecisionAuthorBanned):        communityRemovalDefaultActionReason,
 	string(posts.DecisionModeratorDiscretion): communityRemovalDefaultActionReason,

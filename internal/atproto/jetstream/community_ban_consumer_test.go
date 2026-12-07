@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"Coves/tests/fixtures"
+
 	"Coves/internal/core/communities"
 	"Coves/internal/db/postgres"
 	"Coves/tests/testkit"
@@ -246,7 +248,7 @@ func TestCommunityBanIngestion(t *testing.T) {
 			t.Parallel()
 
 			db := testkit.DB(t)
-			bans := postgres.NewCommunityBanRepository(db)
+			bans := postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 			f := newAccFixture(t, db, WithPostCommunityBans(bans))
 			insertBridgedCommunity(t, db, banCommunity2, "bancommunity2.test", accAuthor)
 			insertBridgedUser(t, db, banUserRepo, "banuserrepo.test")

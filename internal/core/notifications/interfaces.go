@@ -147,12 +147,18 @@ type ListedNotification struct {
 	Record            ListedReference
 	UpvoteCount       int
 	RecentUpvoterDIDs []string
-	// Community is a communityInvitation's community; nil for other reasons.
+	// Community is a communityInvitation's, communityReport's,
+	// communityBanned's or communityUnbanned's community, or the stored
+	// community of a contentRemoved or contentRestored when still indexed;
+	// nil for other reasons.
 	Community *ListedCommunity
 	// ReportCount is a communityReport's open community-visible report count.
 	ReportCount int
 	// AppealOutcome is an appealResolved's outcome: granted or denied.
 	AppealOutcome string
+	// ModerationDetail is a communityBanned's, communityUnbanned's,
+	// contentRemoved's or contentRestored's stored moderation detail.
+	ModerationDetail ModerationDetail
 }
 
 // ListedCommunity is the indexed community a communityInvitation names.
@@ -162,9 +168,13 @@ type ListedCommunity struct {
 
 // ListedReference is one referenced item's read-time state and current CID.
 // A deleted or moderator-removed reference is rendered without lookup content.
+// Withheld is true while the item has an active removal coded doxing or illegal
+// content, at community or instance scope: no row carries its text, thumbnail
+// or removal reason, whoever the recipient is.
 type ListedReference struct {
-	State ReferenceState
-	CID   string
+	State    ReferenceState
+	CID      string
+	Withheld bool
 }
 
 // ListPage is one page of listed notifications. Cursor is "" on the last page;

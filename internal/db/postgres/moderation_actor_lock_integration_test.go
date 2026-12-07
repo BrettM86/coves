@@ -38,7 +38,7 @@ func waitForGatedInsertAndOneWaiter(t *testing.T, connection *sql.Conn) {
 func TestModerationConcurrentIdenticalKeyRetryAppliesOnce(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, _ := indexedModerationComment(t, db, true, "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("retryraceadmin")
 	request := moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "retry-race-key",

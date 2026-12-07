@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 
 	"github.com/lib/pq"
@@ -62,6 +63,9 @@ type postgresAdmissionRepo struct {
 	// accountBanAuthorityDID is the instance whose in-force account bans
 	// ListPendingSubjects excludes; empty means no exclusion.
 	accountBanAuthorityDID string
+	// gates are the recipient gates of the content removal notifications the
+	// repository writes.
+	gates notifications.ModerationOutcomeGates
 }
 
 // AdmissionRepositoryOption configures NewAdmissionRepository.
@@ -73,9 +77,13 @@ func WithAccountBanAuthority(instanceDID string) AdmissionRepositoryOption {
 	return func(r *postgresAdmissionRepo) { r.accountBanAuthorityDID = instanceDID }
 }
 
-// NewAdmissionRepository creates a PostgreSQL admission repository.
-func NewAdmissionRepository(db *sql.DB, options ...AdmissionRepositoryOption) posts.AdmissionRepository {
-	r := &postgresAdmissionRepo{db: db}
+// NewAdmissionRepository creates a PostgreSQL admission repository. It panics
+// on zero gates: the repository writes content removal notifications.
+func NewAdmissionRepository(db *sql.DB, gates notifications.ModerationOutcomeGates, options ...AdmissionRepositoryOption) posts.AdmissionRepository {
+	if !moderationOutcomeGatesSet(gates) {
+		panic("postgres.NewAdmissionRepository: zero moderation outcome gates")
+	}
+	r := &postgresAdmissionRepo{db: db, gates: gates}
 	for _, option := range options {
 		option(r)
 	}
@@ -250,7 +258,7 @@ func (r *postgresAdmissionRepo) ApplyAcceptance(ctx context.Context, cmd posts.A
 	var result posts.AdmissionResult
 	err := inAdmissionTransaction(ctx, r.db, func(tx *sql.Tx) error {
 		if cmd.RecordCID != "" {
-			completed, err := completeRestoreByAcceptanceTx(ctx, tx, cmd)
+			completed, err := completeRestoreByAcceptanceTx(ctx, tx, r.gates, cmd)
 			if err != nil {
 				return fmt.Errorf("ApplyAcceptance for %s in %s: %w", cmd.PostURI, cmd.CommunityDID, err)
 			}

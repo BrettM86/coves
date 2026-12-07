@@ -50,13 +50,13 @@ func newSelfIndexScene(t *testing.T) selfIndexScene {
 		community: community,
 		posts: NewPostEventConsumer(
 			postgres.NewPostRepository(db), communityRepository, userService, db,
-			WithAdmissions(postgres.NewAdmissionRepository(db)),
+			WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 			WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),
 		),
 		users: userService,
 		moderation: moderation.NewService(
 			moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-			postgres.NewModerationRepository(db, "", nil),
+			postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 			moderation.Config{
 				InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 				Communities: communityRepository,
@@ -376,7 +376,7 @@ func TestCommunityProfile_HydratedAuthorRowDoesNotBlockReindexAfterDelete(t *tes
 		postgres.NewPostRepository(db), communityRepository,
 		users.NewUserService(userRepository, nil, untrustedPDS, nil, ""), db,
 		WithPostIdentityResolver(resolver),
-		WithAdmissions(postgres.NewAdmissionRepository(db)),
+		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 		WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),
 	)
 	communityRows := func() int {

@@ -104,7 +104,7 @@ func TestCreateComment_CommunityBan(t *testing.T) {
 	depthOneURI := indexComment(rootURI)
 	depthTwoURI := indexComment(depthOneURI)
 
-	bans := postgres.NewCommunityBanRepository(db)
+	bans := postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 	expiredAt := time.Now().Add(-time.Hour).UTC()
 
 	rows := []struct {
@@ -221,7 +221,7 @@ func TestCreateComment_AccountBan(t *testing.T) {
 			service := comments.NewCommentServiceWithPDSFactory(
 				postgres.NewCommentRepository(db), nil, postgres.NewPostRepository(db), nil, nil,
 				func(context.Context, *oauthlib.ClientSessionData) (pds.Client, error) { return recorder, nil },
-				comments.WithCommunityBans(postgres.NewCommunityBanRepository(db)),
+				comments.WithCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))),
 				comments.WithAccountBans(moderator.Reader()),
 			)
 			commenter, err := syntax.ParseDID(row.commenterDID)
@@ -290,7 +290,7 @@ func TestCreateComment_CommunityRemoval(t *testing.T) {
 		service := comments.NewCommentServiceWithPDSFactory(
 			postgres.NewCommentRepository(db), nil, postgres.NewPostRepository(db), nil, nil,
 			func(context.Context, *oauthlib.ClientSessionData) (pds.Client, error) { return recorder, nil },
-			comments.WithCommunityBans(postgres.NewCommunityBanRepository(db)),
+			comments.WithCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))),
 			comments.WithCommunityRemovals(postgres.NewCommunityRemovalReader(db, fixtures.InstanceDID())),
 		)
 		commenter, err := syntax.ParseDID(commenterDID)

@@ -69,7 +69,7 @@ func TestCreateVote_CommunityBan(t *testing.T) {
 		CreatedAt:    time.Now(),
 	}))
 
-	bans := postgres.NewCommunityBanRepository(db)
+	bans := postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))
 	service := func(fake *fakePDS) votes.Service {
 		return votes.NewServiceWithPDSFactory(postgres.NewVoteRepository(db), nil,
 			func(context.Context, *oauth.ClientSessionData) (votes.PDSClient, error) { return fake, nil },
@@ -144,7 +144,7 @@ func TestCreateVote_AccountBan(t *testing.T) {
 	service := func(fake *fakePDS) votes.Service {
 		return votes.NewServiceWithPDSFactory(postgres.NewVoteRepository(db), nil,
 			func(context.Context, *oauth.ClientSessionData) (votes.PDSClient, error) { return fake, nil },
-			votes.WithCommunityBans(postgres.NewCommunityBanRepository(db)),
+			votes.WithCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))),
 			votes.WithAccountBans(moderator.Reader()))
 	}
 	banUntilTomorrow := func(t *testing.T, accountDID string) {
@@ -233,7 +233,7 @@ func TestCreateVote_CommunityRemoval(t *testing.T) {
 		fake := newFakePDS(t, voterDID)
 		service := votes.NewServiceWithPDSFactory(postgres.NewVoteRepository(db), nil,
 			func(context.Context, *oauth.ClientSessionData) (votes.PDSClient, error) { return fake, nil },
-			votes.WithCommunityBans(postgres.NewCommunityBanRepository(db)),
+			votes.WithCommunityBans(postgres.NewCommunityBanRepository(db, fixtures.ModerationOutcomeGates(t))),
 			votes.WithCommunityRemovals(postgres.NewCommunityRemovalReader(db, fixtures.InstanceDID())))
 		_, err := service.CreateVote(ctx, voter(t, voterDID), votes.CreateVoteRequest{
 			Subject:   votes.StrongRef{URI: subjectURI, CID: "bafytest"},

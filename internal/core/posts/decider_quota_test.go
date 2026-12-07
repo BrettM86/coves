@@ -97,7 +97,7 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 	require.NoError(t, err)
 
 	f := &quotaFixture{
-		admissions:   postgres.NewAdmissionRepository(db),
+		admissions:   postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)),
 		postLookup:   &quotaPosts{posts: map[string]*posts.Post{}},
 		communityDID: communityDID,
 		authorDID:    fixtures.DID(testkit.UniqueID(t)),

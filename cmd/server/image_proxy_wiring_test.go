@@ -14,6 +14,7 @@ import (
 	"Coves/internal/core/blobreferences"
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/moderation"
+	"Coves/internal/core/notifications"
 	"Coves/tests/testkit"
 
 	"github.com/go-chi/chi/v5"
@@ -69,7 +70,9 @@ func (index cdnWiringBlobOwners) ListBlobOwners(_ context.Context, cid string) (
 
 func TestImageProxyServiceDependenciesUseBlobReferenceIndex(t *testing.T) {
 	repository := &cdnWiringBlobReferenceRepo{}
-	a := &application{cfg: &config.Config{}, blobReferenceRepo: repository}
+	gates, err := notifications.NewModerationOutcomeGates("did:web:coves.test", notifications.TrustNoBridgeHosts{})
+	require.NoError(t, err)
+	a := &application{cfg: &config.Config{}, blobReferenceRepo: repository, moderationOutcomeGates: gates}
 
 	dependencies := a.imageProxyServiceDependencies(imageproxy.Config{}, nil, nil)
 	assert.Same(t, repository, dependencies.blobOwners)

@@ -343,6 +343,8 @@ func TestCommunityPostFirehoseDB_BackfilledRemoval(t *testing.T) {
 func (f *communityPostDBFixture) seedBackfilledRemoval(t *testing.T) seededCommunityPost {
 	t.Helper()
 	post := f.seedAcceptedPost(t, postDBAlpha)
+	require.EqualValues(t, 117, testkit.MigrateDownOne(t, f.db, 117), "117 (comment removal notification facts) must be rolled back first")
+	require.EqualValues(t, 116, testkit.MigrateDownOne(t, f.db, 116), "116 (moderation outcome notifications) must be rolled back first")
 	require.EqualValues(t, 115, testkit.MigrateDownOne(t, f.db, 115), "115 (mobile OAuth codes) must be rolled back first")
 	require.EqualValues(t, 114, testkit.MigrateDownOne(t, f.db, 114), "114 (user verifications) must be rolled back first")
 	require.EqualValues(t, 113, testkit.MigrateDownOne(t, f.db, 113), "113 (signup email tickets) must be rolled back first")

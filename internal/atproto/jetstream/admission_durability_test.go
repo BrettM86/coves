@@ -12,6 +12,7 @@ import (
 	"Coves/internal/core/posts"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -204,7 +205,7 @@ func TestAdmission_SurvivesAFailedUpsertAcrossRedelivery(t *testing.T) {
 	ctx := context.Background()
 
 	flaky := &flakyAdmissions{
-		AdmissionRepository: postgres.NewAdmissionRepository(db),
+		AdmissionRepository: postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)),
 		upsertFailures:      1,
 		err:                 errors.New("community_post_admissions is briefly unreachable"),
 	}

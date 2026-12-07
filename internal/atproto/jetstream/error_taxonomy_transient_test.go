@@ -8,6 +8,7 @@ import (
 
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -52,7 +53,7 @@ func TestPostV2Consumer_NonDIDCommunity_IsPermanent(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
 	c := NewPostEventConsumer(postgres.NewPostRepository(db), postgres.NewCommunityRepository(db, credentialciphertest.Fixed()), newMockUserService(), db,
-		WithAdmissions(postgres.NewAdmissionRepository(db)))
+		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))))
 	err := c.HandleEvent(context.Background(), taxonomyEvent(
 		"did:plc:someauthor", PostV2Collection, "create", "p1",
 		map[string]interface{}{

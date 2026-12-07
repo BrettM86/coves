@@ -139,7 +139,7 @@ func TestListPendingSubjects_ReturnsOnlyTheUndecidedStatuses(t *testing.T) {
 	rejected := pendingSubjectIn(t, db, community, "rejected", time.Minute)
 	removed := pendingSubjectIn(t, db, community, "removed", 30*time.Second)
 
-	subjects, err := NewAdmissionRepository(db).ListPendingSubjects(context.Background(), 50)
+	subjects, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ListPendingSubjects(context.Background(), 50)
 	require.NoError(t, err)
 
 	// Both undecided states, and both for the same reason: §5.6 names
@@ -166,7 +166,7 @@ func TestListPendingSubjects_IsOldestFirstAndBounded(t *testing.T) {
 	middle := pendingSubjectIn(t, db, community, "pending", 5*time.Minute)
 	newest := pendingSubjectIn(t, db, community, "pending", time.Minute)
 
-	repo := NewAdmissionRepository(db)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 
 	all, err := repo.ListPendingSubjects(context.Background(), 50)
 	require.NoError(t, err)
@@ -212,7 +212,7 @@ func TestListPendingSubjects_ExcludesDeletedAndUnindexedPosts(t *testing.T) {
 	unindexed := "at://" + fixtures.DID(testkit.UniqueID(t)) + "/social.coves.community.postv2/" + testkit.TID()
 	seedAdmission(t, db, community, unindexed, "pending", time.Minute)
 
-	subjects, err := NewAdmissionRepository(db).ListPendingSubjects(ctx, 50)
+	subjects, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ListPendingSubjects(ctx, 50)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{live}, subjectURIs(subjects))
@@ -242,7 +242,7 @@ func TestListPendingSubjects_ExcludesCommunitiesThisAppViewCannotSignFor(t *test
 	require.Equal(t, fixtures.InstanceDID(), claimedHost,
 		"fixture: the uncredentialed community must CLAIM this instance as its host, or this test proves nothing about which signal is trusted")
 
-	subjects, err := NewAdmissionRepository(db).ListPendingSubjects(context.Background(), 50)
+	subjects, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ListPendingSubjects(context.Background(), 50)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{ours}, subjectURIs(subjects))
@@ -381,7 +381,7 @@ func TestListPendingSubjects_ExcludesAuthorsWithAnAccountBanInForce(t *testing.T
 		return count
 	}
 
-	repo := NewAdmissionRepository(db, WithAccountBanAuthority(instanceDID))
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t), WithAccountBanAuthority(instanceDID))
 
 	subjects, err := repo.ListPendingSubjects(ctx, 400)
 	require.NoError(t, err)
@@ -390,7 +390,7 @@ func TestListPendingSubjects_ExcludesAuthorsWithAnAccountBanInForce(t *testing.T
 	assert.Zero(t, countBanned(subjects), "no row by an author with a ban in force is listed")
 
 	// Another authority's ban is not this instance's ban.
-	foreign, err := NewAdmissionRepository(db, WithAccountBanAuthority("did:web:another-instance.test")).
+	foreign, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t), WithAccountBanAuthority("did:web:another-instance.test")).
 		ListPendingSubjects(ctx, 400)
 	require.NoError(t, err)
 	assert.Equal(t, 400, countBanned(foreign), "a ban by a different authority must not exclude the author")
@@ -445,7 +445,7 @@ func TestListPendingSubjects_ExcludesAccountBannedAuthorsIndexedAsCommunities(t 
 	require.NoError(t, err)
 	eligible := pendingSubjectIn(t, db, community, "pending", time.Minute)
 
-	subjects, err := NewAdmissionRepository(db, WithAccountBanAuthority(instanceDID)).
+	subjects, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t), WithAccountBanAuthority(instanceDID)).
 		ListPendingSubjects(ctx, maxPendingSubjectsPerPass)
 	require.NoError(t, err)
 	listed := subjectURIs(subjects)
@@ -472,7 +472,7 @@ func TestListPendingSubjects_ExcludesRemovedCommunities(t *testing.T) {
 	// (RemoveCommunity: at://<did>, no collection), recorded as community-kind.
 	actionID := seedCommunityRemoval(t, db, instanceDID, removedCommunity)
 
-	repo := NewAdmissionRepository(db, WithAccountBanAuthority(instanceDID))
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t), WithAccountBanAuthority(instanceDID))
 	subjects, err := repo.ListPendingSubjects(ctx, maxPendingSubjectsPerPass)
 	require.NoError(t, err)
 	listed := subjectURIs(subjects)
@@ -481,13 +481,13 @@ func TestListPendingSubjects_ExcludesRemovedCommunities(t *testing.T) {
 	assert.False(t, slices.Contains(listed, pendingReacceptance), "a pending_reacceptance post in a removed community is not listed")
 
 	// Without an authority nothing is excluded.
-	unbound, err := NewAdmissionRepository(db).ListPendingSubjects(ctx, maxPendingSubjectsPerPass)
+	unbound, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).ListPendingSubjects(ctx, maxPendingSubjectsPerPass)
 	require.NoError(t, err)
 	assert.Subset(t, subjectURIs(unbound), []string{pending, pendingReacceptance, eligible},
 		"a repository without an authority excludes no community")
 
 	// Another authority's removal is not this instance's removal.
-	foreign, err := NewAdmissionRepository(db, WithAccountBanAuthority("did:web:another-instance.test")).
+	foreign, err := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t), WithAccountBanAuthority("did:web:another-instance.test")).
 		ListPendingSubjects(ctx, maxPendingSubjectsPerPass)
 	require.NoError(t, err)
 	assert.Subset(t, subjectURIs(foreign), []string{pending, pendingReacceptance},

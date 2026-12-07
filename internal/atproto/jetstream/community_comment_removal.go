@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"Coves/internal/core/moderation"
 )
@@ -24,14 +25,17 @@ func WithCommentCommunityRemovals(store moderation.CommunityCommentRemovalStore)
 
 // recordCommunityCommentRemoval indexes a community's removal of a comment.
 // Whether the community may remove it is decided by the store, against the
-// community of the comment's thread root.
+// community of the comment's thread root. The record's createdAt (zero when
+// unparsable) is an inherited removal's effect time.
 func (c *PostEventConsumer) recordCommunityCommentRemoval(
 	ctx context.Context, communityDID string, commit *CommitEvent, decision *communityDecisionRecord,
 ) error {
+	createdAt, _ := time.Parse(time.RFC3339, decision.CreatedAt)
 	outcome, err := c.communityCommentRemovals.RecordRemoval(ctx, moderation.CommunityCommentRemoval{
 		RepositoryDID: communityDID, RecordKey: commit.RKey, RecordCID: commit.CID, Rev: commit.Rev,
 		SubjectURI: decision.Subject.URI, SubjectCID: decision.Subject.CID,
 		Code: decision.Code, Reason: decision.Reason,
+		CreatedAt: createdAt.UTC(), HasModerator: decision.HasModerator,
 	})
 	if err != nil {
 		return fmt.Errorf("recording the removal of comment %s by %s: %w", decision.Subject.URI, communityDID, err)
@@ -42,11 +46,12 @@ func (c *PostEventConsumer) recordCommunityCommentRemoval(
 
 // deleteCommunityCommentRemoval handles a removal delete commit whose key
 // names an indexed comment removal. handled is false when the key is unknown,
-// so the record may have been about a post.
+// so the record may have been about a post. eventTime is the firehose event's
+// time, an inherited restore's effect time.
 func (c *PostEventConsumer) deleteCommunityCommentRemoval(
-	ctx context.Context, communityDID string, commit *CommitEvent,
+	ctx context.Context, communityDID string, commit *CommitEvent, eventTime time.Time,
 ) (bool, error) {
-	outcome, err := c.communityCommentRemovals.DeleteRemoval(ctx, communityDID, commit.RKey, commit.Rev)
+	outcome, err := c.communityCommentRemovals.DeleteRemoval(ctx, communityDID, commit.RKey, commit.Rev, eventTime)
 	if err != nil {
 		return false, fmt.Errorf("withdrawing comment removal %s/%s: %w", communityDID, commit.RKey, err)
 	}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"Coves/internal/core/notifications"
+
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
@@ -209,16 +211,20 @@ func (s *service) applyLabel(ctx context.Context, mutation labelMutation) (*Muta
 		if err := tx.SetLabelDecision(ctx, s.config.InstanceDID, subjectURI, LabelNSFW, action.ID, true); err != nil {
 			return unavailable(err)
 		}
-		// An automatic label tells the author, in the label's transaction:
-		// a failed notification write fails the label.
-		if mutation.automatic != nil {
-			if err := tx.WriteModerationNotification(ctx, ModerationNotification{
-				Reason: NotificationReasonContentLabeled, EventID: action.ID,
-				RecipientDID: subject.AuthorDID, SubjectURI: subjectURI, SubjectCID: subject.CID,
-				RootPostURI: subject.RootURI,
-			}); err != nil {
-				return unavailable(err)
-			}
+		// The outcome mapping decides who hears of the label (an automatic one
+		// tells the author), in the label's transaction: a failed
+		// notification write fails the label.
+		subjectKind := "post"
+		if subject.Collection == CommentCollection {
+			subjectKind = "comment"
+		}
+		if err := tx.NotifyModerationOutcome(ctx, notifications.ModerationChange{
+			ActionID: action.ID, Scope: ScopeInstance, SubjectKind: subjectKind,
+			SubjectURI: subjectURI, SubjectCID: subject.CID, RootPostURI: subject.RootURI,
+			Action: ActionLabel, Automatic: mutation.automatic != nil, LabelValue: LabelNSFW,
+			ActorDID: actorDID, AuthorDID: subject.AuthorDID,
+		}); err != nil {
+			return unavailable(err)
 		}
 		if err := s.publishLabel(ctx, tx, subjectURI, LabelNSFW, false, action.ID, now); err != nil {
 			return unavailable(err)

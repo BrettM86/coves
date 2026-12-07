@@ -25,35 +25,30 @@ import (
 // ModerationRepository is the Postgres moderation.Store.
 type ModerationRepository struct {
 	db *sql.DB
-	// notificationAuthorityDID and notificationBridgeHosts gate the
-	// recipients of moderation outcome notifications
+	// gates gate the recipients of moderation outcome notifications
 	// (writeModerationNotificationTx).
-	notificationAuthorityDID string
-	notificationBridgeHosts  notifications.BridgeHostChecker
+	gates notifications.ModerationOutcomeGates
 }
 
-// NewModerationRepository builds the Postgres moderation store.
-// notificationAuthorityDID names the instance whose account bans and
-// restrictions exclude recipients of moderation outcome notifications; empty
-// names no instance. notificationBridgeHosts excludes recipients on
-// trusted-bridge PDS hosts; nil trusts no host.
-func NewModerationRepository(db *sql.DB, notificationAuthorityDID string, notificationBridgeHosts notifications.BridgeHostChecker) *ModerationRepository {
-	return &ModerationRepository{
-		db: db, notificationAuthorityDID: notificationAuthorityDID, notificationBridgeHosts: notificationBridgeHosts,
+// NewModerationRepository builds the Postgres moderation store. gates names
+// the instance authority DID and the trusted-bridge hosts that gate the
+// recipients of moderation outcome notifications. It panics on zero gates:
+// the only valid gates come from notifications.NewModerationOutcomeGates.
+func NewModerationRepository(db *sql.DB, gates notifications.ModerationOutcomeGates) *ModerationRepository {
+	if !moderationOutcomeGatesSet(gates) {
+		panic("postgres.NewModerationRepository: zero moderation outcome gates")
 	}
+	return &ModerationRepository{db: db, gates: gates}
 }
 
-// NotificationGatesWired reports whether the store holds both the instance
-// authority DID and the bridge host gate for moderation outcome notifications.
-func (r *ModerationRepository) NotificationGatesWired() bool {
-	return r.notificationAuthorityDID != "" && r.notificationBridgeHosts != nil
+// NotificationGates returns the gates the store was built with.
+func (r *ModerationRepository) NotificationGates() notifications.ModerationOutcomeGates {
+	return r.gates
 }
 
 // transaction binds the repository's operations to tx.
 func (r *ModerationRepository) transaction(tx *sql.Tx) *moderationTransaction {
-	return &moderationTransaction{
-		tx: tx, notificationAuthorityDID: r.notificationAuthorityDID, notificationBridgeHosts: r.notificationBridgeHosts,
-	}
+	return &moderationTransaction{tx: tx, gates: r.gates}
 }
 
 // InTransaction runs fn in one transaction.
@@ -114,10 +109,8 @@ func (r *ModerationRepository) SubjectModeration(ctx context.Context, authorityD
 
 type moderationTransaction struct {
 	tx *sql.Tx
-	// notificationAuthorityDID and notificationBridgeHosts are the
-	// repository's notification recipient gates; zero values gate nothing.
-	notificationAuthorityDID string
-	notificationBridgeHosts  notifications.BridgeHostChecker
+	// gates are the repository's notification recipient gates.
+	gates notifications.ModerationOutcomeGates
 }
 
 var moderationActionClock = newModerationActionClock()
@@ -587,10 +580,21 @@ func (t *moderationTransaction) ResolveGrantedAppeals(ctx context.Context, label
 	return granted, nil
 }
 
-// WriteModerationNotification writes a contentLabeled or appealResolved
-// notification in the mutation's transaction (writeModerationNotificationTx).
+// NotifyModerationOutcome writes the notification a committed moderation
+// change produces, if any, in the mutation's transaction.
+func (t *moderationTransaction) NotifyModerationOutcome(ctx context.Context, change notifications.ModerationChange) error {
+	return notifyModerationOutcomeTx(ctx, t.tx, t.gates, change)
+}
+
+// WriteModerationNotification writes an appealResolved notification in the
+// mutation's transaction (writeModerationNotificationTx). Any other reason is
+// an error: other outcomes go through NotifyModerationOutcome.
 func (t *moderationTransaction) WriteModerationNotification(ctx context.Context, notification moderation.ModerationNotification) error {
-	return writeModerationNotificationTx(ctx, t.tx, t.notificationAuthorityDID, t.notificationBridgeHosts, notification)
+	if notification.Reason != moderation.NotificationReasonAppealResolved {
+		return fmt.Errorf("write moderation notification: reason %q is not %s; use NotifyModerationOutcome",
+			notification.Reason, moderation.NotificationReasonAppealResolved)
+	}
+	return writeModerationNotificationTx(ctx, t.tx, t.gates, notification)
 }
 
 func (t *moderationTransaction) InsertAction(ctx context.Context, action moderation.Action) (*moderation.Action, error) {

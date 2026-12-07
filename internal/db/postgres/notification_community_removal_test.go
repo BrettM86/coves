@@ -34,7 +34,7 @@ func removeCommunityAtInstance(t *testing.T, db *sql.DB, communityDID string) (r
 	t.Helper()
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(NewPostRepository(db), NewCommentRepository(db)),
-		NewModerationRepository(db, "", nil),
+		NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{
 			InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000,
 			Communities: NewCommunityRepository(db, credentialciphertest.Fixed()),

@@ -49,7 +49,7 @@ func TestCommunityCommentRemovalRepository_DeleteTakesTheRevGateBeforeTheRemoval
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 
 	recordKey := "ccrrepo" + testkit.UniqueID(t)
 	createRev, updateRev, deleteRev := testkit.TID(), testkit.TID(), testkit.TID()
@@ -81,7 +81,7 @@ func TestCommunityCommentRemovalRepository_DeleteTakesTheRevGateBeforeTheRemoval
 	}
 	deleted := make(chan deleteResult, 1)
 	go func() {
-		outcome, err := repo.DeleteRemoval(ctx, ccrRepoCommunity, recordKey, deleteRev)
+		outcome, err := repo.DeleteRemoval(ctx, ccrRepoCommunity, recordKey, deleteRev, time.Time{})
 		deleted <- deleteResult{outcome, err}
 	}()
 
@@ -148,7 +148,7 @@ func TestCommunityCommentRemovalRepository_DeleteWithoutMappingIsNotFoundAndReco
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 
 	for _, row := range []struct {
 		name   string
@@ -162,11 +162,11 @@ func TestCommunityCommentRemovalRepository_DeleteWithoutMappingIsNotFoundAndReco
 			createRev, deleteRev := testkit.TID(), testkit.TID()
 			require.Less(t, createRev, deleteRev)
 
-			first, err := repo.DeleteRemoval(ctx, ccrRepoCommunity, recordKey, deleteRev)
+			first, err := repo.DeleteRemoval(ctx, ccrRepoCommunity, recordKey, deleteRev, time.Time{})
 			require.NoError(t, err)
 			assert.Equal(t, moderation.CommunityCommentRemovalNotFound, first, "first delivery of the delete")
 
-			replayed, err := repo.DeleteRemoval(ctx, ccrRepoCommunity, recordKey, row.replay(createRev, deleteRev))
+			replayed, err := repo.DeleteRemoval(ctx, ccrRepoCommunity, recordKey, row.replay(createRev, deleteRev), time.Time{})
 			require.NoError(t, err)
 			assert.Equal(t, moderation.CommunityCommentRemovalNotFound, replayed,
 				"a delete whose rev does not advance still finds no comment removal under the key")
@@ -298,7 +298,7 @@ func TestCommunityCommentRemovalRepository_ApplicationRacingAMoveIsDemoted(t *te
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 	thread := seedCCRRepoThread(t, db)
 	const recordKey = "ccrreporace"
 
@@ -375,7 +375,7 @@ func TestCommunityCommentRemovalRepository_MoveDemotionAndReapplicationAreSystem
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 	thread := seedCCRRepoThread(t, db)
 	const recordKey = "ccrrepomoved"
 	createRev, deleteRev := testkit.TID(), testkit.TID()
@@ -415,7 +415,7 @@ func TestCommunityCommentRemovalRepository_MoveDemotionAndReapplicationAreSystem
 		"the removal is active again once the comment is back under C's post")
 
 	// The public log names no actor for the system rows.
-	listed, err := NewModerationRepository(db, "", nil).ListActions(ctx, moderation.ActionListQuery{
+	listed, err := NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)).ListActions(ctx, moderation.ActionListQuery{
 		Limit: 10, SubjectURI: ccrRepoSubjectURI,
 	})
 	require.NoError(t, err)
@@ -438,7 +438,7 @@ func TestCommunityCommentRemovalRepository_MoveDemotionAndReapplicationAreSystem
 	require.NoError(t, repo.ApplyHeldForComment(ctx, ccrRepoSubjectURI))
 	assert.Len(t, ccrRepoActions(t, db), 3, "a reconcile with no move must not log an action")
 
-	deleted, err := repo.DeleteRemoval(ctx, thread.communityDID, recordKey, deleteRev)
+	deleted, err := repo.DeleteRemoval(ctx, thread.communityDID, recordKey, deleteRev, time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, moderation.CommunityCommentRemovalRetracted, deleted)
 	actions = ccrRepoActions(t, db)
@@ -458,7 +458,7 @@ func TestCommunityCommentRemovalRepository_RedeliveryDemotesAMovedAppliedRemoval
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 	thread := seedCCRRepoThread(t, db)
 	const recordKey = "ccrreporedeliver"
 	removal := ccrRepoRemovalFrom(thread.communityDID, recordKey, testkit.TID())
@@ -500,7 +500,7 @@ func TestCommunityCommentRemovalRepository_RewriteOfAppliedRemovalAdvancesTheVer
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 	thread := seedCCRRepoThread(t, db)
 	const recordKey = "ccrreporewrite"
 
@@ -546,7 +546,7 @@ func TestCommunityCommentRemovalRepository_RewriteOfAppliedRemovalLogsTheNewCode
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
-	repo := NewCommunityCommentRemovalRepository(db)
+	repo := NewCommunityCommentRemovalRepository(db, fixtures.ModerationOutcomeGates(t))
 	thread := seedCCRRepoThread(t, db)
 	const recordKey = "ccrreporecode"
 
@@ -580,7 +580,7 @@ func TestCommunityCommentRemovalRepository_RewriteOfAppliedRemovalLogsTheNewCode
 	assert.Equal(t, appliedVersion+1, ccrRepoSubjectVersion(t, db, thread.communityDID),
 		"a replay of the rewrite advances nothing")
 
-	deleted, err := repo.DeleteRemoval(ctx, thread.communityDID, recordKey, testkit.TID())
+	deleted, err := repo.DeleteRemoval(ctx, thread.communityDID, recordKey, testkit.TID(), time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, moderation.CommunityCommentRemovalRetracted, deleted)
 	actions = ccrRepoActions(t, db)

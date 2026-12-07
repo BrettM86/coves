@@ -19,7 +19,7 @@ import (
 func TestModerationRepositoryReplaysOriginalRemovalAfterRestore(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, _ := indexedModerationComment(t, db, true, "")
-	service := newPostgresModerationService(db)
+	service := newPostgresModerationService(t, db)
 	actor := fixtures.DID("persistreplayadmin")
 	request := moderation.RemoveContentRequest{
 		Subject: subject, ExpectedVersion: "v0", IdempotencyKey: "k-remove",
@@ -41,7 +41,7 @@ func TestModerationRepositoryReplaysOriginalRemovalAfterRestore(t *testing.T) {
 	require.Equal(t, "v2", restored.State.Version)
 
 	// A persisted replay must return the old result even though the subject is clear now.
-	replayed, err := newPostgresModerationService(db).RemoveContent(t.Context(), actor, request)
+	replayed, err := newPostgresModerationService(t, db).RemoveContent(t.Context(), actor, request)
 	require.NoError(t, err)
 	assert.Equal(t, original, replayed)
 	assert.Equal(t, 1, countModerationActions(t, db, subject.URI, moderation.ActionRemove))
@@ -56,7 +56,7 @@ func TestModerationRepositoryReplaysOriginalRemovalAfterRestore(t *testing.T) {
 func TestModerationRepositorySweepsExpiredIdempotencyKeyWithoutResettingVersion(t *testing.T) {
 	db := testkit.DB(t)
 	subject, _, _ := indexedModerationComment(t, db, true, "")
-	repository := postgres.NewModerationRepository(db, "", nil)
+	repository := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 	now := time.Now().UTC().Truncate(time.Second)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
@@ -123,7 +123,7 @@ func TestModerationRepositoryEnforcesLiveKeyCapWithoutChangingSecondSubject(t *t
 	secondSubject, _, _ := indexedModerationComment(t, db, true, "")
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: fixtures.InstanceDID(), IdempotencyRetention: time.Hour, MaxLiveIdempotencyKeys: 1},
 	)
 	actor := fixtures.DID("singlekeyadmin")
@@ -156,7 +156,7 @@ func TestModerationRepositoryReplacesOnlyExpiredUnsweptIdempotencyKey(t *testing
 	db := testkit.DB(t)
 	firstSubject, _, _ := indexedModerationComment(t, db, true, "")
 	secondSubject, _, _ := indexedModerationComment(t, db, true, "")
-	repository := postgres.NewModerationRepository(db, "", nil)
+	repository := postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t))
 	now := time.Now().UTC().Truncate(time.Second)
 	service := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postgres.NewPostRepository(db), postgres.NewCommentRepository(db)),

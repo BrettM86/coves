@@ -89,8 +89,15 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		} else {
 			add(row.ActorDID, actors, &actorDIDs)
 		}
+		if isCommunityBanReason(row.Reason) {
+			add(row.ModerationDetail.ModeratorDID, actors, &actorDIDs)
+			continue
+		}
 		if row.Reason == ReasonCommunityInvitation || row.Reason == ReasonCommunityReport {
 			continue
+		}
+		if isContentRemovalReason(row.Reason) && row.ModerationDetail.RemovalScope == RemovalScopeCommunity {
+			add(row.ModerationDetail.ModeratorDID, actors, &actorDIDs)
 		}
 		if row.RootPostURI != "" && row.RootPost.State == ReferenceLive {
 			add(row.RootPostURI, postsSeen, &postURIs)
@@ -98,6 +105,18 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		switch row.Reason {
 		case ReasonUpvote, ReasonContentLabeled, ReasonAppealResolved:
 			if row.Subject.State == ReferenceLive {
+				if posts.IsPostCollection(posts.CollectionOfPostURI(row.SubjectURI)) {
+					add(row.SubjectURI, postsSeen, &postURIs)
+				} else {
+					add(row.SubjectURI, commentsSeen, &commentURIs)
+				}
+			}
+		case ReasonContentRemoved, ReasonContentRestored:
+			// The author sees a subject its community removed, so it is
+			// loaded unless deleted or removed by the instance. The recipient
+			// is the viewer: GetViewsByURIs returns a community-removed post
+			// only to its author.
+			if row.Subject.State == ReferenceLive || row.Subject.State == ReferenceRemovedByModerator {
 				if posts.IsPostCollection(posts.CollectionOfPostURI(row.SubjectURI)) {
 					add(row.SubjectURI, postsSeen, &postURIs)
 				} else {
@@ -170,6 +189,10 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		}
 		if row.Reason == ReasonCommunityReport {
 			output.Notifications = append(output.Notifications, communityReportNotificationView(row))
+			continue
+		}
+		if isCommunityBanReason(row.Reason) {
+			output.Notifications = append(output.Notifications, communityBanNotificationView(row, profiles))
 			continue
 		}
 		record, root := commentViews[row.RecordURI], postViews[row.RootPostURI]
@@ -262,6 +285,12 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 				}
 				subject.Preview = notificationExcerpt(comment.Content)
 			}
+		case ReasonContentRemoved, ReasonContentRestored:
+			subject = &SubjectView{URI: row.SubjectURI, CID: row.Subject.CID, Status: referenceStatus(row.Subject.State)}
+			if err := contentRemovalSubject(subject, row, recipientDID, postViews, commentViews, thumbnails); err != nil {
+				omissions.add(row.Reason, &omissions.malformedLabels)
+				continue
+			}
 		case ReasonMention:
 			// Mentions have no subject reference.
 		default:
@@ -298,6 +327,8 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 			}
 		case row.Reason == ReasonAppealResolved:
 			view.AppealOutcome = row.AppealOutcome
+		case isContentRemovalReason(row.Reason):
+			setContentRemovalFields(&view, row, profiles)
 		case withRecord:
 			author := notificationProfileView(row.ActorDID, profiles)
 			view.Author = &author
@@ -316,6 +347,7 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 			}
 			view.Record = recordView
 		}
+		stripWithheldText(&view, row)
 		output.Notifications = append(output.Notifications, view)
 	}
 	omissions.log(ctx)
@@ -346,6 +378,118 @@ func communityReportNotificationView(row ListedNotification) NotificationView {
 		view.Community = &posts.CommunityRef{DID: row.Community.DID, Handle: row.Community.Handle, Name: row.Community.Name}
 	}
 	return view
+}
+
+// isCommunityBanReason reports whether reason is communityBanned or
+// communityUnbanned.
+func isCommunityBanReason(reason Reason) bool {
+	return reason == ReasonCommunityBanned || reason == ReasonCommunityUnbanned
+}
+
+// communityBanNotificationView is a communityBanned or communityUnbanned: the
+// banning community, the ban reason and expiry, and the moderator's profile
+// when the moderator is named and indexed; it has no author, root post,
+// subject or record.
+func communityBanNotificationView(row ListedNotification, profiles map[string]*users.User) NotificationView {
+	detail := row.ModerationDetail
+	view := NotificationView{
+		Reason: row.Reason, SortAt: notificationTime(row.SortAt), IsRead: row.IsRead, BanReason: detail.BanReason,
+	}
+	if row.Community != nil {
+		view.Community = &posts.CommunityRef{DID: row.Community.DID, Handle: row.Community.Handle, Name: row.Community.Name}
+	}
+	if detail.BanExpiresAt != nil {
+		view.BanExpiresAt = notificationTime(*detail.BanExpiresAt)
+	}
+	if detail.ModeratorDID != "" && profiles[detail.ModeratorDID] != nil {
+		moderator := notificationProfileView(detail.ModeratorDID, profiles)
+		view.Moderator = &moderator
+	}
+	return view
+}
+
+// contentRemovalSubject fills a contentRemoved or contentRestored subject's
+// text, thumbnail and (while live) labels from the hydrated post or comment
+// when SubjectTextVisible allows it. A subject that did not hydrate, or a
+// comment gone for the recipient, keeps its status and no text: the row still
+// tells the author about the removal. It errors only on malformed comment
+// self-labels.
+func contentRemovalSubject(subject *SubjectView, row ListedNotification, recipientDID string,
+	postViews map[string]*posts.PostView, commentViews map[string]*comments.Comment,
+	thumbnails map[string]struct{ url, alt string },
+) error {
+	facts := SubjectTextFacts{
+		Reason:          row.Reason,
+		State:           row.Subject.State,
+		Withheld:        row.Subject.Withheld,
+		InstanceRemoved: row.Subject.State == ReferenceRemovedByServerAdmin,
+	}
+	if posts.IsPostCollection(posts.CollectionOfPostURI(row.SubjectURI)) {
+		post := postViews[row.SubjectURI]
+		if post == nil {
+			return nil
+		}
+		facts.RecipientIsAuthor = post.Author != nil && post.Author.DID == recipientDID
+		if !SubjectTextVisible(facts) {
+			return nil
+		}
+		subject.Preview = notificationPostPreview(post)
+		subject.Thumbnail, subject.ThumbnailAlt = thumbnails[row.SubjectURI].url, thumbnails[row.SubjectURI].alt
+		if row.Subject.State == ReferenceLive {
+			subject.Labels = notificationPostLabels(post)
+		}
+		return nil
+	}
+	comment := commentViews[row.SubjectURI]
+	if comment == nil || hiddenFromRecipient(comment, recipientDID) {
+		return nil
+	}
+	facts.RecipientIsAuthor = comment.CommenterDID == recipientDID
+	if !SubjectTextVisible(facts) {
+		return nil
+	}
+	subject.Preview = notificationExcerpt(comment.Content)
+	if row.Subject.State == ReferenceLive {
+		labels, err := notificationCommentLabels(comment)
+		if err != nil {
+			return err
+		}
+		subject.Labels = labels
+	}
+	return nil
+}
+
+// stripWithheldText clears the text, thumbnail and thumbnail alt of every
+// position of view whose item is withheld, and the removal reason of a row
+// whose subject is withheld, whatever the row's reason and recipient.
+func stripWithheldText(view *NotificationView, row ListedNotification) {
+	if view.Subject != nil && row.Subject.Withheld {
+		view.Subject.Preview, view.Subject.Thumbnail, view.Subject.ThumbnailAlt = "", "", ""
+		view.RemovalReason = ""
+	}
+	if view.Record != nil && row.Record.Withheld {
+		view.Record.Excerpt, view.Record.Thumbnail, view.Record.ThumbnailAlt = "", "", ""
+	}
+	if view.RootPost != nil && row.RootPost.Withheld {
+		view.RootPost.Title, view.RootPost.Thumbnail, view.RootPost.ThumbnailAlt = "", "", ""
+	}
+}
+
+// setContentRemovalFields sets a contentRemoved or contentRestored view's
+// community, removal scope, code and reason as stored, and, for a
+// community-scope row only, the moderator when named and indexed.
+func setContentRemovalFields(view *NotificationView, row ListedNotification, profiles map[string]*users.User) {
+	detail := row.ModerationDetail
+	if row.Community != nil {
+		view.Community = &posts.CommunityRef{DID: row.Community.DID, Handle: row.Community.Handle, Name: row.Community.Name}
+	}
+	view.RemovalScope = string(detail.RemovalScope)
+	view.RemovalCode = detail.RemovalCode
+	view.RemovalReason = detail.RemovalReason
+	if detail.RemovalScope == RemovalScopeCommunity && detail.ModeratorDID != "" && profiles[detail.ModeratorDID] != nil {
+		moderator := notificationProfileView(detail.ModeratorDID, profiles)
+		view.Moderator = &moderator
+	}
 }
 
 func notificationProfileView(did string, profiles map[string]*users.User) ProfileView {

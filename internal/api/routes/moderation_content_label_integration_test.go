@@ -90,7 +90,7 @@ func newContentLabelRouteFixture(t *testing.T) contentLabelRouteFixture {
 	postRepo := postgres.NewPostRepository(db, accountRestriction)
 	moderationService := moderation.NewService(
 		moderation.NewRepositorySubjectReader(postRepo, postgres.NewCommentRepository(db, accountRestriction)),
-		postgres.NewModerationRepository(db, "", nil),
+		postgres.NewModerationRepository(db, fixtures.ModerationOutcomeGates(t)),
 		moderation.Config{InstanceDID: instanceDID, IdempotencyRetention: 24 * time.Hour, MaxLiveIdempotencyKeys: 1000, CursorSecret: "content-label-acceptance-secret"},
 	)
 	communityRepo := postgres.NewCommunityRepository(db, credentialciphertest.Fixed(), accountRestriction)
@@ -100,7 +100,7 @@ func newContentLabelRouteFixture(t *testing.T) contentLabelRouteFixture {
 	)
 	postService := posts.NewPostService(postRepo, communityService, nil, nil, nil, nil, pds.URL,
 		posts.WithAdmissionPolicy(posts.NewAllowAllAdmissionPolicyForTests()),
-		posts.WithSyncAcceptance(postgres.NewAdmissionRepository(db), nil),
+		posts.WithSyncAcceptance(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)), nil),
 	)
 	feedService := communityFeeds.NewCommunityFeedService(
 		postgres.NewCommunityFeedRepository(db, "content-label-acceptance-cursor-secret", accountRestriction), communityService,

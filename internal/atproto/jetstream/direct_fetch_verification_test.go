@@ -12,6 +12,7 @@ import (
 	"Coves/internal/atproto/identity"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -84,7 +85,7 @@ func TestDirectFetch_RecomputesTheCIDFromARealRepo(t *testing.T) {
 	consumer := NewPostEventConsumer(
 		postgres.NewPostRepository(db), postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
 		newMockUserService(), db,
-		WithAdmissions(postgres.NewAdmissionRepository(db)),
+		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 		WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),
 		WithPostRecordFetcher(fetcher),
 	)
@@ -97,7 +98,7 @@ func TestDirectFetch_RecomputesTheCIDFromARealRepo(t *testing.T) {
 	_, _, storedCID, _, _ := readPV2Post(t, db, record.URI)
 	assert.Equal(t, record.CID, storedCID, "the indexed CID must be the one the repo minted")
 
-	row, err := postgres.NewAdmissionRepository(db).Get(ctx, accCommunity, record.URI)
+	row, err := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t)).Get(ctx, accCommunity, record.URI)
 	require.NoError(t, err)
 	assert.Equal(t, "accepted", string(row.Status))
 }

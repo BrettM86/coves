@@ -18,6 +18,7 @@ import (
 	"Coves/internal/core/users"
 	"Coves/internal/crypto/credentialcipher/credentialciphertest"
 	"Coves/internal/db/postgres"
+	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
 
 	_ "github.com/lib/pq"
@@ -74,7 +75,7 @@ func newAccFixture(t *testing.T, db *sql.DB, opts ...PostEventConsumerOption) ac
 	us := newMockUserService()
 	us.users[accAuthor] = &users.User{DID: accAuthor, Handle: "accauthor.test"}
 
-	admissions := postgres.NewAdmissionRepository(db)
+	admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	wired := append([]PostEventConsumerOption{
 		WithAdmissions(admissions),
 		WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),
@@ -474,7 +475,7 @@ func newRealRepoFixture(t *testing.T, db *sql.DB) *realRepoFixture {
 	insertBridgedUser(t, db, accAuthor, "realowner.test")
 	insertBridgedCommunity(t, db, accCommunity, "realcommunity.test", accAuthor)
 
-	admissions := postgres.NewAdmissionRepository(db)
+	admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 	consumer := NewPostEventConsumer(
 		postgres.NewPostRepository(db), postgres.NewCommunityRepository(db, credentialciphertest.Fixed()),
 		newMockUserService(), db,
