@@ -243,10 +243,15 @@ instance's admins call:
 - `moderation/listAppeals.json`
 - `moderation/denyAppeal.json`
 
+Also held back, under the same test, until the owner approves publishing it:
+`community/getCreationAllowance.json`, which tells the signed-in viewer whether
+they may create a community and how many creates they have left in the rolling 7-day window.
+
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.
-`community/rules.json` shares the published `community` authority, so only the
-explicit file list keeps it off the network.
+`community/rules.json` and `community/getCreationAllowance.json` share the
+published `community` authority, so only the explicit file list keeps them off
+the network.
 
 ## Publishing identity and DNS delegation
 

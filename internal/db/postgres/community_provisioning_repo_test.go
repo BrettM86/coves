@@ -459,6 +459,199 @@ func TestCommunityRepository_ReserveProvisioningAccount_AccountWeekly(t *testing
 	}
 }
 
+// countedCreate names one seeded row whose stored created_at
+// ListRecentCommunityCreateTimes must return: a communities row (community
+// true) or a provisioning row with handle "c-<id>.communities.coves.local".
+type countedCreate struct {
+	id        string
+	community bool
+}
+
+// storedCreatedAt reads the created_at the database stored for a seeded row.
+func storedCreatedAt(t *testing.T, ctx context.Context, db *sql.DB, row countedCreate) time.Time {
+	t.Helper()
+	query := `SELECT created_at FROM community_provisioning_accounts WHERE handle = $1`
+	key := "c-" + row.id + ".communities.coves.local"
+	if row.community {
+		query = `SELECT created_at FROM communities WHERE did = $1`
+		key = "did:plc:limit" + row.id
+	}
+	var createdAt time.Time
+	if err := db.QueryRowContext(ctx, query, key).Scan(&createdAt); err != nil {
+		t.Fatalf("read stored created_at of %+v: %v", row, err)
+	}
+	return createdAt
+}
+
+// TestCommunityRepository_ListRecentCommunityCreateTimes covers the read
+// behind the creation allowance: it returns, ascending, the created_at of
+// exactly the creates ReserveProvisioningAccount counts against the creator.
+func TestCommunityRepository_ListRecentCommunityCreateTimes(t *testing.T) {
+	t.Parallel()
+	const creator = "did:plc:listcreator"
+	const other = "did:plc:listother"
+
+	tests := []struct {
+		name string
+		rows []creationLimitRow
+		// reservations are ids reserved for creator through
+		// ReserveProvisioningAccount with a per-account limit of 2 before the
+		// list; when set, a further reservation after the list must be refused.
+		reservations []string
+		// want lists the counted rows in ascending created_at order.
+		want []countedCreate
+	}{
+		{
+			name: "no rows lists nothing",
+		},
+		{
+			name: "only excluded rows lists nothing",
+			rows: []creationLimitRow{
+				{id: "excl-oldc", createdBy: creator, community: true, age: "8 days"},
+				{id: "excl-oldp", createdBy: creator, age: "8 days"},
+				{id: "excl-otherc", createdBy: other, community: true, age: "1 day"},
+				{id: "excl-otherp", createdBy: other, age: "1 day"},
+				{id: "excl-remote", createdBy: creator, hostedBy: "did:web:elsewhere.example", community: true, age: "1 day"},
+				{id: "excl-forged", createdBy: creator, community: true, uncredentialed: true, age: "1 day"},
+			},
+		},
+		{
+			name: "counted rows are listed ascending and excluded rows are not",
+			rows: []creationLimitRow{
+				{id: "mix-c1", createdBy: creator, community: true, age: "1 day"},
+				{id: "mix-p1", createdBy: creator, age: "6 days"},
+				// A finished community with its leftover provisioning row
+				// counts once, at the community's created_at.
+				{id: "mix-done", createdBy: creator, community: true, age: "3 days"},
+				{id: "mix-done", createdBy: creator, age: "4 days"},
+				{id: "mix-oldc", createdBy: creator, community: true, age: "8 days"},
+				{id: "mix-oldp", createdBy: creator, age: "8 days"},
+				{id: "mix-otherc", createdBy: other, community: true, age: "2 days"},
+				{id: "mix-otherp", createdBy: other, age: "2 days"},
+				{id: "mix-remote", createdBy: creator, hostedBy: "did:web:elsewhere.example", community: true, age: "2 days"},
+				{id: "mix-forged", createdBy: creator, community: true, uncredentialed: true, age: "2 days"},
+			},
+			want: []countedCreate{
+				{id: "mix-p1"},
+				{id: "mix-done", community: true},
+				{id: "mix-c1", community: true},
+			},
+		},
+		{
+			name: "a pending row with an uncredentialed community of its handle is listed once",
+			rows: []creationLimitRow{
+				{id: "race-c1", createdBy: creator, community: true, uncredentialed: true, age: "1 day"},
+				{id: "race-c1", createdBy: creator, age: "2 days"},
+			},
+			want: []countedCreate{{id: "race-c1"}},
+		},
+		{
+			name:         "two reservations at limit two are listed and the next is refused",
+			reservations: []string{"cons-r1", "cons-r2"},
+			want:         []countedCreate{{id: "cons-r1"}, {id: "cons-r2"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testkit.DB(t)
+			repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+			ctx := context.Background()
+			seedCreationLimitRows(t, ctx, db, repo, tc.rows)
+
+			limits := communities.CreationLimits{PerAccountPerWeek: 2, InstancePerHour: 1000}
+			for _, id := range tc.reservations {
+				account := newProvisioningAccount(id, creator, creationLimitThisHost)
+				assertReservationSaved(t, ctx, repo, repo.ReserveProvisioningAccount(ctx, account, limits), account)
+			}
+
+			got, err := repo.ListRecentCommunityCreateTimes(ctx, creator, creationLimitThisHost)
+			if err != nil {
+				t.Fatalf("ListRecentCommunityCreateTimes: %v", err)
+			}
+			want := make([]time.Time, len(tc.want))
+			for i, row := range tc.want {
+				want[i] = storedCreatedAt(t, ctx, db, row)
+			}
+			if !slices.EqualFunc(got, want, time.Time.Equal) {
+				t.Errorf("ListRecentCommunityCreateTimes = %v (%d times), want %v (%d times)", got, len(got), want, len(want))
+			}
+
+			if len(tc.reservations) > 0 {
+				account := newProvisioningAccount("cons-next", creator, creationLimitThisHost)
+				err := repo.ReserveProvisioningAccount(ctx, account, limits)
+				assertCreationLimitRefusal(t, ctx, repo, err, account, communities.CreationLimitAccountWeekly, 2)
+			}
+		})
+	}
+}
+
+// TestCommunityRepository_WeeklyWindowIsExactly168Hours covers the length of
+// the per-account window: 168 hours of elapsed time, not seven calendar days in
+// the session time zone, which are an hour shorter across a spring-forward
+// change. The session time zone is a POSIX rule built from the database clock
+// so that a spring-forward change always falls three to four days before now,
+// whatever the date the test runs on.
+func TestCommunityRepository_WeeklyWindowIsExactly168Hours(t *testing.T) {
+	t.Parallel()
+	const creator = "did:plc:dstcreator"
+	db := testkit.DB(t)
+	repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+	ctx := context.Background()
+
+	var databaseNow time.Time
+	if err := db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
+		t.Fatalf("read the database clock: %v", err)
+	}
+	// Standard time UTC+0, daylight time UTC+1. Daylight time starts at 00:00
+	// on the UTC day three days ago (zero-based day of year, leap days
+	// counted) and ends 180 days later, far outside the window.
+	springForwardDay := databaseNow.UTC().AddDate(0, 0, -3).YearDay() - 1
+	timeZone := fmt.Sprintf("AAA0BBB,%d/0,%d/0", springForwardDay, (springForwardDay+180)%365)
+	var databaseName string
+	if err := db.QueryRowContext(ctx, `SELECT current_database()`).Scan(&databaseName); err != nil {
+		t.Fatalf("read the database name: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`ALTER DATABASE %q SET TimeZone = '%s'`, databaseName, timeZone)); err != nil {
+		t.Fatalf("set the database time zone: %v", err)
+	}
+	// Drop pooled connections so every later connection starts with the
+	// database's time zone.
+	db.SetMaxIdleConns(0)
+	var calendarWeekSeconds float64
+	if err := db.QueryRowContext(ctx,
+		`WITH clock AS (SELECT clock_timestamp() AS now)
+		 SELECT extract(epoch FROM now - (now - interval '7 days')) FROM clock`).Scan(&calendarWeekSeconds); err != nil {
+		t.Fatalf("measure a calendar week: %v", err)
+	}
+	if calendarWeekSeconds != 167*3600 {
+		t.Fatalf("fixture: with session time zone %q seven calendar days should be 167 hours, got %v seconds", timeZone, calendarWeekSeconds)
+	}
+
+	seedCreationLimitRows(t, ctx, db, repo, []creationLimitRow{
+		{id: "dst-c", createdBy: creator, community: true, age: "167 hours 40 minutes"},
+		{id: "dst-p", createdBy: creator, age: "167 hours 20 minutes"},
+		{id: "dst-old", createdBy: creator, age: "168 hours 30 minutes"},
+	})
+
+	got, err := repo.ListRecentCommunityCreateTimes(ctx, creator, creationLimitThisHost)
+	if err != nil {
+		t.Fatalf("ListRecentCommunityCreateTimes: %v", err)
+	}
+	want := []time.Time{
+		storedCreatedAt(t, ctx, db, countedCreate{id: "dst-c", community: true}),
+		storedCreatedAt(t, ctx, db, countedCreate{id: "dst-p"}),
+	}
+	if !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Errorf("ListRecentCommunityCreateTimes = %v (%d times), want %v (%d times)", got, len(got), want, len(want))
+	}
+
+	limits := communities.CreationLimits{PerAccountPerWeek: 2, InstancePerHour: 1000}
+	account := newProvisioningAccount("dst-next", creator, creationLimitThisHost)
+	err = repo.ReserveProvisioningAccount(ctx, account, limits)
+	assertCreationLimitRefusal(t, ctx, repo, err, account, communities.CreationLimitAccountWeekly, 2)
+}
+
 // TestCommunityRepository_ReserveProvisioningAccount_InstanceHourly covers the
 // instance-wide limit: every creator's local communities and pending
 // provisioning rows from the last hour count; older rows and communities

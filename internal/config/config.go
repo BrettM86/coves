@@ -1276,7 +1276,7 @@ func (c *Config) loadInstance() error {
 	if communityCreation == "" {
 		communityCreation = communities.CreationInstanceAdmins
 	}
-	creationLimitPerAccount, err := intVar("COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK", 3)
+	creationLimitPerAccount, err := intVar("COMMUNITY_CREATION_LIMIT_PER_ACCOUNT_WEEK", 4)
 	if err != nil {
 		return err
 	}

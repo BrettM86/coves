@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"Coves/internal/core/communities"
 )
@@ -66,6 +67,10 @@ type fakeCommunityRepo struct {
 	// reserveErr, when set, is what every ReserveProvisioningAccount call
 	// answers, as a repository whose creation limits are reached.
 	reserveErr error
+
+	// recentCreateTimes is what ListRecentCommunityCreateTimes answers for a
+	// creator DID.
+	recentCreateTimes map[string][]time.Time
 
 	calls []repoCall
 }
@@ -499,6 +504,18 @@ func (f *fakeCommunityRepo) ReserveProvisioningAccount(ctx context.Context, acco
 		return f.reserveErr
 	}
 	return f.SaveProvisioningAccount(ctx, account)
+}
+
+// ListRecentCommunityCreateTimes records the creator and host it was handed,
+// answers err when set, and otherwise the creator's recentCreateTimes.
+func (f *fakeCommunityRepo) ListRecentCommunityCreateTimes(_ context.Context, creatorDID, hostedByDID string) ([]time.Time, error) {
+	f.record("ListRecentCommunityCreateTimes", creatorDID, hostedByDID)
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time{}, f.recentCreateTimes[creatorDID]...), nil
 }
 
 // GetProvisioningAccountByHandle answers from the accounts saved by the service

@@ -120,6 +120,10 @@ func (m *subscribeTestService) GetMembership(ctx context.Context, userDID, commu
 	return nil, nil
 }
 
+func (*subscribeTestService) CreationAllowance(context.Context, string) (communities.CreationAllowance, error) {
+	return communities.CreationAllowance{}, nil
+}
+
 func (m *subscribeTestService) ListCommunityMembers(ctx context.Context, communityIdentifier string, limit, offset int) ([]*communities.Membership, error) {
 	return nil, nil
 }

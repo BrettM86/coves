@@ -115,6 +115,10 @@ func (s *repositoryBackedService) GetMembership(context.Context, string, string)
 	return nil, fmt.Errorf("repositoryBackedService: GetMembership is not part of the viewer-state seam")
 }
 
+func (*repositoryBackedService) CreationAllowance(context.Context, string) (communities.CreationAllowance, error) {
+	return communities.CreationAllowance{}, nil
+}
+
 func (s *repositoryBackedService) ListCommunityMembers(context.Context, string, int, int) ([]*communities.Membership, error) {
 	return nil, fmt.Errorf("repositoryBackedService: ListCommunityMembers is not part of the viewer-state seam")
 }

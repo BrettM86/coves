@@ -50,6 +50,7 @@ func RegisterCommunityRoutes(r chi.Router, service communities.Service, repo com
 	searchHandler := community.NewSearchHandler(service, repo)
 	subscribeHandler := community.NewSubscribeHandler(service)
 	blockHandler := community.NewBlockHandler(service)
+	creationAllowanceHandler := community.NewGetCreationAllowanceHandler(service, creation, admins)
 
 	// Query endpoints (GET) - public access, optional auth for viewer state
 	// social.coves.community.get - get a single community by identifier
@@ -93,6 +94,9 @@ func RegisterCommunityRoutes(r chi.Router, service communities.Service, repo com
 
 	// social.coves.community.getBlockedCommunities - list the authenticated user's community blocks
 	r.With(authMiddleware.RequireAuth).Get("/xrpc/social.coves.community.getBlockedCommunities", blockHandler.HandleGetBlocked)
+
+	// social.coves.community.getCreationAllowance - the authenticated user's own community creation allowance
+	r.With(authMiddleware.RequireAuth).Get("/xrpc/social.coves.community.getCreationAllowance", creationAllowanceHandler.HandleGetCreationAllowance)
 
 	// TODO: Add delete handler when implemented
 	// r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.community.delete", deleteHandler.HandleDelete)

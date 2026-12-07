@@ -226,6 +226,8 @@ var declaredRoutes = []declaredRoute{
 	// the caller's DID, not because the records are secret: each is public in the
 	// user's repo, but there is no public form of "my blocks".
 	{http.MethodGet, "/xrpc/social.coves.community.getBlockedCommunities", authRequired, 0, false},
+	// The viewer's own creation allowance, so it needs the viewer.
+	{http.MethodGet, "/xrpc/social.coves.community.getCreationAllowance", authRequired, 0, false},
 
 	// RegisterPostRoutes — social.coves.community.post.*
 	// The three writes take DualAuthMiddleware in production (OAuth users OR

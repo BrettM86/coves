@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // CreationLimitCode names which community creation limit refused a create.
@@ -16,6 +17,10 @@ const (
 	// CreationLimitInstanceHourly is the instance-wide limit over a rolling hour.
 	CreationLimitInstanceHourly CreationLimitCode = "instance-hourly"
 )
+
+// creationLimitWindow is the rolling window the per-account limit counts over.
+// It must equal the interval in the postgres recentCommunityCreatesSQL.
+const creationLimitWindow = 168 * time.Hour
 
 // CreationLimitError is returned when a community create is refused by a
 // creation limit.
@@ -88,4 +93,43 @@ func (s *communityService) saveNewProvisioningAccount(ctx context.Context, accou
 			"limit_code", string(limitErr.Code), "limit", limitErr.Limit, "creator_did", account.CreatedByDID)
 	}
 	return err
+}
+
+// CreationAllowance is how many community creations an account has left under
+// the per-account limit. When Limited is false the limit does not apply and the
+// other fields are zero. NextAvailableAt is when one more create becomes
+// available, and is nil when the account has no creates in the window.
+type CreationAllowance struct {
+	Limited         bool
+	Limit           int
+	Remaining       int
+	NextAvailableAt *time.Time
+}
+
+// CreationAllowance reports the viewer's community creation allowance from the
+// same creates the per-account limit counts. An instance admin, or any viewer
+// on an instance with no per-account limit, gets a zero CreationAllowance
+// (Limited false).
+func (s *communityService) CreationAllowance(ctx context.Context, viewerDID string) (CreationAllowance, error) {
+	limit := s.creationLimits.PerAccountPerWeek
+	exempt := s.creationLimitExemption != nil && s.creationLimitExemption.IsInstanceAdmin(viewerDID)
+	if exempt || limit <= 0 {
+		return CreationAllowance{}, nil
+	}
+
+	createTimes, err := s.repo.ListRecentCommunityCreateTimes(ctx, viewerDID, s.instanceDID)
+	if err != nil {
+		return CreationAllowance{}, fmt.Errorf("failed to read recent community creates: %w", err)
+	}
+
+	count := len(createTimes)
+	allowance := CreationAllowance{Limited: true, Limit: limit, Remaining: max(0, limit-count)}
+	if count > 0 {
+		// Under the limit, the next create frees up when the oldest leaves
+		// the window. At or over it, when enough of the oldest have left to
+		// bring the count one below the limit.
+		next := createTimes[max(0, count-limit)].Add(creationLimitWindow)
+		allowance.NextAvailableAt = &next
+	}
+	return allowance, nil
 }

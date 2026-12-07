@@ -22,6 +22,32 @@ const pqUniqueViolation = "23505"
 // all.
 const communityCreationLimitLockKeySQL = "hashtext('community-creation-limits')"
 
+// recentCommunityCreatesSQL is the WITH clause both the creation-limit
+// reservation and the creation allowance count from, so the two count the
+// same creates. recent holds every community create on this instance in the
+// 168 hours before $3 (hours, not days, so a daylight-saving change in the
+// session time zone cannot stretch the window); communities.creationLimitWindow
+// must match it, since the allowance computes nextAvailableAt from it: hosted communities ($2) and provisioning rows whose community has not
+// finished. Only communities with stored credentials count: hosted_by_did and
+// created_at come from records anyone can publish. Provisioning rows are
+// always this instance's own, so they carry no host filter.
+const recentCommunityCreatesSQL = `
+		WITH recent AS (
+			SELECT created_by_did, created_at
+			FROM communities
+			WHERE hosted_by_did = $2
+			  AND pds_refresh_token_encrypted IS NOT NULL
+			  AND created_at > $3::timestamptz - interval '168 hours'
+			UNION ALL
+			SELECT p.created_by_did, p.created_at
+			FROM community_provisioning_accounts p
+			WHERE p.created_at > $3::timestamptz - interval '168 hours'
+			  AND NOT EXISTS (
+				SELECT 1 FROM communities c
+				WHERE c.handle = p.handle AND c.pds_refresh_token_encrypted IS NOT NULL
+			  )
+		)`
+
 // ReserveProvisioningAccount saves a provisioning account like
 // SaveProvisioningAccount, unless the creator has created limits.PerAccountPerWeek
 // communities in the last 7 days or the instance limits.InstancePerHour in the
@@ -45,26 +71,8 @@ func (r *postgresCommunityRepo) ReserveProvisioningAccount(ctx context.Context, 
 		return fmt.Errorf("failed to read the database clock: %w", err)
 	}
 
-	// Only communities with stored credentials count: hosted_by_did and
-	// created_at come from records anyone can publish. Provisioning rows are
-	// always this instance's own.
 	var createdByAccount, createdOnInstance int
-	err = tx.QueryRowContext(ctx, `
-		WITH recent AS (
-			SELECT created_by_did, created_at
-			FROM communities
-			WHERE hosted_by_did = $2
-			  AND pds_refresh_token_encrypted IS NOT NULL
-			  AND created_at > $3::timestamptz - interval '7 days'
-			UNION ALL
-			SELECT p.created_by_did, p.created_at
-			FROM community_provisioning_accounts p
-			WHERE p.created_at > $3::timestamptz - interval '7 days'
-			  AND NOT EXISTS (
-				SELECT 1 FROM communities c
-				WHERE c.handle = p.handle AND c.pds_refresh_token_encrypted IS NOT NULL
-			  )
-		)
+	err = tx.QueryRowContext(ctx, recentCommunityCreatesSQL+`
 		SELECT
 			count(*) FILTER (WHERE created_by_did = $1),
 			count(*) FILTER (WHERE created_at > $3::timestamptz - interval '1 hour')
@@ -221,4 +229,37 @@ func (r *postgresCommunityRepo) AttachHostedCredentials(ctx context.Context, com
 		return communities.ErrCommunityNotFound
 	}
 	return communities.ErrCommunityCredentialsConflict
+}
+
+// ListRecentCommunityCreateTimes returns, ascending, the created_at of every
+// create ReserveProvisioningAccount counts against creatorDID on the instance
+// hostedByDID, over the 7 days before the database clock. It takes no lock, so
+// it is a snapshot a concurrent reservation may change.
+func (r *postgresCommunityRepo) ListRecentCommunityCreateTimes(ctx context.Context, creatorDID, hostedByDID string) ([]time.Time, error) {
+	var now time.Time
+	if err := r.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return nil, fmt.Errorf("failed to read the database clock: %w", err)
+	}
+	rows, err := r.db.QueryContext(ctx, recentCommunityCreatesSQL+`
+		SELECT created_at FROM recent
+		WHERE created_by_did = $1
+		ORDER BY created_at`,
+		creatorDID, hostedByDID, now)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list recent community creates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	createTimes := []time.Time{}
+	for rows.Next() {
+		var createdAt time.Time
+		if err := rows.Scan(&createdAt); err != nil {
+			return nil, fmt.Errorf("failed to scan recent community create: %w", err)
+		}
+		createTimes = append(createTimes, createdAt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list recent community creates: %w", err)
+	}
+	return createTimes, nil
 }

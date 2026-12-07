@@ -17,7 +17,8 @@ func TestLoadCommunityCreationLimits(t *testing.T) {
 		perInstance string
 		want        communities.CreationLimits
 	}{
-		{name: "defaults", want: communities.CreationLimits{PerAccountPerWeek: 3, InstancePerHour: 100}},
+		{name: "defaults", want: communities.CreationLimits{PerAccountPerWeek: 4, InstancePerHour: 100}},
+		{name: "per-account limit set to 2", perAccount: "2", want: communities.CreationLimits{PerAccountPerWeek: 2, InstancePerHour: 100}},
 		{name: "configured limits", perAccount: "7", perInstance: "41", want: communities.CreationLimits{PerAccountPerWeek: 7, InstancePerHour: 41}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -63,5 +64,5 @@ func TestClearEnvForTestClearsCommunityCreationLimits(t *testing.T) {
 	t.Setenv("IS_DEV_ENV", "true")
 	cfg, err := Load()
 	require.NoError(t, err)
-	assert.Equal(t, communities.CreationLimits{PerAccountPerWeek: 3, InstancePerHour: 100}, cfg.Instance.CommunityCreationLimits)
+	assert.Equal(t, communities.CreationLimits{PerAccountPerWeek: 4, InstancePerHour: 100}, cfg.Instance.CommunityCreationLimits)
 }

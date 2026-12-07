@@ -2,6 +2,7 @@ package communities
 
 import (
 	"context"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 )
@@ -48,6 +49,8 @@ type Repository interface {
 	// checked before the instance limit, so a create over both is refused
 	// with the per-account code.
 	ReserveProvisioningAccount(ctx context.Context, account *ProvisioningAccount, limits CreationLimits) error
+	// ListRecentCommunityCreateTimes returns, ascending, the times of the creates the per-account limit counts against creatorDID.
+	ListRecentCommunityCreateTimes(ctx context.Context, creatorDID, hostedByDID string) ([]time.Time, error)
 	GetProvisioningAccountByHandle(ctx context.Context, handle string) (*ProvisioningAccount, error)
 	DeleteProvisioningAccount(ctx context.Context, handle string) error
 	// AttachHostedCredentials stores credentials on an existing credential-less
@@ -135,4 +138,7 @@ type Service interface {
 
 	// Direct repository access (for post service)
 	GetByDID(ctx context.Context, did string) (*Community, error)
+
+	// CreationAllowance reports how many communities viewerDID may still create under the per-account limit.
+	CreationAllowance(ctx context.Context, viewerDID string) (CreationAllowance, error)
 }

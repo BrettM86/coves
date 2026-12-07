@@ -2880,6 +2880,10 @@ func (*mockCommunityRepo) ReserveProvisioningAccount(context.Context, *communiti
 	return nil
 }
 
+func (*mockCommunityRepo) ListRecentCommunityCreateTimes(context.Context, string, string) ([]time.Time, error) {
+	return nil, nil
+}
+
 func (*mockCommunityRepo) GetProvisioningAccountByHandle(context.Context, string) (*communities.ProvisioningAccount, error) {
 	return nil, communities.ErrProvisioningAccountNotFound
 }

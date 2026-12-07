@@ -27,6 +27,14 @@ import (
 type mockCommunityService struct {
 	createFunc    func(ctx context.Context, req communities.CreateCommunityRequest) (*communities.Community, error)
 	subscribeFunc func(ctx context.Context, session *oauth.ClientSessionData, communityIdentifier string, contentVisibility int, favorite *bool) (*communities.Subscription, error)
+	allowanceFunc func(ctx context.Context, viewerDID string) (communities.CreationAllowance, error)
+}
+
+func (m *mockCommunityService) CreationAllowance(ctx context.Context, viewerDID string) (communities.CreationAllowance, error) {
+	if m.allowanceFunc != nil {
+		return m.allowanceFunc(ctx, viewerDID)
+	}
+	return communities.CreationAllowance{}, nil
 }
 
 func (m *mockCommunityService) CreateCommunity(ctx context.Context, req communities.CreateCommunityRequest) (*communities.Community, error) {

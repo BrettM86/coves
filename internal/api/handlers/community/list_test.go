@@ -80,6 +80,10 @@ func (m *listTestService) GetMembership(ctx context.Context, userDID, communityI
 	return nil, nil
 }
 
+func (*listTestService) CreationAllowance(context.Context, string) (communities.CreationAllowance, error) {
+	return communities.CreationAllowance{}, nil
+}
+
 func (m *listTestService) ListCommunityMembers(ctx context.Context, communityIdentifier string, limit, offset int) ([]*communities.Membership, error) {
 	return nil, nil
 }
@@ -716,6 +720,10 @@ func (*listTestRepo) SaveProvisioningAccount(context.Context, *communities.Provi
 
 func (*listTestRepo) ReserveProvisioningAccount(context.Context, *communities.ProvisioningAccount, communities.CreationLimits) error {
 	return nil
+}
+
+func (*listTestRepo) ListRecentCommunityCreateTimes(context.Context, string, string) ([]time.Time, error) {
+	return nil, nil
 }
 
 func (*listTestRepo) GetProvisioningAccountByHandle(context.Context, string) (*communities.ProvisioningAccount, error) {

@@ -102,6 +102,10 @@ func (m *blockTestService) GetMembership(ctx context.Context, userDID, community
 	return nil, nil
 }
 
+func (*blockTestService) CreationAllowance(context.Context, string) (communities.CreationAllowance, error) {
+	return communities.CreationAllowance{}, nil
+}
+
 func (m *blockTestService) ListCommunityMembers(ctx context.Context, communityIdentifier string, limit, offset int) ([]*communities.Membership, error) {
 	return nil, nil
 }
