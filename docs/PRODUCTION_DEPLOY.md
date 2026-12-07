@@ -275,10 +275,10 @@ A text question in a policy with an image-only question may also set `"textScope
 
 Neither value is asked on a split post's image requests. A comment is never split: each of its requests, with or without images, carries its text and asks the `"postsAndComments"` questions. The AppView refuses to start when a `textScope` is any other value (an empty string, `null`, a boolean or a number included), when the question is also `imageOnly` or `requiresImage`, or when the policy has no image-only question. The error names the policy version and the question key. Adding or changing a `textScope` changes what a version asks, so give the policy a new `version`.
 
-A text-scoped question has its own key, stored and thresholded separately from the image-only question it accompanies. For example, a policy with an image-only `sexual_minors` and a `textScope` question `sexual_minors_text` can alert on each at its own threshold:
+A text-scoped question has its own key, stored and thresholded separately from the image-only question it accompanies. For example, a policy with an image-only `sexual_minors` and a `textScope` question `sexual_minors_text` can alert on each at its own threshold (example values; production thresholds are set in the private `/opt/coves/.env`):
 
 ```
-CLASSIFIER_SCORE_ALERTS=sexual_minors:0.25,sexual_minors_text:0.4
+CLASSIFIER_SCORE_ALERTS=sexual_minors:0.5,sexual_minors_text:0.5
 ```
 
 The keys are checked against the loaded policy at startup, and each alert message names the question key that met its threshold. Cost: one more question on the text request (text model) of each post with images, and with `"postsAndComments"` also on every request of each text-only post and comment. When the policy already has another question for the text request, the number of requests does not change; a policy whose split text request had nothing to ask gains one text request per post with images.
