@@ -159,9 +159,26 @@ func TestHandleLogoutSessionLifecycle(t *testing.T) {
 // captureLogs routes the default slog logger into a buffer for the test.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
+	return captureLogsAtLevel(t, slog.LevelInfo)
+}
+
+// captureLogsAtLevel is captureLogs with records at level and above kept.
+func captureLogsAtLevel(t *testing.T, level slog.Level) *bytes.Buffer {
+	t.Helper()
 	var logged bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: level})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logged
+}
+
+// captureProductionLogsAtLevel is captureLogsAtLevel behind the production
+// NewOAuthLogHandler filter, so assertions see only what production keeps.
+func captureProductionLogsAtLevel(t *testing.T, level slog.Level) *bytes.Buffer {
+	t.Helper()
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(NewOAuthLogHandler(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: level}))))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	return &logged
 }

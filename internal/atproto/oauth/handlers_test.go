@@ -152,8 +152,8 @@ func TestHandleMobileLogin(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "invalid redirect_uri")
 	})
 
-	t.Run("valid mobile redirect_uri (Universal Link)", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/oauth/mobile/login?handle=user.bsky.social&redirect_uri=https://coves.social/app/oauth/callback", nil)
+	t.Run("valid mobile redirect_uri (custom scheme)", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/oauth/mobile/login?handle=user.bsky.social&redirect_uri=social.coves:/callback", nil)
 		rec := httptest.NewRecorder()
 
 		handler.HandleMobileLogin(rec, req)
@@ -184,11 +184,11 @@ func TestIsMobileRedirectURI(t *testing.T) {
 	}{
 		// Custom scheme per atproto spec (reverse domain of coves.social)
 		{"social.coves:/callback", true},
-		{"social.coves://callback", true},
-		{"social.coves:/oauth/callback", true},
-		{"social.coves://oauth/callback", true},
-		// Universal Link - allowed (strongest security)
-		{"https://coves.social/app/oauth/callback", true},
+		// Former variants and the removed https callback - no longer allowed
+		{"social.coves://callback", false},
+		{"social.coves:/oauth/callback", false},
+		{"social.coves://oauth/callback", false},
+		{"https://coves.social/app/oauth/callback", false},
 		// Wrong custom schemes - not reverse-domain of coves.social
 		{"coves-app://oauth/callback", false},
 		{"coves://oauth/callback", false},

@@ -154,8 +154,18 @@ func (f *signInFlow) run(ctx context.Context, handle, password string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if err := f.loadAuthorizePage(ctx, authorizeURL); err != nil {
+	callback, err := f.authorize(ctx, authorizeURL, handle, password)
+	if err != nil {
 		return "", err
+	}
+	return f.completeCallback(ctx, callback)
+}
+
+// authorize loads the PDS authorize page, signs in and consents there, and
+// returns the parameters the provider sends to the AppView's callback.
+func (f *signInFlow) authorize(ctx context.Context, authorizeURL, handle, password string) (url.Values, error) {
+	if err := f.loadAuthorizePage(ctx, authorizeURL); err != nil {
+		return nil, err
 	}
 
 	var signIn struct {
@@ -164,18 +174,18 @@ func (f *signInFlow) run(ctx context.Context, handle, password string) (string, 
 		} `json:"account"`
 		EphemeralToken string `json:"ephemeralToken"`
 	}
-	err = f.callProviderAPI(ctx, "sign-in", map[string]any{
+	err := f.callProviderAPI(ctx, "sign-in", map[string]any{
 		"locale":   "en",
 		"username": handle,
 		"password": password,
 		"remember": false,
 	}, "", &signIn)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	f.remember(signIn.EphemeralToken)
 	if signIn.Account.DID == "" || signIn.EphemeralToken == "" {
-		return "", errors.New("pds sign-in: response carried no account.did or no ephemeralToken")
+		return nil, errors.New("pds sign-in: response carried no account.did or no ephemeralToken")
 	}
 
 	// Consent answers with the URL the provider would send the browser to. It
@@ -185,26 +195,26 @@ func (f *signInFlow) run(ctx context.Context, handle, password string) (string, 
 		URL string `json:"url"`
 	}
 	if err := f.callProviderAPI(ctx, "consent", map[string]any{"did": signIn.Account.DID}, signIn.EphemeralToken, &consent); err != nil {
-		return "", err
+		return nil, err
 	}
 	authorization, err := url.Parse(consent.URL)
 	if err != nil || consent.URL == "" {
-		return "", errors.New("pds consent: response carried no parseable redirect url")
+		return nil, errors.New("pds consent: response carried no parseable redirect url")
 	}
 	query := authorization.Query()
 	f.remember(query.Get("code"), query.Get("state"))
 	if code := query.Get("error"); code != "" {
-		return "", fmt.Errorf("pds consent: authorization refused with %s", sanitizeOAuthError(code))
+		return nil, fmt.Errorf("pds consent: authorization refused with %s", sanitizeOAuthError(code))
 	}
 	callback := url.Values{}
 	for _, name := range []string{"code", "state", "iss"} {
 		if query.Get(name) == "" {
-			return "", fmt.Errorf("pds consent: redirect url carried no %s", name)
+			return nil, fmt.Errorf("pds consent: redirect url carried no %s", name)
 		}
 		callback.Set(name, query.Get(name))
 	}
 
-	return f.completeCallback(ctx, callback)
+	return callback, nil
 }
 
 // startLogin requests /oauth/login and returns the PDS authorize URL it
@@ -351,6 +361,18 @@ func (f *signInFlow) completeCallback(ctx context.Context, params url.Values) (s
 // callback share a rate limiter keyed on it. The body is drained and closed;
 // callers read only the status, Location and cookies.
 func (f *signInFlow) appViewRequest(ctx context.Context, step, target string) (*http.Response, error) {
+	resp, err := f.appViewOpen(ctx, step, target)
+	if err != nil {
+		return nil, err
+	}
+	drainAndClose(resp)
+	return resp, nil
+}
+
+// appViewOpen is appViewRequest without the drain: the caller owns the body
+// and must close it. A rate-limited answer is closed here and returned as an
+// error.
+func (f *signInFlow) appViewOpen(ctx context.Context, step, target string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: building request failed", step)
@@ -364,11 +386,11 @@ func (f *signInFlow) appViewRequest(ctx context.Context, step, target string) (*
 	if err != nil {
 		return nil, err
 	}
-	drainAndClose(resp)
 	for _, cookie := range resp.Cookies() {
 		f.remember(cookie.Value)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
+		drainAndClose(resp)
 		return nil, fmt.Errorf("%s: HTTP 429, rate limited by the AppView's OAuth login limiter "+
 			"(10 per minute per client IP; each sign-in spends two or three)", step)
 	}

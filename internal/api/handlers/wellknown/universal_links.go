@@ -43,12 +43,9 @@ func HandleAppleAppSiteAssociation(w http.ResponseWriter, r *http.Request) {
 			"details": []map[string]interface{}{
 				{
 					"appID": appleAppID,
-					// Paths that trigger Universal Links when opened in Safari/other apps
-					// These URLs will open the app instead of the browser
-					"paths": []string{
-						"/app/oauth/callback",   // Primary Universal Link OAuth callback
-						"/app/oauth/callback/*", // Catch-all for query params
-					},
+					// No paths: OAuth returns to the app through the custom
+					// scheme (social.coves:/callback), not a Universal Link.
+					"paths": []string{},
 				},
 			},
 		},

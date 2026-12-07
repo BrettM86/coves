@@ -2,6 +2,10 @@ package oauth
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -172,11 +177,12 @@ type UserIndexer interface {
 type OAuthHandler struct {
 	client              *OAuthClient
 	store               oauth.ClientAuthStore
-	mobileStore         MobileOAuthStore   // For server-side CSRF validation
-	userIndexer         UserIndexer        // For indexing users after OAuth login
-	devResolver         *DevHandleResolver // For dev mode: resolve handles via local PDS
-	devAuthResolver     *DevAuthResolver   // For dev mode: bypass HTTPS validation for localhost OAuth
-	allowedRedirectURIs map[string]bool    // Combined allowlist for mobile + external OAuth clients
+	mobileStore         MobileOAuthStore    // For server-side CSRF validation
+	mobileCodeStore     MobileAuthCodeStore // For one-time mobile authorization codes
+	userIndexer         UserIndexer         // For indexing users after OAuth login
+	devResolver         *DevHandleResolver  // For dev mode: resolve handles via local PDS
+	devAuthResolver     *DevAuthResolver    // For dev mode: bypass HTTPS validation for localhost OAuth
+	allowedRedirectURIs map[string]bool     // Combined allowlist for mobile + external OAuth clients
 	// ensureProfileRecord writes the signed-in user's Coves profile record
 	// after the login's identity has been indexed; nil when not configured.
 	ensureProfileRecord func(ctx context.Context, did, sessionID string)
@@ -262,6 +268,9 @@ func NewOAuthHandler(client *OAuthClient, store oauth.ClientAuthStore, opts ...O
 	// Check if the store implements MobileOAuthStore for server-side CSRF
 	if mobileStore, ok := store.(MobileOAuthStore); ok {
 		handler.mobileStore = mobileStore
+	}
+	if codeStore, ok := store.(MobileAuthCodeStore); ok {
+		handler.mobileCodeStore = codeStore
 	}
 
 	// In dev mode, create resolvers for local PDS/PLC
@@ -472,6 +481,24 @@ func (h *OAuthHandler) HandleMobileLogin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// A login carrying any of the challenge parameters is a challenge flow and
+	// must carry all three, well formed. It never falls back to legacy token
+	// delivery; a login with none of them is a legacy flow.
+	// r.URL.Query() silently drops pairs it cannot parse, which would turn a
+	// challenge login into a legacy one; a malformed query is rejected instead,
+	// without a state since none of it can be trusted.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		slog.Warn("mobile login rejected: malformed query")
+		redirectMobileLoginError(w, r, mobileRedirectURI, "invalid_request", "")
+		return
+	}
+	codeChallenge, appState, challengeOK := parseMobileChallengeParameters(query)
+	if !challengeOK {
+		redirectMobileLoginError(w, r, mobileRedirectURI, "invalid_request", appState)
+		return
+	}
+
 	// SECURITY: Verify store is properly configured for mobile OAuth
 	// A plain PostgresOAuthStore implements MobileOAuthStore (has Save/GetMobileOAuthData),
 	// but without the MobileAwareStoreWrapper, SaveMobileOAuthData is never called during
@@ -497,8 +524,10 @@ func (h *OAuthHandler) HandleMobileLogin(w http.ResponseWriter, r *http.Request)
 	// This is necessary because PAR redirects don't include the state in the URL,
 	// so we can't extract it after the login start returns.
 	mobileCtx := ContextWithMobileFlowData(ctx, MobileOAuthData{
-		CSRFToken:   csrfToken,
-		RedirectURI: mobileRedirectURI,
+		CSRFToken:     csrfToken,
+		RedirectURI:   mobileRedirectURI,
+		CodeChallenge: codeChallenge,
+		AppState:      appState,
 	})
 
 	var redirectURL string
@@ -925,7 +954,7 @@ handleVerificationPassed:
 
 		// All security checks passed - proceed with mobile flow
 		// Mobile flow: seal the session and redirect to deep link
-		h.handleMobileCallback(w, r, sessData, mobileRedirect.Value, csrfCookie.Value, verifiedHandle)
+		h.handleMobileCallback(w, r, sessData, serverMobileData, mobileRedirect.Value, verifiedHandle)
 		return
 	}
 
@@ -1091,6 +1120,9 @@ func (h *OAuthHandler) redirectMobileError(w http.ResponseWriter, r *http.Reques
 	if errDesc != "" {
 		errorURL += "&error_description=" + url.QueryEscape(errDesc)
 	}
+	if serverMobileData.AppState != "" {
+		errorURL += "&state=" + url.QueryEscape(serverMobileData.AppState)
+	}
 
 	slog.Info("redirecting OAuth error to mobile app",
 		"code", errCode, "scheme", extractScheme(redirectURI))
@@ -1099,9 +1131,10 @@ func (h *OAuthHandler) redirectMobileError(w http.ResponseWriter, r *http.Reques
 }
 
 // handleMobileCallback handles the mobile OAuth callback flow.
-// This handles both mobile deep links (custom schemes like social.coves://) and
-// Universal Links (https:// URLs verified via .well-known).
-func (h *OAuthHandler) handleMobileCallback(w http.ResponseWriter, r *http.Request, sessData *oauth.ClientSessionData, mobileRedirectURIEncoded, csrfToken, verifiedHandle string) {
+// The redirect URI must be on the allowlist, which holds only the custom
+// scheme (social.coves:/callback), so every mobile callback renders the
+// intermediate page that opens the app.
+func (h *OAuthHandler) handleMobileCallback(w http.ResponseWriter, r *http.Request, sessData *oauth.ClientSessionData, serverMobileData *MobileOAuthData, mobileRedirectURIEncoded, verifiedHandle string) {
 	// Decode the redirect URI
 	redirectURI, err := url.QueryUnescape(mobileRedirectURIEncoded)
 	if err != nil {
@@ -1118,6 +1151,22 @@ func (h *OAuthHandler) handleMobileCallback(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Get account handle for convenience
+	// Use the already-verified handle if available (important for dev mode where LookupDID returns "handle.invalid")
+	handle := verifiedHandle
+	if handle == "" {
+		if ident, err := h.client.ClientApp.Dir.LookupDID(r.Context(), sessData.AccountDID); err == nil {
+			handle = ident.Handle.String()
+		}
+	}
+
+	// Challenge flow: deliver a one-time code the app redeems with its
+	// verifier, never the sealed token itself.
+	if serverMobileData != nil && serverMobileData.CodeChallenge != "" {
+		h.issueMobileAuthCode(w, r, sessData, serverMobileData, redirectURI, handle)
+		return
+	}
+
 	// Seal the session data
 	sealedToken, err := h.client.SealSession(
 		sessData.AccountDID.String(),
@@ -1128,15 +1177,6 @@ func (h *OAuthHandler) handleMobileCallback(w http.ResponseWriter, r *http.Reque
 		slog.Error("failed to seal session data", "error", err)
 		http.Error(w, "failed to create session token", http.StatusInternalServerError)
 		return
-	}
-
-	// Get account handle for convenience
-	// Use the already-verified handle if available (important for dev mode where LookupDID returns "handle.invalid")
-	handle := verifiedHandle
-	if handle == "" {
-		if ident, err := h.client.ClientApp.Dir.LookupDID(r.Context(), sessData.AccountDID); err == nil {
-			handle = ident.Handle.String()
-		}
 	}
 
 	// Clear all mobile/external cookies to prevent reuse (defense in depth)
@@ -1153,23 +1193,126 @@ func (h *OAuthHandler) handleMobileCallback(w http.ResponseWriter, r *http.Reque
 		callbackURL += "&handle=" + url.QueryEscape(handle)
 	}
 
-	// Determine redirect type based on scheme
-	parsedURI, parseErr := url.Parse(redirectURI)
-	isWebClient := parseErr == nil && (parsedURI.Scheme == "http" || parsedURI.Scheme == "https")
+	// Serve intermediate page that redirects to the app via the custom scheme.
+	// This prevents the browser from showing a stale PDS page after the custom scheme redirect
+	slog.Info("redirecting to mobile app", "did", sessData.AccountDID, "handle", handle)
+	renderMobileCallbackPage(w, r, callbackURL, handle)
+}
 
-	if isWebClient {
-		// HTTPS Universal Links or web clients get a direct HTTP redirect.
-		// The OS intercepts Universal Links and opens the app; no intermediate page needed.
-		slog.Info("redirecting via HTTP", "did", sessData.AccountDID, "handle", handle, "host", parsedURI.Host)
-		http.Redirect(w, r, callbackURL, http.StatusFound)
+// mobileAuthCodeTTL is how long a one-time mobile authorization code can be redeemed.
+const mobileAuthCodeTTL = 120 * time.Second
+
+var (
+	// mobileCodeChallengePattern matches an S256 challenge: 43 base64url characters.
+	mobileCodeChallengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+	// mobileAppStatePattern matches the app's state: 16-128 URL-safe unreserved characters.
+	mobileAppStatePattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{16,128}$`)
+)
+
+// parseMobileChallengeParameters reads code_challenge, code_challenge_method
+// and state from a mobile login query. With none of them present it returns
+// ok with empty values (legacy flow). With any present (even empty), all three
+// must be valid; otherwise ok is false. appState is returned whenever the state
+// itself is valid, so a rejection can echo it.
+func parseMobileChallengeParameters(query url.Values) (codeChallenge, appState string, ok bool) {
+	if !query.Has("code_challenge") && !query.Has("code_challenge_method") && !query.Has("state") {
+		return "", "", true
+	}
+	codeChallenge = query.Get("code_challenge")
+	method := query.Get("code_challenge_method")
+	state := query.Get("state")
+
+	challengeValid := mobileCodeChallengePattern.MatchString(codeChallenge)
+	methodValid := method == "S256"
+	stateValid := mobileAppStatePattern.MatchString(state)
+	if stateValid {
+		appState = state
+	}
+	// One message per invalid parameter: the production log filter keeps
+	// message literals but drops attributes.
+	if !challengeValid {
+		slog.Warn("mobile login rejected: code_challenge invalid")
+	}
+	if !methodValid {
+		slog.Warn("mobile login rejected: code_challenge_method invalid")
+	}
+	if !stateValid {
+		slog.Warn("mobile login rejected: state invalid")
+	}
+	if !challengeValid || !methodValid || !stateValid {
+		return "", appState, false
+	}
+	return codeChallenge, appState, true
+}
+
+// redirectMobileLoginError sends a login rejection to the allowlisted mobile
+// redirect URI, echoing appState when it is non-empty.
+func redirectMobileLoginError(w http.ResponseWriter, r *http.Request, redirectURI, errCode, appState string) {
+	errorURL := redirectURI + "?error=" + url.QueryEscape(errCode)
+	if appState != "" {
+		errorURL += "&state=" + url.QueryEscape(appState)
+	}
+	http.Redirect(w, r, errorURL, http.StatusFound)
+}
+
+// generateMobileAuthCode returns a one-time code (32 random bytes, base64url
+// without padding) and the lowercase hex SHA-256 of it that is stored.
+func generateMobileAuthCode() (code, codeHash string, err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	code = base64.RawURLEncoding.EncodeToString(raw)
+	return code, hashMobileAuthCode(code), nil
+}
+
+// hashMobileAuthCode returns the lowercase hex SHA-256 of a mobile code.
+func hashMobileAuthCode(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
+}
+
+// issueMobileAuthCode stores a one-time code for the session and renders the
+// page that opens the app with the code and the app's state. When the code
+// cannot be stored, the session is deleted and the app gets server_error.
+func (h *OAuthHandler) issueMobileAuthCode(w http.ResponseWriter, r *http.Request, sessData *oauth.ClientSessionData, serverMobileData *MobileOAuthData, redirectURI, handle string) {
+	ctx := r.Context()
+	err := errMobileAuthCodeStoreUnavailable
+	var code, codeHash string
+	if h.mobileCodeStore != nil {
+		code, codeHash, err = generateMobileAuthCode()
+		if err == nil {
+			err = h.mobileCodeStore.SaveMobileAuthCode(ctx, codeHash, MobileAuthCode{
+				DID:           sessData.AccountDID.String(),
+				SessionID:     sessData.SessionID,
+				Handle:        handle,
+				CodeChallenge: serverMobileData.CodeChallenge,
+				ExpiresAt:     time.Now().Add(mobileAuthCodeTTL),
+			})
+		}
+	}
+	if err != nil {
+		slog.Error("failed to issue mobile authorization code", "did", sessData.AccountDID, "error", err)
+		if deleteErr := h.store.DeleteSession(context.WithoutCancel(ctx), sessData.AccountDID, sessData.SessionID); deleteErr != nil {
+			slog.Error("failed to delete OAuth session after mobile code failure",
+				"did", sessData.AccountDID, "error", deleteErr)
+		}
+		if !h.redirectMobileError(w, r, serverMobileData, "server_error", "Sign-in could not be completed") {
+			clearMobileCookies(w)
+			http.Error(w, "failed to complete sign-in", http.StatusInternalServerError)
+		}
 		return
 	}
 
-	// Mobile app with custom scheme (e.g., social.coves://)
-	// Serve intermediate page that redirects to the app
-	// This prevents the browser from showing a stale PDS page after the custom scheme redirect
-	slog.Info("redirecting to mobile app", "did", sessData.AccountDID, "handle", handle)
+	clearMobileCookies(w)
+	callbackURL := redirectURI + "?code=" + url.QueryEscape(code) + "&state=" + url.QueryEscape(serverMobileData.AppState)
+	slog.Info("redirecting to mobile app with authorization code", "did", sessData.AccountDID, "handle", handle)
+	renderMobileCallbackPage(w, r, callbackURL, handle)
+}
 
+// renderMobileCallbackPage serves the intermediate page that opens the app at
+// deepLink, falling back to a direct redirect when the template fails.
+func renderMobileCallbackPage(w http.ResponseWriter, r *http.Request, deepLink, handle string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 
@@ -1177,14 +1320,14 @@ func (h *OAuthHandler) handleMobileCallback(w http.ResponseWriter, r *http.Reque
 		DeepLink string
 		Handle   string
 	}{
-		DeepLink: callbackURL,
+		DeepLink: deepLink,
 		Handle:   handle,
 	}
 
 	if err := mobileCallbackTemplate.Execute(w, data); err != nil {
 		slog.Error("failed to render mobile callback template", "error", err)
 		// Fallback to direct redirect if template fails
-		http.Redirect(w, r, callbackURL, http.StatusFound)
+		http.Redirect(w, r, deepLink, http.StatusFound)
 	}
 }
 
@@ -1425,24 +1568,6 @@ func (h *OAuthHandler) HandleProtectedResourceMetadata(w http.ResponseWriter, r 
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
-}
-
-// HandleMobileDeepLinkFallback handles requests to /app/oauth/callback when
-// Universal Links fail to intercept the redirect.
-//
-// If this handler is reached, it means the mobile app did NOT intercept the
-// Universal Link redirect. The OAuth flow succeeded server-side, but the
-// credentials couldn't be delivered to the app.
-func (h *OAuthHandler) HandleMobileDeepLinkFallback(w http.ResponseWriter, r *http.Request) {
-	// Log the failure for debugging
-	slog.Warn("Universal Link not intercepted - mobile app did not handle redirect",
-		"path", r.URL.Path,
-		"has_token", r.URL.Query().Get("token") != "",
-		"has_did", r.URL.Query().Get("did") != "",
-	)
-
-	http.Error(w, "Universal Link not intercepted: The mobile app should have opened this URL. "+
-		"Check that Universal Links (iOS) or App Links (Android) are properly configured.", http.StatusBadRequest)
 }
 
 // scopesContain checks if a required scope is present in the granted scopes list.

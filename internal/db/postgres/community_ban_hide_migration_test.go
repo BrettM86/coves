@@ -28,6 +28,7 @@ func TestMigration069PreservesExistingRowsAndInitializesBanHistory(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
+	require.EqualValues(t, 115, testkit.MigrateDownOne(t, db, 115), "115 (mobile OAuth codes) must be rolled back first")
 	require.EqualValues(t, 114, testkit.MigrateDownOne(t, db, 114), "114 (user verifications) must be rolled back first")
 	require.EqualValues(t, 113, testkit.MigrateDownOne(t, db, 113), "113 (signup email tickets) must be rolled back first")
 	require.EqualValues(t, 112, testkit.MigrateDownOne(t, db, 112),

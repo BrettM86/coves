@@ -129,8 +129,8 @@ func TestOAuth_SessionFixationAttackPrevention(t *testing.T) {
 		require.NoError(t, err)
 
 		// Create request with BOTH mobile_redirect_uri AND valid binding
-		// Use Universal Link URI that's in the allowlist
-		legitRedirectURI := "https://coves.social/app/oauth/callback"
+		// Use the allowlisted mobile redirect URI
+		legitRedirectURI := "social.coves:/callback"
 		csrfToken := "valid-csrf-token-for-mobile"
 		req := httptest.NewRequest("GET", "/oauth/callback?code=test&state=test&iss="+testPDSURL(), nil)
 
@@ -207,7 +207,7 @@ func TestOAuth_SessionFixationAttackPrevention(t *testing.T) {
 
 		// Use binding from a DIFFERENT CSRF token and URI (attacker's attempt to forge)
 		// Even if attacker knows the redirect URI, they don't know the user's CSRF token
-		wrongBinding := generateMobileRedirectBindingForTest("different-csrf", "https://coves.social/app/oauth/callback")
+		wrongBinding := generateMobileRedirectBindingForTest("different-csrf", "social.coves:/callback")
 		req.AddCookie(&http.Cookie{
 			Name:  "mobile_redirect_binding",
 			Value: wrongBinding,
@@ -253,7 +253,7 @@ func TestOAuth_SessionFixationAttackPrevention(t *testing.T) {
 		// 5. hash(B + X) != hash(A + X), so attack is detected
 
 		originalCSRF := "original-csrf-token-set-at-login"
-		redirectURI := "https://coves.social/app/oauth/callback"
+		redirectURI := "social.coves:/callback"
 		// Binding was created with original CSRF token
 		originalBinding := generateMobileRedirectBindingForTest(originalCSRF, redirectURI)
 

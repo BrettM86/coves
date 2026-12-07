@@ -3,6 +3,7 @@ package oauth
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func TestHandleCallback_CSRFValidation(t *testing.T) {
 		req := httptest.NewRequest("GET", "/oauth/callback?code=test&state=test", nil)
 		req.AddCookie(&http.Cookie{
 			Name:  "mobile_redirect_uri",
-			Value: "https%3A%2F%2Fcoves.social%2Fapp%2Foauth%2Fcallback",
+			Value: "social.coves%3A%2Fcallback",
 		})
 		// Missing: oauth_csrf cookie
 
@@ -102,7 +103,7 @@ func TestHandleCallback_CSRFValidation(t *testing.T) {
 		req := httptest.NewRequest("GET", "/oauth/callback?code=test&state=test", nil)
 		req.AddCookie(&http.Cookie{
 			Name:  "mobile_redirect_uri",
-			Value: "https%3A%2F%2Fcoves.social%2Fapp%2Foauth%2Fcallback",
+			Value: "social.coves%3A%2Fcallback",
 		})
 		req.AddCookie(&http.Cookie{
 			Name:  "oauth_csrf",
@@ -125,8 +126,8 @@ func TestGenerateMobileRedirectBinding(t *testing.T) {
 		redirectURI string
 	}{
 		{
-			name:        "Universal Link",
-			redirectURI: "https://coves.social/app/oauth/callback",
+			name:        "mobile custom scheme",
+			redirectURI: "social.coves:/callback",
 		},
 		{
 			name:        "different path",
@@ -151,12 +152,12 @@ func TestGenerateMobileRedirectBinding(t *testing.T) {
 	}
 
 	// Different URIs should produce different bindings
-	binding1 := generateMobileRedirectBinding(csrfToken, "https://coves.social/app/oauth/callback")
+	binding1 := generateMobileRedirectBinding(csrfToken, "social.coves:/callback")
 	binding2 := generateMobileRedirectBinding(csrfToken, "https://coves.social/different/path")
 	assert.NotEqual(t, binding1, binding2, "different URIs should produce different bindings")
 
 	// Different CSRF tokens should produce different bindings
-	binding3 := generateMobileRedirectBinding("different-csrf-token", "https://coves.social/app/oauth/callback")
+	binding3 := generateMobileRedirectBinding("different-csrf-token", "social.coves:/callback")
 	assert.NotEqual(t, binding1, binding3, "different CSRF tokens should produce different bindings")
 }
 
@@ -164,7 +165,7 @@ func TestGenerateMobileRedirectBinding(t *testing.T) {
 // Now validates both CSRF token and redirect URI together (double-submit pattern)
 func TestValidateMobileRedirectBinding(t *testing.T) {
 	csrfToken := "test-csrf-token-for-validation"
-	redirectURI := "https://coves.social/app/oauth/callback"
+	redirectURI := "social.coves:/callback"
 	validBinding := generateMobileRedirectBinding(csrfToken, redirectURI)
 
 	tests := []struct {
@@ -239,7 +240,7 @@ func TestSessionFixationAttackPrevention(t *testing.T) {
 
 	// Later, user's legitimate mobile login
 	userCSRF := "user-csrf-token"
-	userRedirectURI := "https://coves.social/app/oauth/callback"
+	userRedirectURI := "social.coves:/callback"
 	userBinding := generateMobileRedirectBinding(userCSRF, userRedirectURI)
 
 	// The attacker's binding should NOT validate for the user's redirect URI
@@ -265,7 +266,7 @@ func TestCSRFTokenValidation(t *testing.T) {
 
 	t.Run("CSRF token value must match", func(t *testing.T) {
 		originalCSRF := "original-csrf-token-from-login"
-		redirectURI := "https://coves.social/app/oauth/callback"
+		redirectURI := "social.coves:/callback"
 		binding := generateMobileRedirectBinding(originalCSRF, redirectURI)
 
 		// Original CSRF token should validate
@@ -280,7 +281,7 @@ func TestCSRFTokenValidation(t *testing.T) {
 
 	t.Run("attacker cannot forge binding without CSRF token", func(t *testing.T) {
 		// Attacker knows the redirect URI but not the CSRF token
-		redirectURI := "https://coves.social/app/oauth/callback"
+		redirectURI := "social.coves:/callback"
 		victimCSRF := "victim-secret-csrf-token"
 		victimBinding := generateMobileRedirectBinding(victimCSRF, redirectURI)
 
@@ -349,20 +350,6 @@ func TestConstantTimeCompare(t *testing.T) {
 
 // TestBuildAllowedRedirectURIs tests the mobile redirect URI allowlist builder
 func TestBuildAllowedRedirectURIs(t *testing.T) {
-	t.Run("includes all base mobile URIs", func(t *testing.T) {
-		allowed := BuildAllowedRedirectURIs()
-
-		// All base mobile URIs should be included
-		assert.True(t, allowed["social.coves:/callback"], "should include social.coves:/callback")
-		assert.True(t, allowed["social.coves://callback"], "should include social.coves://callback")
-		assert.True(t, allowed["social.coves:/oauth/callback"], "should include social.coves:/oauth/callback")
-		assert.True(t, allowed["social.coves://oauth/callback"], "should include social.coves://oauth/callback")
-		assert.True(t, allowed["https://coves.social/app/oauth/callback"], "should include Universal Link")
-
-		// Should have exactly 5 base mobile URIs
-		assert.Len(t, allowed, 5, "should have exactly 5 base mobile URIs")
-	})
-
 	t.Run("rejects URIs not in allowlist", func(t *testing.T) {
 		allowed := BuildAllowedRedirectURIs()
 
@@ -416,10 +403,6 @@ func TestOAuthHandler_isAllowedRedirectURI(t *testing.T) {
 		// Base mobile URIs should be accepted
 		baseMobileURIs := []string{
 			"social.coves:/callback",
-			"social.coves://callback",
-			"social.coves:/oauth/callback",
-			"social.coves://oauth/callback",
-			"https://coves.social/app/oauth/callback",
 		}
 
 		for _, uri := range baseMobileURIs {
@@ -433,16 +416,20 @@ func TestOAuthHandler_isAllowedRedirectURI(t *testing.T) {
 
 		// These URIs should be rejected
 		rejectedURIs := []string{
-			viteDevRedirectURI,                // Localhost (use Vite proxy instead)
-			loopbackHostRedirectURI,           // Localhost
-			"http://evil.com/callback",        // Evil domain
-			"https://example.com/oauth",       // Random HTTPS
-			"https://coves.social/wrong/path", // Right domain, wrong path
-			"evil://steal",                    // Evil custom scheme
-			"coves-app://callback",            // Old/wrong custom scheme
-			"coves://oauth/callback",          // Wrong custom scheme (not reverse-domain)
-			"",                                // Empty
-			"not-a-uri",                       // Invalid URI
+			"https://coves.social/app/oauth/callback", // Removed https callback
+			"social.coves://callback",                 // Removed custom-scheme variant
+			"social.coves:/oauth/callback",            // Removed custom-scheme variant
+			"social.coves://oauth/callback",           // Removed custom-scheme variant
+			viteDevRedirectURI,                        // Localhost (use Vite proxy instead)
+			loopbackHostRedirectURI,                   // Localhost
+			"http://evil.com/callback",                // Evil domain
+			"https://example.com/oauth",               // Random HTTPS
+			"https://coves.social/wrong/path",         // Right domain, wrong path
+			"evil://steal",                            // Evil custom scheme
+			"coves-app://callback",                    // Old/wrong custom scheme
+			"coves://oauth/callback",                  // Wrong custom scheme (not reverse-domain)
+			"",                                        // Empty
+			"not-a-uri",                               // Invalid URI
 		}
 
 		for _, uri := range rejectedURIs {
@@ -455,11 +442,11 @@ func TestOAuthHandler_isAllowedRedirectURI(t *testing.T) {
 // TestHandleMobileLogin_MobileURIs tests that HandleMobileLogin properly
 // accepts/rejects mobile redirect URIs. (severity 9/10)
 func TestHandleMobileLogin_MobileURIs(t *testing.T) {
-	t.Run("accepts mobile Universal Link", func(t *testing.T) {
+	t.Run("accepts mobile custom scheme", func(t *testing.T) {
 		handler := createTestOAuthHandler(t)
 
 		req := httptest.NewRequest(http.MethodGet,
-			"/oauth/mobile/login?handle=test.user&redirect_uri=https://coves.social/app/oauth/callback", nil)
+			"/oauth/mobile/login?handle=test.user&redirect_uri=social.coves:/callback", nil)
 		rec := httptest.NewRecorder()
 
 		handler.HandleMobileLogin(rec, req)
@@ -467,7 +454,7 @@ func TestHandleMobileLogin_MobileURIs(t *testing.T) {
 		// Should NOT get "invalid redirect_uri" error
 		body := rec.Body.String()
 		assert.NotContains(t, body, "invalid redirect_uri",
-			"mobile Universal Link should be accepted")
+			"mobile custom scheme should be accepted")
 	})
 
 	t.Run("rejects localhost URI", func(t *testing.T) {
@@ -509,8 +496,8 @@ func TestMobileURIs_OnlyMobileAllowed(t *testing.T) {
 		// Mobile URIs should work
 		assert.True(t, handler.isAllowedRedirectURI("social.coves:/callback"),
 			"mobile custom scheme should work")
-		assert.True(t, handler.isAllowedRedirectURI("https://coves.social/app/oauth/callback"),
-			"mobile Universal Link should work")
+		assert.False(t, handler.isAllowedRedirectURI("https://coves.social/app/oauth/callback"),
+			"removed https callback should be rejected")
 
 		// Localhost URIs should NOT work (use Vite proxy for dev)
 		assert.False(t, handler.isAllowedRedirectURI(viteDevRedirectURI),
@@ -518,6 +505,47 @@ func TestMobileURIs_OnlyMobileAllowed(t *testing.T) {
 		assert.False(t, handler.isAllowedRedirectURI(loopbackIPRedirectURI),
 			"127.0.0.1 should be rejected")
 	})
+}
+
+// TestHandleMobileLogin_RedirectAllowlist pins the mobile redirect allowlist
+// to exactly social.coves:/callback. The fixture can complete a mobile login
+// start (the social.coves:/callback row reaches the authorization server), so
+// every 400 below is the allowlist's answer, not a broken fixture.
+func TestHandleMobileLogin_RedirectAllowlist(t *testing.T) {
+	assert.Equal(t, map[string]bool{"social.coves:/callback": true}, BuildAllowedRedirectURIs())
+
+	cases := []struct {
+		redirectURI string
+		wantStatus  int
+	}{
+		{"https://coves.social/app/oauth/callback", http.StatusBadRequest},
+		{"social.coves://callback", http.StatusBadRequest},
+		{"social.coves:/oauth/callback", http.StatusBadRequest},
+		{"social.coves://oauth/callback", http.StatusBadRequest},
+		{"social.coves:/callback", http.StatusFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.redirectURI, func(t *testing.T) {
+			fixture := newScopeLoginFixture(t)
+			fixture.AddAccount("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "alice.example.com", "https://pds.example.net")
+			rec := httptest.NewRecorder()
+			fixture.Handler.HandleMobileLogin(rec, httptest.NewRequest(http.MethodGet,
+				"/oauth/mobile/login?"+url.Values{"handle": {"alice.example.com"}, "redirect_uri": {tc.redirectURI}}.Encode(), nil))
+
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			if tc.wantStatus == http.StatusBadRequest {
+				assert.Empty(t, rec.Header().Get("Location"))
+				assert.Empty(t, fixture.PARScopes(), "a rejected redirect_uri must not reach the authorization server")
+				return
+			}
+			location, err := url.Parse(rec.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, "https", location.Scheme)
+			assert.Equal(t, "example.com", location.Host)
+			assert.Equal(t, "/authorize", location.Path)
+			assert.Equal(t, "urn:ietf:params:oauth:request_uri:test", location.Query().Get("request_uri"))
+		})
+	}
 }
 
 // TestIsSafeLocalPath pins the validation shared by the two post-login redirect

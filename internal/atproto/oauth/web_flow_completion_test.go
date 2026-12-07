@@ -2,13 +2,16 @@ package oauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"testing"
 
+	indigooauth "github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +40,15 @@ func (d *completionDirectory) LookupDID(ctx context.Context, did syntax.DID) (*i
 // with all HTTP traffic confined to the in-process TLS listener.
 func newCompletionHandler(t *testing.T) (*OAuthHandler, *webFlowRecordingStore, *completionDirectory, *string) {
 	t.Helper()
+	store := &webFlowRecordingStore{fakeMobileAuthStore: newFakeMobileAuthStore(), bindings: make(map[string]WebOAuthData)}
+	client, directory, registeredCallback := newCompletionClient(t, NewMobileAwareStoreWrapper(store))
+	return NewOAuthHandler(client, store), store, directory, registeredCallback
+}
+
+// newCompletionClient builds the provider fixture's OAuth client over
+// clientStore, so integration tests can run the same flow on Postgres.
+func newCompletionClient(t *testing.T, clientStore indigooauth.ClientAuthStore) (*OAuthClient, *completionDirectory, *string) {
+	t.Helper()
 	server, _ := newOAuthFlowServer(t)
 	original := server.Config.Handler
 	registeredCallback := ""
@@ -59,8 +71,7 @@ func newCompletionHandler(t *testing.T) (*OAuthHandler, *webFlowRecordingStore, 
 			original.ServeHTTP(w, r)
 		}
 	})
-	store := &webFlowRecordingStore{fakeMobileAuthStore: newFakeMobileAuthStore(), bindings: make(map[string]WebOAuthData)}
-	client, err := NewOAuthClient(guardTestConfig("https://plc.example.invalid", true), NewMobileAwareStoreWrapper(store), resolvesTo(t, "127.0.0.1")) // coves:allow-host-literal: in-process TLS fixture
+	client, err := NewOAuthClient(guardTestConfig("https://plc.example.invalid", true), clientStore, resolvesTo(t, "127.0.0.1")) // coves:allow-host-literal: in-process TLS fixture
 	require.NoError(t, err)
 	routeGuardedClientToTLSServer(t, client.ClientApp.Resolver.Client, server)
 	routeGuardedClientToTLSServer(t, client.ClientApp.Client, server)
@@ -68,7 +79,7 @@ func newCompletionHandler(t *testing.T) (*OAuthHandler, *webFlowRecordingStore, 
 	directory.Insert(identity.Identity{DID: syntax.DID(completionDID), Handle: syntax.Handle("alice.example.invalid"), Services: map[string]identity.ServiceEndpoint{"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: "https://example.com"}}})
 	wrapped := &completionDirectory{Directory: directory}
 	client.ClientApp.Dir = wrapped
-	return NewOAuthHandler(client, store), store, wrapped, &registeredCallback
+	return client, wrapped, &registeredCallback
 }
 
 func completeLogin(t *testing.T, handler *OAuthHandler, state string, cookies []*http.Cookie) *httptest.ResponseRecorder {
@@ -147,8 +158,7 @@ func TestWebOAuth_MobileFallbackCannotMintUnboundWebSession(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			handler, store, _, _ := newCompletionHandler(t)
 			handler = NewOAuthHandler(handler.client, NewMobileAwareStoreWrapper(store))
-			const redirect = "https://mobile.example.invalid/app/oauth/callback"
-			handler.allowedRedirectURIs[redirect] = true
+			const redirect = "social.coves:/callback"
 			started := httptest.NewRecorder()
 			handler.HandleMobileLogin(started, httptest.NewRequest(http.MethodGet, "/oauth/mobile/login?"+url.Values{"handle": {"https://example.com"}, "redirect_uri": {redirect}}.Encode(), nil))
 			require.Equal(t, http.StatusFound, started.Code, started.Body.String())
@@ -190,16 +200,31 @@ func TestWebOAuth_MobileFallbackCannotMintUnboundWebSession(t *testing.T) {
 				assertWebLoginError(t, response, "invalid_request", "/")
 				return
 			}
-			require.Equal(t, http.StatusFound, response.Code, response.Body.String())
-			target, err := url.Parse(response.Header().Get("Location"))
-			require.NoError(t, err)
-			assert.Equal(t, "mobile.example.invalid", target.Host)
-			assert.Equal(t, "/app/oauth/callback", target.Path)
 			if scenario == "provider denied" {
+				require.Equal(t, http.StatusFound, response.Code, response.Body.String())
+				target, err := url.Parse(response.Header().Get("Location"))
+				require.NoError(t, err)
+				assert.Equal(t, "social.coves", target.Scheme)
+				assert.Equal(t, "/callback", target.Path)
 				assert.Equal(t, "access_denied", target.Query().Get("error"))
 				assert.Empty(t, target.Query().Get("token"))
 				return
 			}
+			// A successful mobile completion answers with the intermediate
+			// page that carries the deep link, never a direct redirect.
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Empty(t, response.Header().Get("Location"))
+			assert.Equal(t, "text/html; charset=utf-8", response.Header().Get("Content-Type"))
+			deepLinkScript := regexp.MustCompile(`window\.location\.href = ("[^"]*");`).FindStringSubmatch(response.Body.String())
+			require.Len(t, deepLinkScript, 2, response.Body.String())
+			var deepLink string
+			require.NoError(t, json.Unmarshal([]byte(deepLinkScript[1]), &deepLink))
+			target, err := url.Parse(deepLink)
+			require.NoError(t, err)
+			assert.Equal(t, "social.coves", target.Scheme)
+			assert.Equal(t, "/callback", target.Path)
+			assert.Equal(t, completionDID, target.Query().Get("did"))
+			assert.Equal(t, state, target.Query().Get("session_id"))
 			unsealed, err := handler.client.UnsealSession(target.Query().Get("token"))
 			require.NoError(t, err)
 			assert.Equal(t, state, unsealed.SessionID)

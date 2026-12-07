@@ -89,8 +89,7 @@ func TestWebOAuth_BindingCookieScopedToOAuthPathOnSetAndExpire(t *testing.T) {
 func TestWebOAuth_UnboundWebCompletionWarnsAndDeletesPersistedSession(t *testing.T) {
 	handler, store, _, _ := newCompletionHandler(t)
 	handler = NewOAuthHandler(handler.client, NewMobileAwareStoreWrapper(store))
-	const redirect = "https://mobile.example.invalid/app/oauth/callback"
-	handler.allowedRedirectURIs[redirect] = true
+	const redirect = "social.coves:/callback"
 	started := httptest.NewRecorder()
 	handler.HandleMobileLogin(started, httptest.NewRequest(http.MethodGet, "/oauth/mobile/login?"+url.Values{"handle": {"https://example.com"}, "redirect_uri": {redirect}}.Encode(), nil))
 	require.Equal(t, http.StatusFound, started.Code, started.Body.String())

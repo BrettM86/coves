@@ -279,7 +279,9 @@ func (r *DevAuthResolver) StartDevAuthFlow(ctx context.Context, client *OAuthCli
 	info.AccountDID = &accountDID
 
 	// Persist auth request info
-	client.ClientApp.Store.SaveAuthRequestInfo(ctx, *info)
+	if err := client.ClientApp.Store.SaveAuthRequestInfo(ctx, *info); err != nil {
+		return "", fmt.Errorf("failed to save auth request: %w", err)
+	}
 
 	// Build redirect URL
 	params := url.Values{}

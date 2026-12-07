@@ -106,10 +106,13 @@ func runGuarded(ctx context.Context, name string, timeout time.Duration, work fu
 type expiredRecordCleaner interface {
 	CleanupExpiredSessions(ctx context.Context) (int64, error)
 	CleanupExpiredAuthRequests(ctx context.Context) (int64, error)
+	CleanupExpiredMobileCodes(ctx context.Context) (int64, error)
 }
 
-// startOAuthCleanupJob purges expired OAuth sessions and abandoned
-// authorization requests on an interval, so neither table grows without bound.
+// startOAuthCleanupJob purges expired OAuth sessions, abandoned authorization
+// requests, and expired unredeemed mobile auth codes (with the sessions they
+// name) on an interval, so none of those tables grows without bound. Each
+// sweep runs regardless of whether the others fail.
 //
 // The cleaner is resolved once, by the caller, rather than re-derived inside
 // every cycle: the previous shape returned early on a nil store with no log,
@@ -126,10 +129,15 @@ func startOAuthCleanupJob(ctx context.Context, wg *sync.WaitGroup, cleaner expir
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("failed to clean up expired OAuth auth requests", "error", err)
 		}
-		if sessions > 0 || requests > 0 {
+		mobileCodes, err := cleaner.CleanupExpiredMobileCodes(ctx)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("failed to clean up expired mobile auth codes", "error", err)
+		}
+		if sessions > 0 || requests > 0 || mobileCodes > 0 {
 			slog.Info("OAuth cleanup completed",
 				"expired_sessions_removed", sessions,
 				"expired_auth_requests_removed", requests,
+				"expired_mobile_codes_removed", mobileCodes,
 			)
 		}
 	})

@@ -48,18 +48,60 @@ type fakeMobileAuthStore struct {
 	mu        sync.Mutex
 	rows      map[string]*MobileOAuthData
 	lookupErr error
+	// codes holds saved one-time mobile codes by code hash; attemptedCodeHashes
+	// records every hash passed to SaveMobileAuthCode, including failed saves.
+	codes               map[string]MobileAuthCode
+	attemptedCodeHashes []string
+	codeSaveErr         error
+	// codeConsumeErr, when set, fails ConsumeMobileAuthCode as a database
+	// fault would.
+	codeConsumeErr error
 }
 
 var (
 	_ oauth.ClientAuthStore = (*fakeMobileAuthStore)(nil)
 	_ MobileOAuthStore      = (*fakeMobileAuthStore)(nil)
+	_ MobileAuthCodeStore   = (*fakeMobileAuthStore)(nil)
 )
 
 func newFakeMobileAuthStore() *fakeMobileAuthStore {
 	return &fakeMobileAuthStore{
 		ClientAuthStore: oauth.NewMemStore(),
 		rows:            make(map[string]*MobileOAuthData),
+		codes:           make(map[string]MobileAuthCode),
 	}
+}
+
+func (s *fakeMobileAuthStore) SaveMobileAuthCode(_ context.Context, codeHash string, code MobileAuthCode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attemptedCodeHashes = append(s.attemptedCodeHashes, codeHash)
+	if s.codeSaveErr != nil {
+		return s.codeSaveErr
+	}
+	s.codes[codeHash] = code
+	return nil
+}
+
+func (s *fakeMobileAuthStore) ConsumeMobileAuthCode(_ context.Context, codeHash string) (*MobileAuthCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codeConsumeErr != nil {
+		return nil, s.codeConsumeErr
+	}
+	code, ok := s.codes[codeHash]
+	if !ok {
+		return nil, ErrMobileAuthCodeNotFound
+	}
+	delete(s.codes, codeHash)
+	return &code, nil
+}
+
+// savedCodeCount reports how many one-time mobile codes the store holds.
+func (s *fakeMobileAuthStore) savedCodeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.codes)
 }
 
 func (s *fakeMobileAuthStore) SaveMobileOAuthData(_ context.Context, state string, data MobileOAuthData) error {
@@ -151,8 +193,8 @@ func assertMobileCookiesUntouched(t *testing.T, rec *httptest.ResponseRecorder) 
 // HandleCallback end-to-end via httptest.
 func TestHandleCallback_AuthServerErrorRedirects(t *testing.T) {
 	const (
-		// One of the allowlisted social.coves variants (see baseMobileRedirectURIs).
-		mobileURI = "social.coves://oauth/callback"
+		// The one allowlisted mobile redirect URI (see baseMobileRedirectURIs).
+		mobileURI = "social.coves:/callback"
 		csrfToken = "test-csrf-token-value-1234567890"
 	)
 
@@ -364,7 +406,7 @@ func TestHandleCallback_AuthServerErrorRedirects(t *testing.T) {
 // exchange, and that store has no row for the state used here.
 func TestHandleCallback_ProcessCallbackFailureRedirects(t *testing.T) {
 	const (
-		mobileURI = "social.coves://oauth/callback"
+		mobileURI = "social.coves:/callback"
 		csrfToken = "test-csrf-token-value-1234567890"
 	)
 
@@ -512,7 +554,7 @@ func TestWebErrorRedirect(t *testing.T) {
 // never clear cookies.
 func TestRedirectMobileError_Unit(t *testing.T) {
 	const (
-		mobileURI = "social.coves://oauth/callback"
+		mobileURI = "social.coves:/callback"
 		csrfToken = "test-csrf-token-value-1234567890"
 	)
 

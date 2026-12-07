@@ -385,16 +385,16 @@ var declaredRoutes = []declaredRoute{
 	{http.MethodGet, "/oauth-client-metadata.json", authNone, 0, false},
 	{http.MethodGet, "/oauth-client-keys.json", authNone, 0, false},
 	{http.MethodGet, "/.well-known/oauth-protected-resource", authNone, 0, false},
-	// login, mobile login, callback and the deep-link fallback SHARE one
-	// limiter, so 10 is the combined budget over all four. That is the
-	// credential-stuffing bound, and it is why they are declared with the same
-	// number rather than 10 each.
+	// login, mobile login and callback SHARE one limiter, so 10 is the
+	// combined budget over all three. That is the credential-stuffing bound,
+	// and it is why they are declared with the same number rather than 10 each.
 	{http.MethodGet, "/oauth/login", authNone, 10, false},
 	{http.MethodGet, "/oauth/mobile/login", authNone, 10, false},
 	{http.MethodGet, "/oauth/callback", authNone, 10, false},
-	{http.MethodGet, "/app/oauth/callback", authNone, 10, false},
 	{http.MethodPost, "/oauth/logout", authNone, 10, false},
 	{http.MethodPost, "/oauth/refresh", authNone, 20, false},
+	// The mobile code exchange has its own 20/min limiter, not the refresh one.
+	{http.MethodPost, "/oauth/mobile/token", authNone, 20, false},
 
 	// RegisterWellKnownRoutes — RFC 8615 mobile deep-linking manifests. Both
 	// MUST be publicly readable at these exact paths or iOS and Android refuse
@@ -1042,6 +1042,8 @@ func TestRoutes_UnknownNSIDIs404(t *testing.T) {
 		"/xrpc/social.coves.actor.notAnEndpoint",
 		"/xrpc/app.bsky.feed.getTimeline",
 		"/definitely/not/a/route",
+		// The removed https mobile sign-in callback.
+		"/app/oauth/callback",
 	} {
 		rec := httptest.NewRecorder()
 		router.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

@@ -591,8 +591,104 @@ func (s *PostgresOAuthStore) UpdateHandleByDID(ctx context.Context, did, newHand
 
 // MobileOAuthData holds mobile-specific OAuth flow data
 type MobileOAuthData struct {
-	CSRFToken   string
-	RedirectURI string
+	CSRFToken     string
+	RedirectURI   string
+	CodeChallenge string
+	AppState      string
+}
+
+// MobileAuthCode is the row a one-time mobile authorization code names.
+type MobileAuthCode struct {
+	DID, SessionID, Handle, CodeChallenge string
+	ExpiresAt                             time.Time
+}
+
+// ErrMobileAuthCodeNotFound is returned when no row exists for a code hash.
+var ErrMobileAuthCodeNotFound = errors.New("mobile auth code not found")
+
+// MobileAuthCodeStore stores one-time mobile authorization codes by hash.
+type MobileAuthCodeStore interface {
+	SaveMobileAuthCode(ctx context.Context, codeHash string, code MobileAuthCode) error
+	// ConsumeMobileAuthCode deletes and returns the row; ErrMobileAuthCodeNotFound when absent. Expiry is NOT filtered here (handler checks ExpiresAt).
+	ConsumeMobileAuthCode(ctx context.Context, codeHash string) (*MobileAuthCode, error)
+}
+
+// SaveMobileAuthCode stores a one-time mobile authorization code by its hash.
+func (s *PostgresOAuthStore) SaveMobileAuthCode(ctx context.Context, codeHash string, code MobileAuthCode) error {
+	query := `
+		INSERT INTO oauth_mobile_codes (code_hash, did, session_id, handle, code_challenge, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`
+	if _, err := s.db.ExecContext(ctx, query, codeHash, code.DID, code.SessionID, code.Handle, code.CodeChallenge, code.ExpiresAt); err != nil {
+		return fmt.Errorf("failed to save mobile auth code: %w", err)
+	}
+	return nil
+}
+
+// ConsumeMobileAuthCode deletes the code row for a hash and returns it, so a
+// code can be redeemed at most once. Expiry is checked by the caller.
+func (s *PostgresOAuthStore) ConsumeMobileAuthCode(ctx context.Context, codeHash string) (*MobileAuthCode, error) {
+	query := `
+		DELETE FROM oauth_mobile_codes
+		WHERE code_hash = $1
+		RETURNING did, session_id, handle, code_challenge, expires_at
+	`
+	var code MobileAuthCode
+	err := s.db.QueryRowContext(ctx, query, codeHash).Scan(&code.DID, &code.SessionID, &code.Handle, &code.CodeChallenge, &code.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrMobileAuthCodeNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to consume mobile auth code: %w", err)
+	}
+	return &code, nil
+}
+
+// CleanupExpiredMobileCodes deletes expired mobile auth codes and the sessions
+// they name, returning the number of code rows removed. No client ever held a
+// token for those sessions, so deleting them strands nobody. A concurrent
+// redemption is safe: both paths delete the code row atomically, so exactly
+// one of them gets it.
+func (s *PostgresOAuthStore) CleanupExpiredMobileCodes(ctx context.Context) (int64, error) {
+	const query = `
+		WITH expired_codes AS (
+			DELETE FROM oauth_mobile_codes
+			WHERE expires_at < NOW()
+			RETURNING did, session_id
+		), deleted_sessions AS (
+			DELETE FROM oauth_sessions
+			USING expired_codes
+			WHERE oauth_sessions.did = expired_codes.did
+			  AND oauth_sessions.session_id = expired_codes.session_id
+		)
+		SELECT count(*) FROM expired_codes`
+
+	var removed int64
+	if err := s.db.QueryRowContext(ctx, query).Scan(&removed); err != nil {
+		return 0, fmt.Errorf("failed to cleanup expired mobile auth codes: %w", err)
+	}
+	return removed, nil
+}
+
+// errMobileAuthCodeStoreUnavailable is returned when the wrapped store cannot hold mobile codes.
+var errMobileAuthCodeStoreUnavailable = errors.New("underlying store does not support mobile auth codes")
+
+// SaveMobileAuthCode delegates to the underlying store.
+func (w *MobileAwareStoreWrapper) SaveMobileAuthCode(ctx context.Context, codeHash string, code MobileAuthCode) error {
+	codeStore, ok := w.ClientAuthStore.(MobileAuthCodeStore)
+	if !ok {
+		return errMobileAuthCodeStoreUnavailable
+	}
+	return codeStore.SaveMobileAuthCode(ctx, codeHash, code)
+}
+
+// ConsumeMobileAuthCode delegates to the underlying store.
+func (w *MobileAwareStoreWrapper) ConsumeMobileAuthCode(ctx context.Context, codeHash string) (*MobileAuthCode, error) {
+	codeStore, ok := w.ClientAuthStore.(MobileAuthCodeStore)
+	if !ok {
+		return nil, errMobileAuthCodeStoreUnavailable
+	}
+	return codeStore.ConsumeMobileAuthCode(ctx, codeHash)
 }
 
 // mobileFlowContextKey is the context key for mobile flow data
@@ -718,11 +814,13 @@ func (w *MobileAwareStoreWrapper) UnwrapPostgresStore() *PostgresOAuthStore {
 func (s *PostgresOAuthStore) SaveMobileOAuthData(ctx context.Context, state string, data MobileOAuthData) error {
 	query := `
 		UPDATE oauth_requests
-		SET mobile_csrf_token = $2, mobile_redirect_uri = $3
+		SET mobile_csrf_token = $2, mobile_redirect_uri = $3,
+			mobile_code_challenge = $4, mobile_app_state = $5
 		WHERE state = $1
 	`
 
-	result, err := s.db.ExecContext(ctx, query, state, data.CSRFToken, data.RedirectURI)
+	result, err := s.db.ExecContext(ctx, query, state, data.CSRFToken, data.RedirectURI,
+		nullIfEmpty(data.CodeChallenge), nullIfEmpty(data.AppState))
 	if err != nil {
 		return fmt.Errorf("failed to save mobile OAuth data: %w", err)
 	}
@@ -744,13 +842,13 @@ func (s *PostgresOAuthStore) SaveMobileOAuthData(ctx context.Context, state stri
 // (retrieved by state from the OAuth response) against the cookie CSRF.
 func (s *PostgresOAuthStore) GetMobileOAuthData(ctx context.Context, state string) (*MobileOAuthData, error) {
 	query := `
-		SELECT mobile_csrf_token, mobile_redirect_uri
+		SELECT mobile_csrf_token, mobile_redirect_uri, mobile_code_challenge, mobile_app_state
 		FROM oauth_requests
 		WHERE state = $1
 	`
 
-	var csrfToken, redirectURI sql.NullString
-	err := s.db.QueryRowContext(ctx, query, state).Scan(&csrfToken, &redirectURI)
+	var csrfToken, redirectURI, codeChallenge, appState sql.NullString
+	err := s.db.QueryRowContext(ctx, query, state).Scan(&csrfToken, &redirectURI, &codeChallenge, &appState)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAuthRequestNotFound
@@ -765,7 +863,14 @@ func (s *PostgresOAuthStore) GetMobileOAuthData(ctx context.Context, state strin
 	}
 
 	return &MobileOAuthData{
-		CSRFToken:   csrfToken.String,
-		RedirectURI: redirectURI.String,
+		CSRFToken:     csrfToken.String,
+		RedirectURI:   redirectURI.String,
+		CodeChallenge: codeChallenge.String,
+		AppState:      appState.String,
 	}, nil
+}
+
+// nullIfEmpty maps an empty string to SQL NULL.
+func nullIfEmpty(value string) sql.NullString {
+	return sql.NullString{String: value, Valid: value != ""}
 }

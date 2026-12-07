@@ -180,7 +180,6 @@ coves.social {
     #                                 appview:8080 over the Docker network)
     #   /oauth/*                      web + mobile OAuth login/callback/
     #                                 logout/refresh
-    #   /app/oauth/callback           mobile deep-link fallback
     #   /oauth-client-metadata.json   OAuth client metadata + JWKS
     #   /oauth-client-keys.json
     #   /api/me                       session → viewer (RequireAuth)
@@ -204,7 +203,7 @@ coves.social {
     # a named matcher, but not every reader knows that, and the test above
     # parses this block literally.
     @appview {
-        path /xrpc/* /oauth/* /app/oauth/callback /oauth-client-metadata.json /oauth-client-keys.json /api/me /static/* /m/turnstile.html /privacy /safety/* /delete-account /delete-account/* /health /health/*
+        path /xrpc/* /oauth/* /oauth-client-metadata.json /oauth-client-keys.json /api/me /static/* /m/turnstile.html /privacy /safety/* /delete-account /delete-account/* /health /health/*
     }
     handle @appview {
         reverse_proxy appview:8080 {
