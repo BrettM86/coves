@@ -34,6 +34,10 @@ func (c *recordingPlaceholderComments) GetByURIsBatch(_ context.Context, uris []
 	return c.views, nil
 }
 
+func (c *recordingPlaceholderComments) ActiveLabelsByURIs(context.Context, []string) (map[string][]comments.ContentLabelView, error) {
+	return nil, nil
+}
+
 func TestListNotifications_PlaceholderReferences(t *testing.T) {
 	const rootURI = "at://did:plc:owner/social.coves.community.postv2/root"
 	const parentURI = "at://did:plc:owner/social.coves.community.comment/parent"

@@ -3,6 +3,7 @@ package notifications_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -42,6 +43,25 @@ type cannedComments map[string]*comments.Comment
 
 func (c cannedComments) GetByURIsBatch(context.Context, []string) (map[string]*comments.Comment, error) {
 	return c, nil
+}
+
+func (c cannedComments) ActiveLabelsByURIs(context.Context, []string) (map[string][]comments.ContentLabelView, error) {
+	return nil, nil
+}
+
+// labelledComments serves canned comments plus canned active moderator
+// labels keyed by comment URI.
+type labelledComments struct {
+	cannedComments
+	labels map[string][]comments.ContentLabelView
+	err    error
+}
+
+func (c labelledComments) ActiveLabelsByURIs(context.Context, []string) (map[string][]comments.ContentLabelView, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.labels, nil
 }
 
 func TestListNotifications_OmitsRowsWithUnavailableReferences(t *testing.T) {
@@ -223,4 +243,188 @@ func TestListNotifications_LogsOmittedRowCountsWithoutIdentifiers(t *testing.T) 
 		require.Len(t, got.Notifications, 1)
 		require.Empty(t, captured())
 	})
+}
+
+// Active moderator content labels (such as the instance's automatic "nsfw")
+// must reach the notification's reference views as moderation, beside the
+// author's self-labels, so clients can blur the preview. A reference with no
+// active labels carries no moderation field.
+func TestListNotifications_ReferencesCarryActiveModeratorLabels(t *testing.T) {
+	const rootURI = "at://did:plc:owner/social.coves.community.postv2/root"
+	const parentURI = "at://did:plc:owner/social.coves.community.comment/parent"
+	const replyURI = "at://did:plc:actor/social.coves.community.comment/reply"
+	const actorDID = "did:plc:actor"
+	const ownerDID = "did:plc:owner"
+	at := time.Date(2026, 9, 20, 9, 0, 0, 0, time.UTC)
+	errLabelLookup := errors.New("comment label lookup unavailable")
+	live := func(cid string) notifications.ListedReference {
+		return notifications.ListedReference{State: notifications.ReferenceLive, CID: cid}
+	}
+	removedByModerator := func(cid string) notifications.ListedReference {
+		return notifications.ListedReference{State: notifications.ReferenceRemovedByModerator, CID: cid}
+	}
+	instanceNSFW := &posts.ModerationView{State: "clear", ContentLabels: []posts.ContentLabelView{{
+		Value:   "nsfw",
+		Sources: []posts.ModerationSourceView{{AuthorityDID: "did:plc:instance", Scope: posts.ModerationScopeView{Kind: "instance"}}},
+	}}}
+	commentNSFW := []comments.ContentLabelView{{
+		Value:   "nsfw",
+		Sources: []comments.ModerationSourceView{{AuthorityDID: "did:plc:instance", Scope: comments.ModerationScopeView{Kind: "instance"}}},
+	}}
+	const wantNSFW = `{"state":"clear","contentLabels":[{"value":"nsfw","sources":[{"authorityDid":"did:plc:instance","scope":{"kind":"instance"}}]}]}`
+	nsfwSelfLabel := `{"values":[{"val":"nsfw"}]}`
+	// The recipient's own post, self-labelled nsfw and carrying the instance's
+	// active nsfw label, as GetViewsByURIs serves it to its author.
+	ownLabelledPost := &posts.PostView{
+		URI: rootURI, CID: "bafyroot", Author: &posts.AuthorView{DID: ownerDID},
+		Record:     map[string]interface{}{"title": "Root", "labels": posts.SelfLabels{Values: []posts.SelfLabel{{Val: "nsfw"}}}},
+		Moderation: instanceNSFW,
+	}
+	// Eleven moderator labels that sort before "nsfw", then "nsfw" last.
+	manyLabels := &posts.ModerationView{State: "clear"}
+	for _, value := range []string{"label-01", "label-02", "label-03", "label-04", "label-05", "label-06", "label-07", "label-08", "label-09", "label-10", "label-11", "nsfw"} {
+		manyLabels.ContentLabels = append(manyLabels.ContentLabels, posts.ContentLabelView{Value: value})
+	}
+	ownLabelledComment := &comments.Comment{URI: parentURI, CID: "bafyparent", Content: "Parent", CommenterDID: ownerDID, ContentLabels: &nsfwSelfLabel}
+	communityRemoval := notifications.ModerationDetail{ModeratorDID: "did:plc:moderator", CommunityDID: "did:plc:community", RemovalScope: notifications.RemovalScopeCommunity, RemovalCode: "rule"}
+	postReply := notifications.ListedNotification{
+		Reason: notifications.ReasonPostReply, ActorDID: actorDID, RootPostURI: rootURI, RootPost: live("bafyroot"),
+		SubjectURI: rootURI, Subject: live("bafyroot"), RecordURI: replyURI, Record: live("bafyreply"), RecordCreatedAt: at, SortAt: at,
+	}
+	postUpvote := notifications.ListedNotification{
+		Reason: notifications.ReasonUpvote, RootPostURI: rootURI, RootPost: live("bafyroot"),
+		SubjectURI: rootURI, Subject: live("bafyroot"), UpvoteCount: 1, RecentUpvoterDIDs: []string{"did:plc:voter"}, SortAt: at,
+	}
+	commentUpvote := notifications.ListedNotification{
+		Reason: notifications.ReasonUpvote, RootPostURI: rootURI, RootPost: live("bafyroot"),
+		SubjectURI: parentURI, Subject: live("bafyparent"), UpvoteCount: 1, RecentUpvoterDIDs: []string{"did:plc:voter"}, SortAt: at,
+	}
+	commentReply := notifications.ListedNotification{
+		Reason: notifications.ReasonCommentReply, ActorDID: actorDID, RootPostURI: rootURI, RootPost: live("bafyroot"),
+		SubjectURI: parentURI, Subject: live("bafyparent"), RecordURI: replyURI, Record: live("bafyreply"), RecordCreatedAt: at, SortAt: at,
+	}
+	removedOwnPost := notifications.ListedNotification{
+		Reason: notifications.ReasonContentRemoved, SubjectURI: rootURI, Subject: removedByModerator("bafyroot"),
+		ModerationDetail: communityRemoval, SortAt: at,
+	}
+	removedOwnComment := notifications.ListedNotification{
+		Reason: notifications.ReasonContentRemoved, RootPostURI: rootURI, RootPost: live("bafyroot"),
+		SubjectURI: parentURI, Subject: removedByModerator("bafyparent"), ModerationDetail: communityRemoval, SortAt: at,
+	}
+	restoredOwnPost := notifications.ListedNotification{
+		Reason: notifications.ReasonContentRestored, SubjectURI: rootURI, Subject: live("bafyroot"),
+		ModerationDetail: communityRemoval, SortAt: at,
+	}
+	cases := []struct {
+		name           string
+		row            notifications.ListedNotification
+		root           *posts.PostView // replaces the default unlabelled root post
+		rootModeration *posts.ModerationView
+		parent         *comments.Comment // the comment at parentURI, when the row needs one
+		parentLabels   []comments.ContentLabelView
+		replyLabels    []comments.ContentLabelView
+		labelErr       error // returned by ActiveLabelsByURIs
+		field          string
+		wantModeration string
+		wantLabels     string // the reference's served self-labels, when asserted
+		wantErr        error
+	}{
+		{
+			name: "postReply root post with active nsfw label", row: postReply, rootModeration: instanceNSFW, field: "rootPost",
+			wantModeration: wantNSFW,
+		},
+		{
+			name: "postReply record comment with active nsfw label", row: postReply, replyLabels: commentNSFW, field: "record",
+			wantModeration: wantNSFW,
+		},
+		{name: "upvote on unlabelled post has no moderation", row: postUpvote, field: "subject"},
+		{
+			name: "contentRemoved own post removed by community moderator keeps self-labels and nsfw label", row: removedOwnPost,
+			root: ownLabelledPost, field: "subject",
+			wantModeration: wantNSFW, wantLabels: `{"values":[{"val":"nsfw"}]}`,
+		},
+		{
+			name: "contentRemoved own comment removed by community moderator keeps self-labels and nsfw label", row: removedOwnComment,
+			parent: ownLabelledComment, parentLabels: commentNSFW, field: "subject",
+			wantModeration: wantNSFW, wantLabels: `{"values":[{"val":"nsfw"}]}`,
+		},
+		{
+			name: "root post nsfw label after ten earlier-sorting labels is served", row: postReply, rootModeration: manyLabels, field: "rootPost",
+			wantModeration: `{"state":"clear","contentLabels":[{"value":"label-01"},{"value":"label-02"},{"value":"label-03"},{"value":"label-04"},{"value":"label-05"},{"value":"label-06"},{"value":"label-07"},{"value":"label-08"},{"value":"label-09"},{"value":"label-10"},{"value":"label-11"},{"value":"nsfw"}]}`,
+		},
+		{
+			name: "comment label lookup failure fails the page", row: commentReply,
+			parent: &comments.Comment{URI: parentURI, CID: "bafyparent", Content: "Parent"}, labelErr: errLabelLookup,
+			wantErr: errLabelLookup,
+		},
+		{
+			name: "upvote on labelled comment", row: commentUpvote,
+			parent: &comments.Comment{URI: parentURI, CID: "bafyparent", Content: "Parent", CommenterDID: ownerDID}, parentLabels: commentNSFW, field: "subject",
+			wantModeration: wantNSFW,
+		},
+		{
+			name: "commentReply labelled parent subject carries moderation", row: commentReply,
+			parent: &comments.Comment{URI: parentURI, CID: "bafyparent", Content: "Parent", CommenterDID: ownerDID}, parentLabels: commentNSFW, field: "subject",
+			wantModeration: wantNSFW,
+		},
+		{
+			name: "commentReply unlabelled reply record has no moderation beside labelled parent", row: commentReply,
+			parent: &comments.Comment{URI: parentURI, CID: "bafyparent", Content: "Parent", CommenterDID: ownerDID}, parentLabels: commentNSFW, field: "record",
+		},
+		{
+			name: "live contentRestored own post carries nsfw label", row: restoredOwnPost,
+			root: ownLabelledPost, field: "subject",
+			wantModeration: wantNSFW,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := &posts.PostView{URI: rootURI, CID: "bafyroot", Record: map[string]interface{}{"title": "Root"}, Moderation: tc.rootModeration}
+			if tc.root != nil {
+				root = tc.root
+			}
+			commentViews := labelledComments{
+				cannedComments: cannedComments{replyURI: {URI: replyURI, CID: "bafyreply", Content: "Reply"}},
+				labels:         map[string][]comments.ContentLabelView{},
+				err:            tc.labelErr,
+			}
+			if tc.replyLabels != nil {
+				commentViews.labels[replyURI] = tc.replyLabels
+			}
+			if tc.parent != nil {
+				commentViews.cannedComments[parentURI] = tc.parent
+			}
+			if tc.parentLabels != nil {
+				commentViews.labels[parentURI] = tc.parentLabels
+			}
+			page := notifications.ListPage{Notifications: []notifications.ListedNotification{tc.row}}
+			service := notifications.NewListService(cannedListReader{page: page}, cannedProfiles{}, anonymousPosts{rootURI: root}, commentViews)
+
+			got, err := service.ListNotifications(context.Background(), ownerDID, "", 50)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got.Notifications, 1)
+			encoded, err := json.Marshal(got)
+			require.NoError(t, err)
+			var output struct {
+				Notifications []map[string]json.RawMessage `json:"notifications"`
+			}
+			require.NoError(t, json.Unmarshal(encoded, &output))
+			var reference map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(output.Notifications[0][tc.field], &reference), tc.field)
+			if tc.wantLabels != "" {
+				require.Contains(t, reference, "labels", tc.field+" must carry the author's self-labels")
+				require.JSONEq(t, tc.wantLabels, string(reference["labels"]), tc.field)
+			}
+			if tc.wantModeration == "" {
+				require.NotContains(t, reference, "moderation", tc.field)
+				return
+			}
+			require.Contains(t, reference, "moderation", tc.field+" must carry the active moderator labels")
+			require.JSONEq(t, tc.wantModeration, string(reference["moderation"]), tc.field)
+		})
+	}
 }

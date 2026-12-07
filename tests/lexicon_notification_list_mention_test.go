@@ -43,6 +43,10 @@ func (c mentionLexiconComments) GetByURIsBatch(context.Context, []string) (map[s
 	return c, nil
 }
 
+func (c mentionLexiconComments) ActiveLabelsByURIs(context.Context, []string) (map[string][]comments.ContentLabelView, error) {
+	return nil, nil
+}
+
 func TestNotificationListLexicon_RenderedMentionsValidate(t *testing.T) {
 	catalog, recordID, _ := placeholderListLexicon(t)
 	const root = "at://did:plc:owner/social.coves.community.postv2/root"

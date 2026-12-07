@@ -30,6 +30,7 @@ type PostViewLookup interface {
 // CommentLookup batch-loads comments.
 type CommentLookup interface {
 	GetByURIsBatch(ctx context.Context, uris []string) (map[string]*comments.Comment, error)
+	ActiveLabelsByURIs(ctx context.Context, uris []string) (map[string][]comments.ContentLabelView, error)
 }
 
 // ListService serves listNotifications.
@@ -177,10 +178,15 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 		thumbnails[uri] = struct{ url, alt string }{url, alt}
 	}
 	var commentViews map[string]*comments.Comment
+	var commentLabels map[string][]comments.ContentLabelView
 	if len(commentURIs) > 0 {
 		commentViews, err = s.commentLookup.GetByURIsBatch(ctx, commentURIs)
 		if err != nil {
 			return ListNotificationsOutput{}, fmt.Errorf("load notification comments: %w", err)
+		}
+		commentLabels, err = s.commentLookup.ActiveLabelsByURIs(ctx, commentURIs)
+		if err != nil {
+			return ListNotificationsOutput{}, fmt.Errorf("load notification comment labels: %w", err)
 		}
 	}
 
@@ -240,6 +246,7 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 					}
 					subject.Preview = notificationPostPreview(post)
 					subject.Labels = notificationPostLabels(post)
+					subject.Moderation = notificationPostModeration(post)
 					subject.Thumbnail, subject.ThumbnailAlt = thumbnails[row.SubjectURI].url, thumbnails[row.SubjectURI].alt
 				} else {
 					comment := commentViews[row.SubjectURI]
@@ -255,6 +262,7 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 						omissions.add(row.Reason, &omissions.malformedLabels)
 						continue
 					}
+					subject.Moderation = notificationCommentModeration(commentLabels[row.SubjectURI])
 					subject.Preview = notificationExcerpt(comment.Content)
 				}
 			}
@@ -268,6 +276,7 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 				}
 				subject.Preview = notificationPostPreview(post)
 				subject.Labels = notificationPostLabels(post)
+				subject.Moderation = notificationPostModeration(post)
 				subject.Thumbnail, subject.ThumbnailAlt = thumbnails[row.SubjectURI].url, thumbnails[row.SubjectURI].alt
 			}
 		case ReasonCommentReply:
@@ -286,11 +295,12 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 					omissions.add(row.Reason, &omissions.malformedLabels)
 					continue
 				}
+				subject.Moderation = notificationCommentModeration(commentLabels[row.SubjectURI])
 				subject.Preview = notificationExcerpt(comment.Content)
 			}
 		case ReasonContentRemoved, ReasonContentRestored:
 			subject = &SubjectView{URI: row.SubjectURI, CID: row.Subject.CID, Status: referenceStatus(row.Subject.State)}
-			if err := contentRemovalSubject(subject, row, recipientDID, postViews, commentViews, thumbnails); err != nil {
+			if err := contentRemovalSubject(subject, row, recipientDID, postViews, commentViews, commentLabels, thumbnails); err != nil {
 				omissions.add(row.Reason, &omissions.malformedLabels)
 				continue
 			}
@@ -311,6 +321,7 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 			}
 			rootView.Community = root.Community
 			rootView.Labels = notificationPostLabels(root)
+			rootView.Moderation = notificationPostModeration(root)
 			rootView.Thumbnail, rootView.ThumbnailAlt = thumbnails[row.RootPostURI].url, thumbnails[row.RootPostURI].alt
 			rootView.Author, rootView.Stats = root.Author, root.Stats
 			// A view built without a creation time omits createdAt rather than serving year 1.
@@ -345,10 +356,12 @@ func (s listService) ListNotifications(ctx context.Context, recipientDID, cursor
 					text, _ := notificationPostText(post)
 					recordView.Excerpt = notificationExcerpt(text)
 					recordView.Labels = notificationPostLabels(post)
+					recordView.Moderation = notificationPostModeration(post)
 					recordView.Thumbnail, recordView.ThumbnailAlt = thumbnails[row.RecordURI].url, thumbnails[row.RecordURI].alt
 				} else {
 					recordView.Excerpt = notificationExcerpt(record.Content)
 					recordView.Labels = recordLabels
+					recordView.Moderation = notificationCommentModeration(commentLabels[row.RecordURI])
 				}
 			}
 			view.Record = recordView
@@ -415,14 +428,15 @@ func communityBanNotificationView(row ListedNotification, profiles map[string]*u
 }
 
 // contentRemovalSubject fills a contentRemoved or contentRestored subject's
-// text, thumbnail and (while live) labels from the hydrated post or comment
-// when SubjectTextVisible allows it. A subject that did not hydrate, or a
+// text, thumbnail, self-labels and moderator labels from the hydrated post or
+// comment when SubjectTextVisible allows it, so a preview is never served
+// without its labels. A subject that did not hydrate, or a
 // comment gone for the recipient, keeps its status and no text: the row still
 // tells the author about the removal. It errors only on malformed comment
 // self-labels.
 func contentRemovalSubject(subject *SubjectView, row ListedNotification, recipientDID string,
 	postViews map[string]*posts.PostView, commentViews map[string]*comments.Comment,
-	thumbnails map[string]struct{ url, alt string },
+	commentLabels map[string][]comments.ContentLabelView, thumbnails map[string]struct{ url, alt string },
 ) error {
 	facts := SubjectTextFacts{
 		Reason:          row.Reason,
@@ -441,9 +455,8 @@ func contentRemovalSubject(subject *SubjectView, row ListedNotification, recipie
 		}
 		subject.Preview = notificationPostPreview(post)
 		subject.Thumbnail, subject.ThumbnailAlt = thumbnails[row.SubjectURI].url, thumbnails[row.SubjectURI].alt
-		if row.Subject.State == ReferenceLive {
-			subject.Labels = notificationPostLabels(post)
-		}
+		subject.Labels = notificationPostLabels(post)
+		subject.Moderation = notificationPostModeration(post)
 		return nil
 	}
 	comment := commentViews[row.SubjectURI]
@@ -454,14 +467,13 @@ func contentRemovalSubject(subject *SubjectView, row ListedNotification, recipie
 	if !SubjectTextVisible(facts) {
 		return nil
 	}
-	subject.Preview = notificationExcerpt(comment.Content)
-	if row.Subject.State == ReferenceLive {
-		labels, err := notificationCommentLabels(comment)
-		if err != nil {
-			return err
-		}
-		subject.Labels = labels
+	labels, err := notificationCommentLabels(comment)
+	if err != nil {
+		return err
 	}
+	subject.Preview = notificationExcerpt(comment.Content)
+	subject.Labels = labels
+	subject.Moderation = notificationCommentModeration(commentLabels[row.SubjectURI])
 	return nil
 }
 
@@ -642,6 +654,36 @@ func notificationPostLabels(post *posts.PostView) *posts.SelfLabels {
 	default:
 		return nil
 	}
+}
+
+// notificationPostModeration returns a copy of the hydrated post's active
+// moderator content labels, all of them, or nil when the post has none. Only a clear view
+// with labels is served: a reference with a removal state carries a status.
+func notificationPostModeration(post *posts.PostView) *posts.ModerationView {
+	if post.Moderation == nil || post.Moderation.State != posts.ModerationViewStateClear || len(post.Moderation.ContentLabels) == 0 {
+		return nil
+	}
+	return &posts.ModerationView{State: posts.ModerationViewStateClear, ContentLabels: append([]posts.ContentLabelView(nil), post.Moderation.ContentLabels...)}
+}
+
+// notificationCommentModeration converts a comment's active moderator content
+// labels to the notification moderation view, or nil when it has none.
+func notificationCommentModeration(labels []comments.ContentLabelView) *posts.ModerationView {
+	if len(labels) == 0 {
+		return nil
+	}
+	converted := make([]posts.ContentLabelView, 0, len(labels))
+	for _, label := range labels {
+		sources := make([]posts.ModerationSourceView, 0, len(label.Sources))
+		for _, source := range label.Sources {
+			sources = append(sources, posts.ModerationSourceView{
+				AuthorityDID: source.AuthorityDID,
+				Scope:        posts.ModerationScopeView{Kind: source.Scope.Kind, CommunityDID: source.Scope.CommunityDID},
+			})
+		}
+		converted = append(converted, posts.ContentLabelView{Value: label.Value, Sources: sources})
+	}
+	return &posts.ModerationView{State: posts.ModerationViewStateClear, ContentLabels: converted}
 }
 
 // notificationCommentLabels returns an error when the stored self-labels do

@@ -52,40 +52,43 @@ type NotificationView struct {
 
 // RootPostView is the thread's root post.
 type RootPostView struct {
-	URI          string              `json:"uri"`
-	CID          string              `json:"cid"`
-	Title        string              `json:"title,omitempty"`
-	Community    *posts.CommunityRef `json:"community,omitempty"`
-	Status       string              `json:"status,omitempty"`
-	Labels       *posts.SelfLabels   `json:"labels,omitempty"`
-	Thumbnail    string              `json:"thumbnail,omitempty"`
-	ThumbnailAlt string              `json:"thumbnailAlt,omitempty"`
-	Author       *posts.AuthorView   `json:"author,omitempty"`
-	CreatedAt    string              `json:"createdAt,omitempty"`
-	Stats        *posts.PostStats    `json:"stats,omitempty"`
+	URI          string                `json:"uri"`
+	CID          string                `json:"cid"`
+	Title        string                `json:"title,omitempty"`
+	Community    *posts.CommunityRef   `json:"community,omitempty"`
+	Status       string                `json:"status,omitempty"`
+	Labels       *posts.SelfLabels     `json:"labels,omitempty"`
+	Moderation   *posts.ModerationView `json:"moderation,omitempty"`
+	Thumbnail    string                `json:"thumbnail,omitempty"`
+	ThumbnailAlt string                `json:"thumbnailAlt,omitempty"`
+	Author       *posts.AuthorView     `json:"author,omitempty"`
+	CreatedAt    string                `json:"createdAt,omitempty"`
+	Stats        *posts.PostStats      `json:"stats,omitempty"`
 }
 
 // SubjectView is the recipient's own post or comment.
 type SubjectView struct {
-	URI          string            `json:"uri"`
-	CID          string            `json:"cid"`
-	Preview      string            `json:"preview,omitempty"`
-	Status       string            `json:"status,omitempty"`
-	Labels       *posts.SelfLabels `json:"labels,omitempty"`
-	Thumbnail    string            `json:"thumbnail,omitempty"`
-	ThumbnailAlt string            `json:"thumbnailAlt,omitempty"`
+	URI          string                `json:"uri"`
+	CID          string                `json:"cid"`
+	Preview      string                `json:"preview,omitempty"`
+	Status       string                `json:"status,omitempty"`
+	Labels       *posts.SelfLabels     `json:"labels,omitempty"`
+	Moderation   *posts.ModerationView `json:"moderation,omitempty"`
+	Thumbnail    string                `json:"thumbnail,omitempty"`
+	ThumbnailAlt string                `json:"thumbnailAlt,omitempty"`
 }
 
 // RecordView is the record that produced the notification.
 type RecordView struct {
-	URI          string            `json:"uri"`
-	CID          string            `json:"cid"`
-	Excerpt      string            `json:"excerpt,omitempty"`
-	CreatedAt    string            `json:"createdAt"`
-	Status       string            `json:"status,omitempty"`
-	Labels       *posts.SelfLabels `json:"labels,omitempty"`
-	Thumbnail    string            `json:"thumbnail,omitempty"`
-	ThumbnailAlt string            `json:"thumbnailAlt,omitempty"`
+	URI          string                `json:"uri"`
+	CID          string                `json:"cid"`
+	Excerpt      string                `json:"excerpt,omitempty"`
+	CreatedAt    string                `json:"createdAt"`
+	Status       string                `json:"status,omitempty"`
+	Labels       *posts.SelfLabels     `json:"labels,omitempty"`
+	Moderation   *posts.ModerationView `json:"moderation,omitempty"`
+	Thumbnail    string                `json:"thumbnail,omitempty"`
+	ThumbnailAlt string                `json:"thumbnailAlt,omitempty"`
 }
 
 // ProfileView is social.coves.actor.defs#profileView.
