@@ -245,7 +245,7 @@ func TestClassificationTextScopedQuestionAlertsOnItsOwnKey(t *testing.T) {
 	]}`), 0o600))
 	policy, err := classification.LoadPolicy(policyPath)
 	require.NoError(t, err)
-	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.25,sexual_minors_text:0.4", policy)
+	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.35,sexual_minors_text:0.45", policy)
 	require.NoError(t, err)
 	// Each request is answered for both keys; only its asked key is kept.
 	f := newClassificationFixture(t, answersInTurn([]map[string]float64{

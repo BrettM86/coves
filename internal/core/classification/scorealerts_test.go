@@ -227,11 +227,11 @@ func TestScoreAlerts_TextScopedQuestionHasItsOwnThreshold(t *testing.T) {
 		},
 	}
 
-	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.25,sexual_minors_text:0.4", policy)
+	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.35,sexual_minors_text:0.45", policy)
 	require.NoError(t, err)
 	assert.Equal(t, []classification.ScoreAlertThreshold{
-		{QuestionKey: "sexual_minors", Threshold: 0.25},
-		{QuestionKey: "sexual_minors_text", Threshold: 0.4},
+		{QuestionKey: "sexual_minors", Threshold: 0.35},
+		{QuestionKey: "sexual_minors_text", Threshold: 0.45},
 	}, thresholds)
 
 	met := classification.MetScoreAlerts(map[string]float64{"sexual_minors": 0.1, "sexual_minors_text": 0.5}, thresholds)
