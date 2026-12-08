@@ -527,13 +527,14 @@ func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context
 	pending, err := s.repo.GetProvisioningAccountByHandle(ctx, prepared.Handle)
 	if errors.Is(err, ErrProvisioningAccountNotFound) {
 		// A finished create deletes its provisioning account, so a community
-		// row is then all that holds the name.
-		_, lookupErr := s.repo.GetByHandle(ctx, prepared.Handle)
-		if lookupErr == nil {
-			return nil, false, fmt.Errorf("community %s: %w", prepared.Handle, ErrHandleTaken)
-		}
-		if !errors.Is(lookupErr, ErrCommunityNotFound) {
+		// row is then all that holds the name: under the bare handle, the
+		// legacy c- handle, or the (name, origin) pair.
+		taken, lookupErr := LocalNameTaken(ctx, s.repo, req.Name, s.instanceDomain)
+		if lookupErr != nil {
 			return nil, false, fmt.Errorf("failed to check whether community handle %s is taken: %w", prepared.Handle, lookupErr)
+		}
+		if taken {
+			return nil, false, fmt.Errorf("community %s: %w", prepared.Handle, ErrHandleTaken)
 		}
 		saveErr := s.saveNewProvisioningAccount(ctx, &ProvisioningAccount{
 			Handle:       prepared.Handle,
@@ -2002,19 +2003,29 @@ func isValidDomain(domain string) bool {
 // accepts for an account it hosts.
 const pdsHandleLabelMaxLength = 18
 
-// maxCommunityNameLength is the longest name whose handle label,
-// communityHandlePrefix plus the name, fits pdsHandleLabelMaxLength.
-const maxCommunityNameLength = pdsHandleLabelMaxLength - len(communityHandlePrefix)
+// pdsHandleLabelMinLength is the shortest first handle label the stock PDS
+// accepts for an account it hosts.
+const pdsHandleLabelMinLength = 3
+
+// minCommunityNameLength and maxCommunityNameLength bound a name so that its
+// handle label, the name itself ({name}.{instanceDomain}), fits the PDS limits.
+const (
+	minCommunityNameLength = pdsHandleLabelMinLength
+	maxCommunityNameLength = pdsHandleLabelMaxLength
+)
 
 func (s *communityService) validateCreateRequest(req CreateCommunityRequest) error {
 	if req.Name == "" {
 		return NewValidationError("name", "required")
 	}
 
-	// The community handle is "c-<name>.<instanceDomain>", and the PDS caps
-	// that first label, so the name gets what the prefix leaves.
+	// The community handle is "<name>.<instanceDomain>", and the PDS bounds
+	// that first label.
 	if len(req.Name) > maxCommunityNameLength {
 		return NewValidationError("name", fmt.Sprintf("must be %d characters or less (PDS handle label limit)", maxCommunityNameLength))
+	}
+	if len(req.Name) < minCommunityNameLength {
+		return NewValidationError("name", fmt.Sprintf("must be at least %d characters (PDS handle label limit)", minCommunityNameLength))
 	}
 
 	// Name can only contain alphanumeric and hyphens
@@ -2024,12 +2035,11 @@ func (s *communityService) validateCreateRequest(req CreateCommunityRequest) err
 		return NewValidationError("name", "must contain only alphanumeric characters and hyphens")
 	}
 
-	// The "c-" prefix is reserved: it is what namespaces community actors apart
-	// from user actors, and clients strip exactly one leading "c-" to derive the
-	// handle they display and link to. A name like "c-sharp" would provision
-	// c-c-sharp.coves.social, which strips back to c-sharp.coves.social — the
-	// stored handle of the *different* community named "sharp". Reserving the
-	// prefix keeps that derivation unambiguous in both directions.
+	// The "c-" prefix stays reserved: legacy communities hold c-{name} handles,
+	// and clients strip exactly one leading "c-" to derive the name they
+	// display and link to. A community named "c-sharp" would provision
+	// c-sharp.coves.social — the stored handle of the legacy community named
+	// "sharp". Reserving the prefix keeps that derivation unambiguous.
 	if strings.HasPrefix(strings.ToLower(req.Name), communityHandlePrefix) {
 		return NewValidationError("name", `must not start with "c-" (reserved prefix for community handles)`)
 	}

@@ -203,7 +203,7 @@ func resolveCommunityHandle(t *testing.T, pdsServer *testkit.PDS, name string) s
 		DID string `json:"did"`
 	}
 	require.NoError(t, pdsServer.Anon.Query(context.Background(), "com.atproto.identity.resolveHandle",
-		url.Values{"handle": {"c-" + name + "." + instanceDomain}}, &resolved),
+		url.Values{"handle": {name + "." + instanceDomain}}, &resolved),
 		"the failed create must have left a PDS account behind for this test to be about recovery")
 	return resolved.DID
 }
@@ -607,7 +607,7 @@ func TestService_CreateRetryCreatesTheAccountWhenTheFirstNeverReachedThePDS(t *t
 	firstService, repo := buildCommunityService(t, db, pdsServer, withProvisionerPDSURL(proxyURL))
 	_, err := firstService.CreateCommunity(ctx, req)
 	require.Error(t, err, "a createAccount that never reached the PDS must fail the create")
-	_, err = repo.GetProvisioningAccountByHandle(ctx, "c-"+req.Name+"."+instanceDomain)
+	_, err = repo.GetProvisioningAccountByHandle(ctx, req.Name+"."+instanceDomain)
 	require.NoError(t, err, "a 502 says nothing about whether the account exists, so the saved credentials must stay")
 
 	unreachable.Store(false)
@@ -636,7 +636,7 @@ func TestService_CreateRefusedByThePDSFreesTheName(t *testing.T) {
 		"a PDS refusal that is not about the handle must not be reported as a taken name")
 	assert.False(t, communities.IsValidationError(err),
 		"only an InvalidHandle refusal is a validation error on the name")
-	_, err = repo.GetProvisioningAccountByHandle(ctx, "c-"+name+"."+instanceDomain)
+	_, err = repo.GetProvisioningAccountByHandle(ctx, name+"."+instanceDomain)
 	require.ErrorIs(t, err, communities.ErrProvisioningAccountNotFound,
 		"a refused createAccount with no account behind it must free the name")
 
@@ -684,7 +684,7 @@ func TestService_CreateOfAHandleTakenOnThePDSIsNameTaken(t *testing.T) {
 	db := testkit.DB(t)
 	pdsServer := testkit.NewPDS(t)
 	name := recoveryName(t, "pdt")
-	handle := "c-" + name + "." + instanceDomain
+	handle := name + "." + instanceDomain
 	pdsServer.CreateAccount(t, testkit.WithHandle(handle))
 
 	service, repo := buildCommunityService(t, db, pdsServer)

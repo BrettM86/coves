@@ -150,7 +150,7 @@ func TestCreateCommunity_OwnerRecordWriteFailureFailsTheCreate(t *testing.T) {
 			h := newCommunityMediaHarness(t)
 			h.authz.roles.rows = nil
 			h.prepareCreate()
-			handle := "c-gardening." + fakeInstanceDomain
+			handle := "gardening." + fakeInstanceDomain
 			if test.resumed {
 				h.repo.seedProvisioningAccount(&communities.ProvisioningAccount{
 					Handle: handle, Name: "gardening",
@@ -183,7 +183,7 @@ func TestCreateCommunity_ResumedCreateWritesTheOwnerRecordWithPutRecord(t *testi
 	h.authz.roles.rows = nil
 	h.prepareCreate()
 	h.repo.seedProvisioningAccount(&communities.ProvisioningAccount{
-		Handle: "c-gardening." + fakeInstanceDomain, Name: "gardening",
+		Handle: "gardening." + fakeInstanceDomain, Name: "gardening",
 		CreatedByDID: ownerAuthorityCreator, HostedByDID: fakeInstanceDID,
 		PDSURL: h.pdsURL, PDSEmail: "community-gardening@coves.example", PDSPassword: "saved-provisioning-password",
 	})

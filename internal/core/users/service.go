@@ -75,6 +75,11 @@ type userService struct {
 	// Empty disables the check. See validateLocalHandleNamespace.
 	instanceDomain string
 
+	// communityNameTaken reports whether a community on this instance holds a
+	// name. Optional; when set, hosted sign-up refuses that name. See
+	// WithCommunityNameCheck.
+	communityNameTaken CommunityNameChecker
+
 	// signupTickets checks and claims sign-up tickets for the create-account
 	// call. nil → CreateHostedAccount returns ErrSignupDisabled (503).
 	signupTickets SignupTickets
@@ -229,6 +234,21 @@ func WithErasureFollowUp(f ErasureFollowUp) UserServiceOption {
 func WithInstanceDomain(domain string) UserServiceOption {
 	return func(s *userService) {
 		s.instanceDomain = strings.ToLower(strings.TrimSpace(domain))
+	}
+}
+
+// CommunityNameChecker reports whether a community on this instance already
+// holds name (the label in front of the instance domain).
+type CommunityNameChecker func(ctx context.Context, name string) (bool, error)
+
+// WithCommunityNameCheck makes hosted sign-up refuse a name a community on this
+// instance holds. Communities and users share the instance's handle namespace:
+// a new community's bare handle is already refused by the PDS, but a legacy
+// community holds c-{name}, so without this check a user could take the bare
+// {name} handle that community's name points at.
+func WithCommunityNameCheck(check CommunityNameChecker) UserServiceOption {
+	return func(s *userService) {
+		s.communityNameTaken = check
 	}
 }
 

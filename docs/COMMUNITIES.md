@@ -8,7 +8,7 @@ The profile is `at://<community DID>/social.coves.community.profile/self`. The l
 
 ## Handles
 
-A community provisioned here gets the handle `c-<name>.<instance domain>`, for example `c-gardening.coves.social`. The `c-` prefix keeps community actors apart from user actors on the same PDS while staying a single-level subdomain. A community name may not start with `c-`: clients strip one leading `c-` to get the handle they display, so `c-sharp` would be shown as the handle of a community named `sharp`. Bridged communities keep their source handle with no prefix.
+A community provisioned here gets the handle `<name>.<instance domain>`, for example `gardening.coves.social`. Communities and users share the instance's handle namespace: whichever account takes a name first holds it, the PDS refuses the other, and hosted sign-up also refuses the name of any community on this instance. A name is 3 to 18 characters, the PDS handle label limits. Communities created before bare handles keep their legacy `c-<name>.<instance domain>` handle (`c-gardening.coves.social`), and a bare handle lookup falls back to it. Names starting with `c-` stay reserved for users and communities alike: clients strip one leading `c-` to get the name they display, so `c-sharp` would read as the legacy community named `sharp`. Bridged communities keep their source handle.
 
 Clients display and link the prefix-free handle, so `LookupByHandle` retries a bare handle with `c-` when the first lookup misses. Errors other than not-found are returned without a retry, so a database outage never looks like a missing community.
 

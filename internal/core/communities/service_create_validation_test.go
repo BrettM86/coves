@@ -132,9 +132,9 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 		// DNS is case-insensitive and the provisioner lower-cases before building
 		// the handle, so a mixed-case name must not produce a mixed-case handle —
 		// the AppView looks communities up by a lower-cased handle string, and a
-		// row holding "c-Ok-9x.coves.social" would never be found by anyone.
+		// row holding "Ok-9x.coves.social" would never be found by anyone.
 		assert.Equal(t, name, community.Name, "the name is stored as the creator typed it")
-		assert.Equal(t, strings.ToLower("c-"+name+"."+instanceDomain), community.Handle)
+		assert.Equal(t, strings.ToLower(name+"."+instanceDomain), community.Handle)
 		assert.Equal(t, community.Handle, strings.ToLower(community.Handle),
 			"a handle with upper case in it is a row the resolver's lower-cased lookup cannot reach")
 

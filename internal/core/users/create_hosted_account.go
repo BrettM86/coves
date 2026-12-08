@@ -138,6 +138,15 @@ func (s *userService) CreateHostedAccount(ctx context.Context, req CreateHostedA
 	if req.AcceptedTermsVersion != CurrentTermsVersion {
 		return nil, ErrInvalidTermsVersion
 	}
+	if s.communityNameTaken != nil {
+		taken, err := s.communityNameTaken(ctx, strings.TrimSuffix(handle, "."+s.instanceDomain))
+		if err != nil {
+			return nil, fmt.Errorf("check community names: %w", err)
+		}
+		if taken {
+			return nil, &HandleNotAvailableError{Handle: handle}
+		}
+	}
 
 	if err := s.signupTickets.Claim(ctx, req.SignupTicket); err != nil {
 		return nil, err

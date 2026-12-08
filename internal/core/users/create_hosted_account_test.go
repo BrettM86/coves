@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1068,4 +1069,40 @@ func TestCreateHostedAccount_NoTicketStoreIsSignupDisabled(t *testing.T) {
 	require.ErrorIs(t, err, ErrSignupDisabled)
 	assert.Nil(t, resp)
 	assert.Equal(t, 0, pds.requestCount(), "the PDS must not be called when signup is disabled")
+}
+
+// Users and communities share the instance's handle namespace. A legacy
+// community holds c-{name}, so the PDS would hand a user the bare {name}
+// handle; the community-name check refuses it before the ticket is claimed.
+func TestCreateHostedAccount_RefusesACommunityName(t *testing.T) {
+	var asked []string
+	check := func(_ context.Context, name string) (bool, error) {
+		asked = append(asked, name)
+		return true, nil
+	}
+	h := newHostedSignupHarness(t, nil, http.StatusOK, WithCommunityNameCheck(check))
+
+	resp, err := h.service.CreateHostedAccount(context.Background(), validHostedRequest())
+
+	var notAvailable *HandleNotAvailableError
+	require.ErrorAs(t, err, &notAvailable)
+	assert.Nil(t, resp)
+	assert.Equal(t, []string{strings.TrimSuffix(hostedHandle, ".coves.social")}, asked,
+		"the check is asked about the name in front of the instance domain")
+	assert.Equal(t, 0, h.pds.requestCount(), "the PDS must not be called for a community's name")
+	claimed, _, _ := h.tickets.state()
+	assert.False(t, claimed, "a refused name must not claim the ticket")
+}
+
+func TestCreateHostedAccount_CommunityNameCheckFailureIsAnError(t *testing.T) {
+	check := func(context.Context, string) (bool, error) { return false, errors.New("database is down") }
+	h := newHostedSignupHarness(t, nil, http.StatusOK, WithCommunityNameCheck(check))
+
+	resp, err := h.service.CreateHostedAccount(context.Background(), validHostedRequest())
+
+	require.Error(t, err)
+	var notAvailable *HandleNotAvailableError
+	assert.False(t, errors.As(err, &notAvailable), "a failed check is not an answer")
+	assert.Nil(t, resp)
+	assert.Equal(t, 0, h.pds.requestCount())
 }

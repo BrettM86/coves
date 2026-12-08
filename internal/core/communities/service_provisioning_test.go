@@ -32,7 +32,7 @@ import (
 // a handle the PDS will actually resolve, to this community's DID.
 //
 // That is not a formality. The service derives the handle by string
-// construction (pds_provisioning.go: "c-%s.%s") and reports it from its own
+// construction (pds_provisioning.go: "%s.%s") and reports it from its own
 // request rather than from the PDS' answer, so a PDS that normalised, rejected
 // or reassigned it would leave the AppView holding a handle nothing resolves —
 // and every client that addresses a community by handle would 404 while the row
@@ -176,9 +176,9 @@ func TestService_CreateProvisionsAResolvableAccount(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	expectedHandle := "c-" + name + "." + instanceDomain
+	expectedHandle := name + "." + instanceDomain
 	require.Equal(t, expectedHandle, community.Handle,
-		"the provisioner's handle convention is c-<name>.<instance domain>")
+		"the provisioner's handle convention is <name>.<instance domain>")
 	require.True(t, strings.HasPrefix(community.DID, "did:plc:"),
 		"the PDS mints a did:plc for the community, got %q", community.DID)
 

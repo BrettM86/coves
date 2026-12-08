@@ -80,7 +80,7 @@ func TestCreateCommunity_ResumingAnInterruptedCreateIsNeverRefusedByCreationLimi
 			h := newCreationLimitHarness(t)
 			h.repo.reserveErr = &communities.CreationLimitError{Code: communities.CreationLimitAccountWeekly, Limit: 7}
 			h.repo.seedProvisioningAccount(&communities.ProvisioningAccount{
-				Handle: "c-gardening." + fakeInstanceDomain, Name: "gardening",
+				Handle: "gardening." + fakeInstanceDomain, Name: "gardening",
 				CreatedByDID: ownerAuthorityCreator, HostedByDID: fakeInstanceDID,
 				PDSURL: h.pdsURL, PDSEmail: "community-gardening@coves.example", PDSPassword: "saved-provisioning-password",
 			})

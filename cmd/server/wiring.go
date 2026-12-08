@@ -739,6 +739,9 @@ func (a *application) buildServices(ctx context.Context) error {
 		// whose cached not-found would otherwise fail the first sign-in.
 		users.WithOAuthDirectory(a.oauthClient.ClientApp.Dir),
 		users.WithErasureFollowUp(a.roleRecordDeleteQueue),
+		// Users and communities share the instance's handle namespace, so
+		// sign-up refuses a name a community here already holds.
+		users.WithCommunityNameCheck(a.communityNameTaken),
 	)
 
 	mail, err := a.buildMailer()
@@ -1482,4 +1485,10 @@ func (a *application) ensureCovesProfileRecord(ctx context.Context, did, session
 // RemoveIfBare logs its own failures.
 func (a *application) removeBareCovesProfileRecord(ctx context.Context, did, sessionID string) {
 	a.covesProfileRecords.RemoveIfBare(ctx, did, sessionID)
+}
+
+// communityNameTaken reports whether a community on this instance holds name,
+// for the sign-up checks that keep a user off a community's name.
+func (a *application) communityNameTaken(ctx context.Context, name string) (bool, error) {
+	return communities.LocalNameTaken(ctx, a.communityRepo, name, a.cfg.Instance.Domain)
 }

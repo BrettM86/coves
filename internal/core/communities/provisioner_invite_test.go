@@ -70,7 +70,7 @@ func TestProvisioner_MintsInviteCodeForInviteRequiredPDS(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, account)
 				assert.Equal(t, tt.wantDID, account.DID)
-				assert.Equal(t, "c-invitetest.coves.social", account.Handle)
+				assert.Equal(t, "invitetest.coves.social", account.Handle)
 			}
 			assert.Equal(t, int64(1), pds.createInviteCalls.Load(), "createInviteCode calls")
 			assert.Equal(t, tt.wantCreateAccountCalls, pds.createAccountCalls.Load(), "createAccount calls")

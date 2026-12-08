@@ -2207,8 +2207,9 @@ func parseCommunityProfile(record map[string]interface{}) (*CommunityProfile, er
 }
 
 // constructHandleFromProfile constructs a deterministic handle from profile data
-// Format: c-{name}.{instanceDomain}
-// Example: c-gaming.coves.social
+// Format: {name}.{instanceDomain}, the handle new communities are provisioned
+// with (legacy communities hold c-{name}.{instanceDomain}).
+// Example: gaming.coves.social
 // This is ONLY used in test mode (when identity resolver is nil)
 // Production MUST resolve handles from PLC (source of truth)
 // Returns empty string if hostedBy is not did:web format (caller will fail validation)
@@ -2222,7 +2223,7 @@ func constructHandleFromProfile(profile *CommunityProfile) string {
 		return ""
 	}
 	instanceDomain := strings.TrimPrefix(profile.HostedBy, "did:web:")
-	return fmt.Sprintf("c-%s.%s", profile.Name, instanceDomain)
+	return fmt.Sprintf("%s.%s", profile.Name, instanceDomain)
 }
 
 // extractContentVisibility extracts contentVisibility from a subscription
