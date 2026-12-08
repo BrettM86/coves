@@ -528,11 +528,25 @@ func (r *postgresCommunityRepo) GetByNameAndOrigin(ctx context.Context, name, or
 }
 
 // UpdateHandle sets the stored handle of the community with did. It writes
-// only handle and updated_at.
+// handle and updated_at, and origin only when the row has none and its old
+// handle is a legacy c-{name}.{domain} one: such rows (indexed before the
+// origin column) derive their origin from that handle, which a rename to the
+// bare form would otherwise take away. The same derivation as
+// communities.OriginFromHandle, done against the pre-update handle.
 func (r *postgresCommunityRepo) UpdateHandle(ctx context.Context, did, handle string) error {
 	var returnedDID string
 	err := r.db.QueryRowContext(ctx,
-		`UPDATE communities SET handle = $2, updated_at = NOW() WHERE did = $1 RETURNING did`,
+		`UPDATE communities
+		    SET handle = $2,
+		        origin = CASE
+		            WHEN origin IS NULL AND handle LIKE 'c-%.%'
+		                 AND position('.' IN substring(handle FROM 3)) > 1
+		            THEN NULLIF(substring(substring(handle FROM 3) FROM position('.' IN substring(handle FROM 3)) + 1), '')
+		            ELSE origin
+		        END,
+		        updated_at = NOW()
+		  WHERE did = $1
+		RETURNING did`,
 		did, handle).Scan(&returnedDID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return communities.ErrCommunityNotFound

@@ -216,6 +216,9 @@ func TestResolveCommunityIdentifier_ScopedForms(t *testing.T) {
 	// EffectiveOrigin advertises othercoves.social for it, so that has to
 	// resolve, and the only thing that can find it is its handle.
 	federated := &Community{DID: "did:plc:federated789", Handle: "c-gaming.othercoves.social", Name: "gaming"}
+	// A community holding the bare {name}.{domain} handle: created after the
+	// c- prefix was dropped, or renamed to it.
+	bareLocal := &Community{DID: "did:plc:bare000", Handle: "cooking.coves.social", Name: "cooking", Origin: "coves.social"}
 
 	tests := []struct {
 		name            string
@@ -228,25 +231,25 @@ func TestResolveCommunityIdentifier_ScopedForms(t *testing.T) {
 			name:            "bare name is a local community",
 			identifier:      "gaming",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:            "bare name is lower-cased",
 			identifier:      "Gaming",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:            "!name@local takes the handle fast path",
 			identifier:      "!gaming@coves.social",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:            "name@local without the bang takes the same path",
 			identifier:      "gaming@Coves.Social",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:          "name@remote resolves by (name, origin)",
@@ -271,13 +274,25 @@ func TestResolveCommunityIdentifier_ScopedForms(t *testing.T) {
 			identifier:      "gaming@othercoves.social",
 			wantDID:         federated.DID,
 			wantPairLooks:   [][2]string{{"gaming", "othercoves.social"}},
-			wantHandleLooks: []string{"c-gaming.othercoves.social"},
+			wantHandleLooks: []string{"gaming.othercoves.social", "c-gaming.othercoves.social"},
+		},
+		{
+			name:            "a bare name finds a community holding the bare handle",
+			identifier:      "cooking",
+			wantDID:         bareLocal.DID,
+			wantHandleLooks: []string{"cooking.coves.social"},
+		},
+		{
+			name:            "an old c- handle link finds a community renamed to the bare handle",
+			identifier:      "c-cooking.coves.social",
+			wantDID:         bareLocal.DID,
+			wantHandleLooks: []string{"c-cooking.coves.social", "cooking.coves.social"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := newStubRepo(local, bridged, federated)
+			repo := newStubRepo(local, bridged, federated, bareLocal)
 			svc := &communityService{repo: repo, instanceDomain: "coves.social"}
 
 			did, err := svc.ResolveCommunityIdentifier(context.Background(), tt.identifier)

@@ -1924,10 +1924,9 @@ func (s *communityService) resolveScopedIdentifier(ctx context.Context, scoped s
 	origin = strings.ToLower(origin)
 
 	if s.isLocalInstance(origin) {
-		// Construct canonical handle: c-{name}.{instanceDomain}
-		canonicalHandle := fmt.Sprintf("c-%s.%s", name, origin)
-
-		did, err := s.repo.GetDIDByHandle(ctx, canonicalHandle)
+		// The local community's handle: {name}.{instanceDomain}, or the legacy
+		// c-{name}.{instanceDomain} that LookupDIDByHandle falls back to.
+		did, err := LookupDIDByHandle(ctx, s.repo, fmt.Sprintf("%s.%s", name, origin))
 		if err != nil {
 			if IsNotFound(err) {
 				return "", fmt.Errorf("community not found for scoped identifier !%s@%s: %w", name, origin, err)
@@ -1957,10 +1956,11 @@ func (s *communityService) resolveScopedIdentifier(ctx context.Context, scoped s
 	}
 
 	// No stored pair. A federated Coves community indexed before the origin
-	// column existed still follows the c-{name}.{origin} handle convention,
-	// and EffectiveOrigin advertises exactly that origin to clients — so the
-	// identifier the API hands out has to resolve here too.
-	did, err = s.repo.GetDIDByHandle(ctx, fmt.Sprintf("c-%s.%s", name, normalizedOrigin))
+	// column existed still follows the {name}.{origin} (or legacy
+	// c-{name}.{origin}) handle convention, and EffectiveOrigin advertises
+	// exactly that origin to clients — so the identifier the API hands out has
+	// to resolve here too.
+	did, err = LookupDIDByHandle(ctx, s.repo, fmt.Sprintf("%s.%s", name, normalizedOrigin))
 	if err != nil {
 		if IsNotFound(err) {
 			return "", fmt.Errorf("community not found for scoped identifier !%s@%s: %w", name, normalizedOrigin, err)

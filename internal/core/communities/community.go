@@ -21,13 +21,16 @@ import (
 // Communities bridged in from other platforms keep their source handle.
 const communityHandlePrefix = "c-"
 
-// LookupByHandle fetches a community by handle, retrying with the
-// communityHandlePrefix when the bare handle misses.
+// LookupByHandle fetches a community by handle, falling back between the bare
+// and the legacy communityHandlePrefix forms of the same handle.
 //
 // New communities and bridged ones are stored under the handle clients use and
 // resolve on the first lookup. Legacy communities are stored prefixed
 // (c-gardening.coves.social) while clients display and link to the prefix-free
-// form, so a bare handle falls back to the prefixed row.
+// form, so a bare handle falls back to the prefixed row. A community renamed
+// from its legacy handle to the bare one is stored bare, so an old link naming
+// the prefixed handle falls back the other way. Names starting with the prefix
+// are reserved, so the two forms can never name two different communities.
 //
 // Errors other than "not found" propagate untouched: a database outage must
 // not masquerade as a missing community, and must not trigger a second query.
@@ -38,19 +41,65 @@ func LookupByHandle(ctx context.Context, repo Repository, handle string) (*Commu
 	if err == nil {
 		return community, nil
 	}
-	if !IsNotFound(err) || strings.HasPrefix(handle, communityHandlePrefix) {
+	if !IsNotFound(err) {
 		return nil, err
 	}
 
-	prefixed, prefixedErr := repo.GetByHandle(ctx, communityHandlePrefix+handle)
-	if prefixedErr != nil {
-		if IsNotFound(prefixedErr) {
+	alternate, ok := alternateCommunityHandle(handle)
+	if !ok {
+		return nil, err
+	}
+	other, otherErr := repo.GetByHandle(ctx, alternate)
+	if otherErr != nil {
+		if IsNotFound(otherErr) {
 			// Report the miss against the handle the caller actually asked for.
 			return nil, err
 		}
-		return nil, prefixedErr
+		return nil, otherErr
 	}
-	return prefixed, nil
+	return other, nil
+}
+
+// LookupDIDByHandle is LookupByHandle's key-only counterpart: the same
+// bare/prefixed fallback, answered without loading the community.
+func LookupDIDByHandle(ctx context.Context, repo Repository, handle string) (string, error) {
+	handle = strings.ToLower(handle)
+
+	did, err := repo.GetDIDByHandle(ctx, handle)
+	if err == nil {
+		return did, nil
+	}
+	if !IsNotFound(err) {
+		return "", err
+	}
+
+	alternate, ok := alternateCommunityHandle(handle)
+	if !ok {
+		return "", err
+	}
+	otherDID, otherErr := repo.GetDIDByHandle(ctx, alternate)
+	if otherErr != nil {
+		if IsNotFound(otherErr) {
+			// Report the miss against the handle the caller actually asked for.
+			return "", err
+		}
+		return "", otherErr
+	}
+	return otherDID, nil
+}
+
+// alternateCommunityHandle returns the other form of a community handle: the
+// legacy c-{label} form of a bare handle, or the bare form of a prefixed one.
+// A prefixed handle with nothing usable after the prefix has no alternate.
+func alternateCommunityHandle(handle string) (string, bool) {
+	if !strings.HasPrefix(handle, communityHandlePrefix) {
+		return communityHandlePrefix + handle, true
+	}
+	bare := handle[len(communityHandlePrefix):]
+	if dot := strings.Index(bare, "."); dot <= 0 || dot == len(bare)-1 {
+		return "", false
+	}
+	return bare, true
 }
 
 // LocalNameTaken reports whether a community on this instance already holds
@@ -84,30 +133,6 @@ func LocalNameTaken(ctx context.Context, repo Repository, name, instanceDomain s
 	default:
 		return false, fmt.Errorf("checking community handle for name %q: %w", name, err)
 	}
-}
-
-// LookupDIDByHandle is LookupByHandle's key-only counterpart: the same
-// unprefixed-then-prefixed fallback, answered without loading the community.
-func LookupDIDByHandle(ctx context.Context, repo Repository, handle string) (string, error) {
-	handle = strings.ToLower(handle)
-
-	did, err := repo.GetDIDByHandle(ctx, handle)
-	if err == nil {
-		return did, nil
-	}
-	if !IsNotFound(err) || strings.HasPrefix(handle, communityHandlePrefix) {
-		return "", err
-	}
-
-	prefixed, prefixedErr := repo.GetDIDByHandle(ctx, communityHandlePrefix+handle)
-	if prefixedErr != nil {
-		if IsNotFound(prefixedErr) {
-			// Report the miss against the handle the caller actually asked for.
-			return "", err
-		}
-		return "", prefixedErr
-	}
-	return prefixed, nil
 }
 
 // Community represents a Coves community indexed from the firehose
