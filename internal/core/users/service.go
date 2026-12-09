@@ -941,7 +941,6 @@ func (s *userService) GetProfileForViewer(ctx context.Context, did, viewerDID st
 		OriginUsername: user.OriginUsername,
 		OriginURL:      user.OriginURL,
 		OriginSoftware: user.OriginSoftware,
-		Aggregator:     user.Aggregator,
 	}
 
 	// Transform avatar/banner CIDs to URLs using image proxy config.

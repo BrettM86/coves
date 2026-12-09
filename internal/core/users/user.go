@@ -28,9 +28,6 @@ type User struct {
 	TermsVersion string `json:"-" db:"terms_version"`
 	// TermsAcceptedAt is when the account accepted TermsVersion; nil = never.
 	TermsAcceptedAt *time.Time `json:"-" db:"terms_accepted_at"`
-	// Aggregator is true when the DID has an aggregators row. Only GetByDID
-	// and GetByDIDs set it; other reads leave it false, so build views from those.
-	Aggregator bool `json:"-"`
 }
 
 // IndexSource is why a users row exists.
@@ -114,7 +111,6 @@ type ProfileViewDetailed struct {
 	OriginUsername string `json:"originUsername,omitempty"`
 	OriginURL      string `json:"originUrl,omitempty"`
 	OriginSoftware string `json:"originSoftware,omitempty"`
-	Aggregator     bool   `json:"aggregator,omitempty"`
 	// AccountStatus is "suspended" when another viewer reads a banned account.
 	AccountStatus string `json:"accountStatus,omitempty"`
 	// BanNotice is set only on a banned account's own profile.

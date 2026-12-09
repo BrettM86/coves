@@ -476,8 +476,6 @@ type AuthorView struct {
 	OriginUsername string `json:"originUsername,omitempty"`
 	OriginSoftware string `json:"originSoftware,omitempty"`
 
-	Aggregator bool `json:"aggregator,omitempty"`
-
 	// PDSURL is the author's PDS, not exposed to the API — the mirror of
 	// CommunityRef.PDSURL beside it, and needed for the same reason: a postv2
 	// post's blobs live in the AUTHOR's repository, so building their URLs

@@ -747,7 +747,6 @@ func hydrateAuthorProfile(view *posts.AuthorView, user *users.User) {
 	if avatarURL := blobs.HydrateImageURL(blobs.GetImageURLConfig(), user.PDSURL, user.DID, user.AvatarCID, "avatar_small"); avatarURL != "" {
 		view.Avatar = &avatarURL
 	}
-	view.Aggregator = user.Aggregator
 	view.Origin = user.Origin
 	view.OriginUsername = user.OriginUsername
 	view.OriginSoftware = user.OriginSoftware
