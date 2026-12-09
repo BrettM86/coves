@@ -101,4 +101,5 @@ type ProfileView struct {
 	OriginUsername string  `json:"originUsername,omitempty"`
 	OriginURL      string  `json:"originUrl,omitempty"`
 	OriginSoftware string  `json:"originSoftware,omitempty"`
+	Aggregator     bool    `json:"aggregator,omitempty"`
 }

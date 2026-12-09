@@ -48,16 +48,19 @@ import (
 // url.Parse refuses with "missing protocol scheme".
 const unparseablePDSURL = "://"
 
-// reachedProvisioning is the substring ProvisionCommunityAccount wraps every
-// account-creation failure in. No validation rule in the package produces it.
-const reachedProvisioning = "PDS account creation failed"
+// reachedProvisioning is the substring CreateCommunity wraps every provisioner
+// failure in, whether the provisioner stopped at the invite mint, a handle
+// check or createAccount. No validation rule in the package produces it.
+const reachedProvisioning = "failed to provision PDS account"
 
 // newValidationService wires the fake repository to the fail-fast provisioner
-// described above.
-func newValidationService(t *testing.T) (communities.Service, *fakeCommunityRepo) {
+// described above. provisionerOptions are added to the provisioner's options
+// (e.g. an admin password).
+func newValidationService(t *testing.T, provisionerOptions ...communities.PDSClientOption) (communities.Service, *fakeCommunityRepo) {
 	t.Helper()
 	repo := newFakeCommunityRepo()
-	provisioner := communities.NewPDSAccountProvisioner(fakeInstanceDomain, unparseablePDSURL, communities.PrivateHostOptions(true)...)
+	provisioner := communities.NewPDSAccountProvisioner(fakeInstanceDomain, unparseablePDSURL,
+		append(communities.PrivateHostOptions(true), provisionerOptions...)...)
 	service := communities.NewCommunityServiceWithPDSFactory(
 		repo, unparseablePDSURL, fakeInstanceDID, fakeInstanceDomain, provisioner, nil, nil, nil,
 		append(communities.PrivateHostOptions(true), newRoleAuthorizationFixture().option())...)
@@ -82,10 +85,10 @@ func aValidCreateRequest() communities.CreateCommunityRequest {
 // refused by validation — not merely that it failed, but that it stopped before
 // the provisioner was asked to create anything.
 func requireRejectedBeforeProvisioning(
-	t *testing.T, req communities.CreateCommunityRequest,
+	t *testing.T, req communities.CreateCommunityRequest, provisionerOptions ...communities.PDSClientOption,
 ) error {
 	t.Helper()
-	service, repo := newValidationService(t)
+	service, repo := newValidationService(t, provisionerOptions...)
 
 	community, err := service.CreateCommunity(context.Background(), req)
 	require.Error(t, err, "the request was accepted and reached provisioning")
@@ -281,6 +284,92 @@ func TestCreateCommunity_NameFitsThePDSHandleLabel(t *testing.T) {
 	}
 }
 
+// A name on the PDS's reserved list (news, nba, ...) can only become a handle
+// through the admin route: created on a random placeholder, then renamed with
+// the admin password. Without an admin password the name is refused here, on
+// the name field, before any provisioning. The placeholder does not depend on
+// the name, so a reserved name has the same 3-18 character limit as any other.
+func TestCreateCommunity_ReservedNameNeedsTheAdminRoute(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a reserved name without an admin password is refused", func(t *testing.T) {
+		t.Parallel()
+		req := aValidCreateRequest()
+		req.Name = "news"
+
+		err := requireRejectedBeforeProvisioning(t, req)
+		var validation *communities.ValidationError
+		require.ErrorAs(t, err, &validation, "got %v", err)
+		assert.Equal(t, "name", validation.Field)
+	})
+
+	t.Run("a 17-character reserved name with an admin password is not refused by this rule", func(t *testing.T) {
+		t.Parallel()
+		req := aValidCreateRequest()
+		req.Name = "examplesyndicated" // 17 characters, within the PDS's 18-character label
+
+		requireAcceptedBy(t, req, "name", communities.WithPDSAdminPassword("pds-admin-secret"))
+	})
+
+	t.Run("an unreserved name without an admin password is not refused by this rule", func(t *testing.T) {
+		t.Parallel()
+		req := aValidCreateRequest()
+		req.Name = "gardening"
+
+		requireAcceptedBy(t, req, "name")
+	})
+
+	t.Run("a reserved topic name with an admin password is not refused by this rule", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"news", "music"} {
+			req := aValidCreateRequest()
+			req.Name = name
+
+			requireAcceptedBy(t, req, "name", communities.WithPDSAdminPassword("pds-admin-secret"))
+		}
+	})
+}
+
+// Coves refuses some community names outright, whether or not the PDS reserves
+// them: feed and moderation words, staff and account words, and infrastructure
+// labels. The refusal is on the name field, before any repository or PDS call,
+// in any letter case. These cases run with an admin password, so a name the PDS
+// reserves is refused by Coves's own list, not for lacking the admin route.
+// Representative names only; the list itself lives in the implementation.
+func TestCreateCommunity_RefusesNamesOnTheCovesDenyList(t *testing.T) {
+	t.Parallel()
+
+	denied := map[string]string{
+		"feed sort hot":                         "hot",
+		"feed sort best":                        "best",
+		"feed sort rising":                      "rising",
+		"feed sort controversial":               "controversial",
+		"feed subscribed":                       "subscribed",
+		"feed timeline":                         "timeline",
+		"feed discover":                         "discover",
+		"the product name":                      "coves",
+		"the moderation log":                    "modlog",
+		"staff admin, also PDS-reserved":        "admin",
+		"support help, also PDS-reserved":       "help",
+		"infrastructure api, also PDS-reserved": "api",
+		"mixed case":                            "Admin",
+		"hyphenated account word":               "sign-up",
+		"network name":                          "bsky",
+	}
+	for caseName, name := range denied {
+		t.Run(caseName, func(t *testing.T) {
+			t.Parallel()
+			req := aValidCreateRequest()
+			req.Name = name
+
+			err := requireRejectedBeforeProvisioning(t, req, communities.WithPDSAdminPassword("pds-admin-secret"))
+			var validation *communities.ValidationError
+			require.ErrorAs(t, err, &validation, "got %v", err)
+			assert.Equal(t, "name", validation.Field)
+		})
+	}
+}
+
 func TestValidateHandle(t *testing.T) {
 	t.Parallel()
 	service, _ := newFakeBackedService(t)
@@ -411,9 +500,11 @@ func TestResolveScopedIdentifier_RejectsDomainsThatAreNotDomains(t *testing.T) {
 // T0 can follow. The full accepting path, where a legal request goes on to
 // provision a real account, is proven in service_create_validation_test.go
 // against a real PDS.
-func validationOutcome(t *testing.T, req communities.CreateCommunityRequest) (passed bool, err error) {
+func validationOutcome(
+	t *testing.T, req communities.CreateCommunityRequest, provisionerOptions ...communities.PDSClientOption,
+) (passed bool, err error) {
 	t.Helper()
-	service, _ := newValidationService(t)
+	service, _ := newValidationService(t, provisionerOptions...)
 
 	_, err = service.CreateCommunity(context.Background(), req)
 	if err != nil && strings.Contains(err.Error(), reachedProvisioning) {
@@ -424,9 +515,11 @@ func validationOutcome(t *testing.T, req communities.CreateCommunityRequest) (pa
 
 // requireAcceptedBy asserts that whatever happened to the request, the named
 // field was not the reason it stopped.
-func requireAcceptedBy(t *testing.T, req communities.CreateCommunityRequest, field string) {
+func requireAcceptedBy(
+	t *testing.T, req communities.CreateCommunityRequest, field string, provisionerOptions ...communities.PDSClientOption,
+) {
 	t.Helper()
-	passed, err := validationOutcome(t, req)
+	passed, err := validationOutcome(t, req, provisionerOptions...)
 	if passed {
 		return
 	}

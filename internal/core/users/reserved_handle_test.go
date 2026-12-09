@@ -97,3 +97,27 @@ func TestValidateRegisterRequest_RejectsReservedCommunityHandles(t *testing.T) {
 		t.Fatalf("registration with a reserved handle = %v, want InvalidHandleError", err)
 	}
 }
+
+// Community creation and the rename command ask the PDS's reserved-name list
+// whether a community name needs the admin handle route. Names are matched in
+// any letter case, as handles are case-insensitive.
+func TestIsPDSReservedHandleName(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"news", true},
+		{"NBA", true},
+		{"gardening", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsPDSReservedHandleName(tc.name); got != tc.want {
+				t.Fatalf("IsPDSReservedHandleName(%q) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}

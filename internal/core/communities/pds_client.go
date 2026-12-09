@@ -36,8 +36,8 @@ type pdsClientConfig struct {
 	// pds/factory.go's field of the same name is the shape this copies.
 	transportOptions []covesoauth.Option
 
-	// pdsAdminPassword mints community invite codes. Only
-	// NewPDSAccountProvisioner reads it.
+	// pdsAdminPassword mints community invite codes and moves reserved-name
+	// communities to their bare handle. Only NewPDSAccountProvisioner reads it.
 	pdsAdminPassword string
 
 	// roles and roleAuthorizer are the community service's role index and
@@ -71,8 +71,10 @@ func WithPrivateHostsAllowed() PDSClientOption { // coves:allow-ssrf-hatch: this
 }
 
 // WithPDSAdminPassword sets the PDS admin password used to mint community invite
-// codes. Only NewPDSAccountProvisioner uses it; empty leaves createAccount
-// without an invite, which suits a PDS with invites off.
+// codes and to move reserved-name communities to their bare handle with
+// admin.updateAccountHandle. Only NewPDSAccountProvisioner uses it; empty
+// leaves createAccount without an invite, which suits a PDS with invites off,
+// and refuses names on the PDS's reserved list.
 func WithPDSAdminPassword(password string) PDSClientOption {
 	return func(c *pdsClientConfig) { c.pdsAdminPassword = password }
 }
@@ -142,6 +144,18 @@ func PrivateHostOptions(allowPrivate bool) []PDSClientOption {
 // entirely, so each attempt is a full guarded round trip — resolved, classified
 // and dialled afresh — rather than a retry against an address vetted once.
 func newPDSHTTPClient(opts ...PDSClientOption) *http.Client {
+	return buildPDSHTTPClient(true, opts...)
+}
+
+// newPDSAdminHTTPClient is newPDSHTTPClient that never follows a redirect: the
+// redirect response itself comes back, and xrpc reports it as an error. Calls
+// carrying the PDS admin password go through it, so the password reaches only
+// the URL it was addressed to.
+func newPDSAdminHTTPClient(opts ...PDSClientOption) *http.Client {
+	return buildPDSHTTPClient(false, opts...)
+}
+
+func buildPDSHTTPClient(followRedirects bool, opts ...PDSClientOption) *http.Client {
 	cfg := &pdsClientConfig{}
 	for _, opt := range opts {
 		opt(cfg)
@@ -154,6 +168,9 @@ func newPDSHTTPClient(opts ...PDSClientOption) *http.Client {
 	// Cleared so the 30s below is a budget for the whole call rather than for
 	// each of four attempts, which is how util.RobustHTTPClient spends it.
 	inner.Timeout = 0
+	if !followRedirects {
+		inner.CheckRedirect = refuseRedirect
+	}
 
 	// coves:allow-bare-client: NewClient installs cleanhttp.DefaultPooledClient (go-retryablehttp client.go:431); the next line replaces it with the guarded client built above
 	retryClient := retryablehttp.NewClient()
@@ -168,7 +185,18 @@ func newPDSHTTPClient(opts ...PDSClientOption) *http.Client {
 
 	client := retryClient.StandardClient()
 	client.Timeout = pdsRequestTimeout
+	if !followRedirects {
+		// The inner client hands the redirect back as a response; the outer
+		// one would otherwise follow it.
+		client.CheckRedirect = refuseRedirect
+	}
 	return client
+}
+
+// refuseRedirect makes an http.Client return a redirect response instead of
+// following it.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // pdsRetryPolicy is indigo's XRPC retry policy with the transport's own

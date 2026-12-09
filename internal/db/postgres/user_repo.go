@@ -115,14 +115,14 @@ func (r *postgresUserRepo) Create(ctx context.Context, user *users.User) (*users
 // GetByDID retrieves a user by their DID
 func (r *postgresUserRepo) GetByDID(ctx context.Context, did string) (*users.User, error) {
 	user := &users.User{}
-	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source, terms_version, terms_accepted_at FROM users WHERE did = $1`
+	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source, terms_version, terms_accepted_at, EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did) FROM users WHERE did = $1`
 
 	var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware, termsVersion sql.NullString
 	var termsAcceptedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, did).
 		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
 			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource,
-			&termsVersion, &termsAcceptedAt)
+			&termsVersion, &termsAcceptedAt, &user.Aggregator)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, users.ErrUserNotFound
@@ -321,7 +321,7 @@ func (r *postgresUserRepo) GetByDIDs(ctx context.Context, dids []string) (map[st
 
 	// Build parameterized query with IN clause
 	// Use ANY($1) for PostgreSQL array support with pq.Array() for type conversion
-	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source FROM users WHERE did = ANY($1)`
+	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source, EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did) FROM users WHERE did = ANY($1)`
 
 	rows, err := r.db.QueryContext(ctx, query, pq.Array(dids))
 	if err != nil {
@@ -339,7 +339,7 @@ func (r *postgresUserRepo) GetByDIDs(ctx context.Context, dids []string) (map[st
 		user := &users.User{}
 		var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware sql.NullString
 		err := rows.Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
-			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource)
+			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource, &user.Aggregator)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan user row: %w", err)
 		}

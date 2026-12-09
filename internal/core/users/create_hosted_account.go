@@ -68,7 +68,7 @@ func ValidateHostedHandle(handle, serviceDomain string) error {
 		reason = fmt.Sprintf("the name before .%s must be at least %d characters", domain, hostedHandleMinLength)
 	case len(name) > hostedHandleMaxLength:
 		reason = fmt.Sprintf("the name before .%s must be at most %d characters", domain, hostedHandleMaxLength)
-	case isReservedHandleName(name):
+	case IsPDSReservedHandleName(name):
 		reason = "this name is reserved"
 	case strings.HasPrefix(name, communityHandlePrefix):
 		reason = `handles starting with "c-" are reserved for communities on this instance`
@@ -76,11 +76,6 @@ func ValidateHostedHandle(handle, serviceDomain string) error {
 		return nil
 	}
 	return &InvalidHandleError{Handle: normalized, Reason: reason}
-}
-
-func isReservedHandleName(name string) bool {
-	_, reserved := pdsReservedHandleNames[name]
-	return reserved
 }
 
 // createdPDSAccount is the part of a createAccount answer the AppView uses.

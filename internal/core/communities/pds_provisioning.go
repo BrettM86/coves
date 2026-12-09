@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"Coves/internal/core/users"
 
 	"github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/xrpc" //nolint:staticcheck // SA1019: atclient changes error formatting and URL handling; migration tracked separately
@@ -50,8 +53,13 @@ type PDSAccountProvisioner struct {
 	httpClient *http.Client
 
 	// pdsAdminPassword, when set, mints a single-use invite before each
-	// createAccount. Never logged.
+	// createAccount and moves reserved-name communities to their bare handle.
+	// Never logged.
 	pdsAdminPassword string
+
+	// adminHTTPClient is httpClient without redirects, for the calls that
+	// carry the admin password; see newPDSAdminHTTPClient.
+	adminHTTPClient *http.Client
 }
 
 // NewPDSAccountProvisioner creates a new provisioner for V2.0 (PDS-managed keys)
@@ -71,6 +79,7 @@ func NewPDSAccountProvisioner(instanceDomain, pdsURL string, opts ...PDSClientOp
 		pdsURL:           pdsURL,
 		httpClient:       newPDSHTTPClient(opts...),
 		pdsAdminPassword: cfg.pdsAdminPassword,
+		adminHTTPClient:  newPDSAdminHTTPClient(opts...),
 	}
 }
 
@@ -177,8 +186,38 @@ func (p *PDSAccountProvisioner) CreatePreparedCommunityAccount(
 	emailStr := prepared.Email
 	passwordStr := prepared.Password
 
+	// createAccount refuses a name on the PDS's reserved list, so such a
+	// community is created on a random placeholder handle and then moved to its
+	// bare handle with the admin route; see needsPlaceholderRoute.
+	// The bare handle derives from the name, not from prepared.Handle:
+	// provisioning rows written before reserved names took their bare handle
+	// carry the legacy c-<name> placeholder there.
+	reserved := needsPlaceholderRoute(prepared.Name)
+	createHandle := prepared.Handle
+	bareHandle := reservedBareHandle(prepared.Name, p.instanceDomain)
+	if reserved {
+		if !p.CanProvisionReservedNames() {
+			return nil, fmt.Errorf("community name %s is reserved on the PDS and no PDS admin password is configured", prepared.Name)
+		}
+		// The admin rename would only fail late, after the account was made
+		// on the placeholder, if another account already holds the bare
+		// handle, so ask first and create nothing when it is held.
+		holder, err := p.resolveHandle(ctx, bareHandle)
+		if err != nil {
+			return nil, fmt.Errorf("community %s: %w: %w", prepared.Name, errReservedHandleCheckFailed, err)
+		}
+		if holder != "" {
+			return nil, fmt.Errorf("community %s: %s is held by %s: %w", prepared.Name, bareHandle, holder, ErrHandleTaken)
+		}
+		label, err := generatePlaceholderLabel()
+		if err != nil {
+			return nil, fmt.Errorf("community %s: failed to generate a placeholder handle: %w", prepared.Name, err)
+		}
+		createHandle = label + "." + p.instanceDomain
+	}
+
 	input := &atproto.ServerCreateAccount_Input{
-		Handle:   prepared.Handle,
+		Handle:   createHandle,
 		Email:    &emailStr,
 		Password: &passwordStr,
 		// No Did parameter - let PDS generate it
@@ -206,6 +245,17 @@ func (p *PDSAccountProvisioner) CreatePreparedCommunityAccount(
 		return nil, fmt.Errorf("PDS account creation failed for community %s: %w", prepared.Name, err)
 	}
 
+	handle := output.Handle
+	if reserved {
+		// The account exists on the placeholder. A failure here leaves it
+		// there; the caller keeps the provisioning account, and a retry
+		// resumes it and finishes the rename.
+		if err := p.SetReservedHandle(ctx, prepared.PDSURL, output.Did, bareHandle); err != nil {
+			return nil, fmt.Errorf("community %s: %w: %w", prepared.Name, ErrReservedHandleUpdateFailed, err)
+		}
+		handle = bareHandle
+	}
+
 	// Return account credentials with cleartext password
 	// CRITICAL: The password MUST be encrypted (not hashed) before database storage
 	// We need to recover the plaintext password to call com.atproto.server.createSession
@@ -213,7 +263,7 @@ func (p *PDSAccountProvisioner) CreatePreparedCommunityAccount(
 	// The repository layer seals it with the application credential cipher.
 	return &CommunityPDSAccount{
 		DID:            output.Did,        // The community's DID (PDS-generated)
-		Handle:         output.Handle,     // e.g., gaming.community.coves.social
+		Handle:         handle,            // e.g., gaming.coves.social
 		Email:          prepared.Email,    // community-gaming@community.coves.social
 		Password:       prepared.Password, // Cleartext - will be encrypted by repository
 		AccessToken:    output.AccessJwt,  // JWT for making API calls
@@ -224,14 +274,81 @@ func (p *PDSAccountProvisioner) CreatePreparedCommunityAccount(
 	}, nil
 }
 
+// needsPlaceholderRoute reports whether a community name cannot be created on
+// its bare handle with createAccount and so takes the placeholder route: the
+// account is created on a random placeholder handle, then moved to
+// <name>.<domain> with com.atproto.admin.updateAccountHandle. The trigger is
+// known before any PDS call, from our mirror of the PDS reserved list; other
+// createAccount failures never route here. Names longer than the PDS handle
+// label limit will route here too once that limit is lifted for the admin
+// rename.
+func needsPlaceholderRoute(name string) bool {
+	return users.IsPDSReservedHandleName(name)
+}
+
+const (
+	// placeholderLabelLength is the length of a placeholder handle's label,
+	// within the PDS's 3-18 character label limits.
+	placeholderLabelLength = 12
+	// placeholderLabelAlphabet has no hyphen, so a placeholder label never
+	// starts with the legacy "c-" community prefix.
+	placeholderLabelAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+)
+
+// generatePlaceholderLabel returns a random placeholder handle label from
+// crypto/rand that is not on the PDS reserved list, so createAccount accepts it.
+func generatePlaceholderLabel() (string, error) {
+	for {
+		buf := make([]byte, placeholderLabelLength)
+		if _, err := rand.Read(buf); err != nil {
+			return "", fmt.Errorf("failed to generate random bytes: %w", err)
+		}
+		// 256 is not a multiple of 36, so the modulo is slightly biased;
+		// the label only needs to be unpredictable enough not to collide.
+		for i, b := range buf {
+			buf[i] = placeholderLabelAlphabet[int(b)%len(placeholderLabelAlphabet)]
+		}
+		label := string(buf)
+		if !users.IsPDSReservedHandleName(label) {
+			return label, nil
+		}
+	}
+}
+
+// reservedBareHandle is the handle a community name takes: <name>.<domain>,
+// lower-cased.
+func reservedBareHandle(name, instanceDomain string) string {
+	return strings.ToLower(name + "." + instanceDomain)
+}
+
+// resolveHandle asks the configured PDS which DID holds handle. HandleNotFound
+// is "" with no error; any other failure is an error.
+func (p *PDSAccountProvisioner) resolveHandle(ctx context.Context, handle string) (string, error) {
+	client := &xrpc.Client{Client: p.httpClient, Host: p.pdsURL}
+	out, err := atproto.IdentityResolveHandle(ctx, client, handle)
+	if err != nil {
+		var xrpcErr *xrpc.Error
+		var body *xrpc.XRPCError
+		if errors.As(err, &xrpcErr) && xrpcErr.StatusCode == http.StatusBadRequest &&
+			errors.As(xrpcErr.Wrapped, &body) && body.ErrStr == "HandleNotFound" {
+			return "", nil
+		}
+		return "", fmt.Errorf("resolveHandle %s: %w", handle, err)
+	}
+	if out.Did == "" {
+		return "", fmt.Errorf("the PDS resolved %s to an empty DID", handle)
+	}
+	return out.Did, nil
+}
+
 // mintInviteCode calls com.atproto.server.createInviteCode with useCount 1.
-// indigo sends AdminToken as basic auth admin:<password> for this method. The
-// client is the guarded p.httpClient for the reason given in
-// CreatePreparedCommunityAccount.
+// indigo sends AdminToken as basic auth admin:<password> for this method, so
+// the client is p.adminHTTPClient: guarded like p.httpClient, and it does not
+// follow redirects, so the password reaches only the configured PDS.
 func (p *PDSAccountProvisioner) mintInviteCode(ctx context.Context, pdsURL string) (string, error) {
 	adminPassword := p.pdsAdminPassword
 	client := &xrpc.Client{
-		Client:     p.httpClient,
+		Client:     p.adminHTTPClient,
 		Host:       pdsURL,
 		AdminToken: &adminPassword,
 	}
@@ -292,4 +409,39 @@ func FetchPDSDID(ctx context.Context, pdsURL string, opts ...PDSClientOption) (s
 	}
 
 	return resp.Did, nil
+}
+
+// errReservedHandleCheckFailed marks a reserved-name community whose bare
+// handle could not be checked on the PDS. Nothing was created, and the failure
+// is not a createAccount refusal.
+var errReservedHandleCheckFailed = errors.New("reserved handle check failed")
+
+// CanProvisionReservedNames reports whether reserved names can be provisioned
+// through the admin handle route, which needs the PDS admin password.
+func (p *PDSAccountProvisioner) CanProvisionReservedNames() bool {
+	return p.pdsAdminPassword != ""
+}
+
+// SetReservedHandle moves an account to handle with
+// com.atproto.admin.updateAccountHandle, the one route the PDS lets past its
+// reserved-name list. It sends the admin password, so it refuses, before any
+// request, a pdsURL other than the configured PDS, and it does not follow
+// redirects.
+func (p *PDSAccountProvisioner) SetReservedHandle(ctx context.Context, pdsURL, did, handle string) error {
+	if !p.CanProvisionReservedNames() {
+		return errors.New("no PDS admin password is configured")
+	}
+	if strings.TrimSuffix(pdsURL, "/") != strings.TrimSuffix(p.pdsURL, "/") {
+		return fmt.Errorf("account %s is on PDS %s, not the configured PDS; refusing to send the admin password", did, pdsURL)
+	}
+	adminPassword := p.pdsAdminPassword
+	client := &xrpc.Client{
+		Client:     p.adminHTTPClient,
+		Host:       p.pdsURL,
+		AdminToken: &adminPassword,
+	}
+	if err := atproto.AdminUpdateAccountHandle(ctx, client, &atproto.AdminUpdateAccountHandle_Input{Did: did, Handle: handle}); err != nil {
+		return fmt.Errorf("admin.updateAccountHandle %s to %s: %w", did, handle, err)
+	}
+	return nil
 }

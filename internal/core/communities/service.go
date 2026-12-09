@@ -264,7 +264,7 @@ func (s *communityService) CreateCommunity(ctx context.Context, req CreateCommun
 	//   1. Generate a signing keypair (stored in PDS, we never see it)
 	//   2. Create a DID (did:plc:xxx)
 	//   3. Return credentials (DID, tokens)
-	pdsAccount, resumed, err := s.provisionOrResumeCommunityAccount(ctx, req)
+	pdsAccount, resumed, provisioningHandle, err := s.provisionOrResumeCommunityAccount(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +421,7 @@ func (s *communityService) CreateCommunity(ctx context.Context, req CreateCommun
 	// 2. Re-authenticate if access tokens expire
 	// If this fails, the provisioning account still holds the password and a
 	// retry of the same request resumes the account.
-	if err := s.persistCreatedCommunity(ctx, community); err != nil {
+	if err := s.persistCreatedCommunity(ctx, community, provisioningHandle); err != nil {
 		return nil, fmt.Errorf("failed to persist community with credentials: %w", err)
 	}
 
@@ -509,8 +509,11 @@ func (s *communityService) writeCreatorOwnerRecord(ctx context.Context, account 
 }
 
 // provisionOrResumeCommunityAccount returns the PDS account for a community
-// being created, and whether it was resumed from an earlier interrupted create
-// rather than created now.
+// being created, whether it was resumed from an earlier interrupted create
+// rather than created now, and the handle its provisioning account is stored
+// under. That key can differ from the account's handle: a row written before
+// communities took bare handles is keyed by the legacy c-<name> handle even
+// when the account ends on <name>.<domain>.
 //
 // The generated credentials are saved as a provisioning account BEFORE
 // createAccount. The password is generated here, so that row is enough to sign
@@ -518,10 +521,10 @@ func (s *communityService) writeCreatorOwnerRecord(ctx context.Context, account 
 // fails, no account is created. A later create for the same handle by the same
 // creator signs in with the saved credentials instead of creating a second
 // account, which the PDS would refuse because the handle is taken.
-func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context, req CreateCommunityRequest) (*CommunityPDSAccount, bool, error) {
+func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context, req CreateCommunityRequest) (*CommunityPDSAccount, bool, string, error) {
 	prepared, err := s.provisioner.PrepareCommunityAccount(req.Name)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to provision PDS account for community: %w", err)
+		return nil, false, "", fmt.Errorf("failed to provision PDS account for community: %w", err)
 	}
 
 	pending, err := s.repo.GetProvisioningAccountByHandle(ctx, prepared.Handle)
@@ -537,10 +540,10 @@ func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context
 		// legacy c- handle, or the (name, origin) pair.
 		taken, lookupErr := LocalNameTaken(ctx, s.repo, req.Name, s.instanceDomain)
 		if lookupErr != nil {
-			return nil, false, fmt.Errorf("failed to check whether community handle %s is taken: %w", prepared.Handle, lookupErr)
+			return nil, false, "", fmt.Errorf("failed to check whether community handle %s is taken: %w", prepared.Handle, lookupErr)
 		}
 		if taken {
-			return nil, false, fmt.Errorf("community %s: %w", prepared.Handle, ErrHandleTaken)
+			return nil, false, "", fmt.Errorf("community %s: %w", prepared.Handle, ErrHandleTaken)
 		}
 		saveErr := s.saveNewProvisioningAccount(ctx, &ProvisioningAccount{
 			Handle:       prepared.Handle,
@@ -553,20 +556,21 @@ func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context
 		})
 		if errors.Is(saveErr, ErrProvisioningAccountExists) {
 			// A concurrent create for the same name saved first.
-			return nil, false, fmt.Errorf("community %s is being created: %w", prepared.Handle, ErrHandleTaken)
+			return nil, false, "", fmt.Errorf("community %s is being created: %w", prepared.Handle, ErrHandleTaken)
 		}
 		if saveErr != nil {
-			return nil, false, fmt.Errorf("failed to save community provisioning account: %w", saveErr)
+			return nil, false, "", fmt.Errorf("failed to save community provisioning account: %w", saveErr)
 		}
-		return s.createProvisionedAccount(ctx, prepared)
+		account, resumed, err := s.createProvisionedAccount(ctx, prepared)
+		return account, resumed, prepared.Handle, err
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to look up community provisioning account: %w", err)
+		return nil, false, "", fmt.Errorf("failed to look up community provisioning account: %w", err)
 	}
 
 	// Never resume an account another creator started: the name is taken.
 	if pending.CreatedByDID != req.CreatedByDID || pending.HostedByDID != req.HostedByDID {
-		return nil, false, fmt.Errorf("community %s is being created by another creator: %w", prepared.Handle, ErrHandleTaken)
+		return nil, false, "", fmt.Errorf("community %s is being created by another creator: %w", prepared.Handle, ErrHandleTaken)
 	}
 
 	stored := &PreparedCommunityAccount{
@@ -580,12 +584,14 @@ func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context
 	if errors.Is(err, errPDSSessionAuthenticationFailed) {
 		// The interrupted create never made the account: make it now, with the
 		// password already saved.
-		return s.createProvisionedAccount(ctx, stored)
+		account, resumed, err := s.createProvisionedAccount(ctx, stored)
+		return account, resumed, pending.Handle, err
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to resume PDS account for community %s: %w", pending.Handle, err)
+		return nil, false, "", fmt.Errorf("failed to resume PDS account for community %s: %w", pending.Handle, err)
 	}
-	return s.resumeProvisionedAccount(ctx, stored, session)
+	account, resumed, err := s.resumeProvisionedAccount(ctx, stored, session)
+	return account, resumed, pending.Handle, err
 }
 
 // resumeProvisionedAccount returns the account a session opened with saved
@@ -604,9 +610,27 @@ func (s *communityService) resumeProvisionedAccount(
 		return nil, false, fmt.Errorf("failed to check community %s for stored credentials: %w", session.Did, err)
 	}
 
+	// A reserved-name account whose session shows any handle other than its
+	// bare <name>.<domain> (its placeholder, after a failed admin rename) is
+	// renamed before anything is written with the handle. If the rename was
+	// applied and only its response lost, the session already shows the bare
+	// handle. The bare handle derives from the name: stored.Handle is the
+	// provisioning row's key, and a row written before reserved names took
+	// their bare handle holds the legacy c-<name> placeholder there.
+	handle := session.Handle
+	if needsPlaceholderRoute(stored.Name) {
+		bareHandle := reservedBareHandle(stored.Name, s.instanceDomain)
+		if !strings.EqualFold(handle, bareHandle) {
+			if err := s.provisioner.SetReservedHandle(ctx, stored.PDSURL, session.Did, bareHandle); err != nil {
+				return nil, false, fmt.Errorf("failed to resume PDS account for community %s: %w: %w", stored.Handle, ErrReservedHandleUpdateFailed, err)
+			}
+		}
+		handle = bareHandle
+	}
+
 	return &CommunityPDSAccount{
 		DID:          session.Did,
-		Handle:       session.Handle,
+		Handle:       handle,
 		Email:        stored.Email,
 		Password:     stored.Password,
 		AccessToken:  session.AccessJwt,
@@ -640,6 +664,28 @@ func (s *communityService) createProvisionedAccount(ctx context.Context, prepare
 		return account, false, nil
 	}
 	createErr := fmt.Errorf("failed to provision PDS account for community: %w", err)
+	if errors.Is(err, ErrReservedHandleUpdateFailed) || errors.Is(err, errReservedHandleCheckFailed) {
+		// Either the account exists on its placeholder handle, or the bare
+		// handle could not be checked and nothing was created. The
+		// provisioning account stays, and a retry resumes it.
+		return nil, false, createErr
+	}
+	if errors.Is(err, ErrHandleTaken) {
+		// Another account holds a reserved name's bare handle, so nothing was
+		// created. As for a createAccount refusal, an overlapping create by
+		// the same creator may have made this community's account first: the
+		// saved credentials decide.
+		session, sessionErr := createPDSSession(ctx, s.pdsHTTPClient, prepared.PDSURL, prepared.Email, prepared.Password)
+		switch {
+		case sessionErr == nil:
+			return s.resumeProvisionedAccount(ctx, prepared, session)
+		case errors.Is(sessionErr, errPDSSessionAuthenticationFailed):
+			s.deleteProvisioningAccount(ctx, prepared.Handle)
+			return nil, false, createErr
+		default:
+			return nil, false, fmt.Errorf("%w (checking for an existing account also failed: %w)", createErr, sessionErr)
+		}
+	}
 	var xrpcErr *xrpc.Error
 	if !errors.As(err, &xrpcErr) || xrpcErr.StatusCode < 400 || xrpcErr.StatusCode >= 500 ||
 		xrpcErr.StatusCode == http.StatusRequestTimeout || xrpcErr.StatusCode == http.StatusTooManyRequests {
@@ -704,9 +750,9 @@ const (
 var communityPersistBackoffs = []time.Duration{100 * time.Millisecond, 400 * time.Millisecond}
 
 // persistCreatedCommunity stores a created community with its credentials, then
-// deletes its provisioning account. Transient failures are retried; a refusal
+// deletes its provisioning account, stored under provisioningHandle. Transient failures are retried; a refusal
 // that a retry cannot change is returned at once.
-func (s *communityService) persistCreatedCommunity(ctx context.Context, community *Community) error {
+func (s *communityService) persistCreatedCommunity(ctx context.Context, community *Community, provisioningHandle string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), communityPersistTimeout)
 	defer cancel()
 
@@ -727,7 +773,7 @@ func (s *communityService) persistCreatedCommunity(ctx context.Context, communit
 		}
 	}
 
-	s.deleteProvisioningAccount(ctx, community.Handle)
+	s.deleteProvisioningAccount(ctx, provisioningHandle)
 	return nil
 }
 
@@ -2057,6 +2103,20 @@ func (s *communityService) validateCreateRequest(req CreateCommunityRequest) err
 	// "sharp". Reserving the prefix keeps that derivation unambiguous.
 	if strings.HasPrefix(strings.ToLower(req.Name), communityHandlePrefix) {
 		return NewValidationError("name", `must not start with "c-" (reserved prefix for community handles)`)
+	}
+
+	if isDeniedCommunityName(req.Name) {
+		return NewValidationError("name", "is not available as a community name")
+	}
+
+	// A name on the PDS's reserved list becomes a handle only through the admin
+	// route: created on a random placeholder, then renamed. That needs the
+	// admin password. The placeholder does not derive from the name, so the
+	// normal length limits above are the only ones.
+	if needsPlaceholderRoute(req.Name) {
+		if s.provisioner == nil || !s.provisioner.CanProvisionReservedNames() {
+			return NewValidationError("name", "is reserved on this instance's PDS")
+		}
 	}
 
 	if err := validateDescription(req.Description); err != nil {

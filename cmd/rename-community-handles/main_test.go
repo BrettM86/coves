@@ -39,10 +39,12 @@ type fakeInstance struct {
 	resolveErrs []error // returned, one per call, before answering
 	appViewLag  int
 	pending     map[string]*pendingRename
-	updates     []string
-	updateErr   error
-	sleeps      []time.Duration
-	out         []string
+	updates     []string // session renames (UpdateHandle), "<did> <handle>"
+	// adminUpdates are admin renames (SetHandleAsAdmin), "<did> <handle>".
+	adminUpdates []string
+	updateErr    error
+	sleeps       []time.Duration
+	out          []string
 }
 
 type pendingRename struct {
@@ -109,7 +111,7 @@ func (f *fakeInstance) ResolveHandle(_ context.Context, _, handle string) (strin
 		f.resolveErrs = f.resolveErrs[1:]
 		return "", err
 	}
-	if len(f.updates) > 0 && (f.pdsLag < 0 || f.pdsReads < f.pdsLag) {
+	if len(f.updates)+len(f.adminUpdates) > 0 && (f.pdsLag < 0 || f.pdsReads < f.pdsLag) {
 		f.pdsReads++
 		return "", nil
 	}
@@ -121,6 +123,22 @@ func (f *fakeInstance) UpdateHandle(_ context.Context, community *communities.Co
 		return f.updateErr
 	}
 	f.updates = append(f.updates, community.DID+" "+newHandle)
+	f.applyPDSHandle(community, newHandle)
+	return nil
+}
+
+// SetHandleAsAdmin is the admin route (com.atproto.admin.updateAccountHandle),
+// which the PDS lets past its reserved-name list.
+func (f *fakeInstance) SetHandleAsAdmin(_ context.Context, community *communities.Community, newHandle string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.adminUpdates = append(f.adminUpdates, community.DID+" "+newHandle)
+	f.applyPDSHandle(community, newHandle)
+	return nil
+}
+
+func (f *fakeInstance) applyPDSHandle(community *communities.Community, newHandle string) {
 	f.pdsReads = 0
 	for handle, did := range f.pdsHandles {
 		if did == community.DID {
@@ -129,7 +147,6 @@ func (f *fakeInstance) UpdateHandle(_ context.Context, community *communities.Co
 	}
 	f.pdsHandles[newHandle] = community.DID
 	f.pending[community.DID] = &pendingRename{handle: newHandle}
-	return nil
 }
 
 func (f *fakeInstance) deps() renameDeps {
@@ -460,6 +477,11 @@ func (s *fakePDSServer) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		detail = "as " + in.Identifier
 	}
+	if method == "com.atproto.admin.updateAccountHandle" {
+		var in struct{ DID, Handle string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		detail += " " + in.DID + " " + in.Handle
+	}
 	s.calls = append(s.calls, method+" "+detail)
 	w.Header().Set("Content-Type", "application/json")
 	switch method {
@@ -467,7 +489,7 @@ func (s *fakePDSServer) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"did": s.sessionDID, "handle": "c-hoops.coves.example.com", "accessJwt": "access", "refreshJwt": "refresh",
 		})
-	case "com.atproto.identity.updateHandle", "com.atproto.server.deleteSession":
+	case "com.atproto.identity.updateHandle", "com.atproto.server.deleteSession", "com.atproto.admin.updateAccountHandle":
 		w.WriteHeader(http.StatusOK)
 	case "com.atproto.identity.resolveHandle":
 		w.WriteHeader(s.resolveCode)
@@ -546,4 +568,153 @@ func TestXRPCHandlePDS_ResolveHandle(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A reserved bare name (news, nba, ...) is one the PDS refuses through
+// identity.updateHandle; only com.atproto.admin.updateAccountHandle takes it.
+// With the admin route configured for the community's PDS, the forward rename
+// goes that way. Everything else keeps the session route and its skips.
+func TestRenameHandles_ReservedNamesUseTheAdminRoute(t *testing.T) {
+	const adminPDS = "https://pds.example"
+
+	t.Run("a reserved name is renamed with the admin route", func(t *testing.T) {
+		f := newFakeInstance(hosted("did:plc:news", "c-news."+renameDomain))
+		opts := applyOptions()
+		opts.AdminPDSURL = adminPDS
+
+		report, err := renameHandles(context.Background(), f.deps(), opts)
+
+		require.NoError(t, err)
+		assert.Equal(t, renameReport{Renamed: 1}, report)
+		assert.Equal(t, []string{"did:plc:news news.coves.example.com"}, f.adminUpdates)
+		assert.Empty(t, f.updates, "identity.updateHandle refuses a reserved name")
+		assert.Equal(t, "news.coves.example.com", f.communities["did:plc:news"].Handle)
+	})
+
+	t.Run("a dry run reports the reserved name as one it would rename", func(t *testing.T) {
+		f := newFakeInstance(hosted("did:plc:news", "c-news."+renameDomain))
+		opts := applyOptions()
+		opts.Apply = false
+		opts.AdminPDSURL = adminPDS
+
+		report, err := renameHandles(context.Background(), f.deps(), opts)
+
+		require.NoError(t, err)
+		assert.Equal(t, renameReport{WouldRename: 1}, report)
+		assert.Empty(t, f.adminUpdates)
+		assert.Empty(t, f.updates)
+	})
+
+	skipped := []struct {
+		name        string
+		community   *communities.Community
+		adminPDSURL string
+	}{
+		{
+			name:        "without the admin route a reserved name is still skipped",
+			community:   hosted("did:plc:news", "c-news."+renameDomain),
+			adminPDSURL: "",
+		},
+		{
+			name: "a reserved name on another PDS is skipped",
+			community: func() *communities.Community {
+				c := hosted("did:plc:news", "c-news."+renameDomain)
+				c.PDSURL = "https://other.example"
+				return c
+			}(),
+			adminPDSURL: adminPDS,
+		},
+		{
+			name:        "a reserved name shorter than 3 characters is skipped",
+			community:   hosted("did:plc:at", "c-at."+renameDomain),
+			adminPDSURL: adminPDS,
+		},
+	}
+	for _, tc := range skipped {
+		for _, apply := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s (apply=%t)", tc.name, apply), func(t *testing.T) {
+				row := *tc.community
+				f := newFakeInstance(&row)
+				opts := applyOptions()
+				opts.Apply = apply
+				opts.AdminPDSURL = tc.adminPDSURL
+
+				report, err := renameHandles(context.Background(), f.deps(), opts)
+
+				require.NoError(t, err)
+				assert.Equal(t, renameReport{Skipped: 1}, report)
+				assert.Empty(t, f.adminUpdates)
+				assert.Empty(t, f.updates)
+			})
+		}
+	}
+
+	t.Run("a revert of a reserved name uses the session route", func(t *testing.T) {
+		f := newFakeInstance(hosted("did:plc:news", "news."+renameDomain))
+		opts := applyOptions()
+		opts.AdminPDSURL = adminPDS
+		opts.Revert = true
+		opts.Only = parseOnly("news")
+
+		report, err := renameHandles(context.Background(), f.deps(), opts)
+
+		require.NoError(t, err)
+		assert.Equal(t, renameReport{Renamed: 1}, report)
+		assert.Equal(t, []string{"did:plc:news c-news.coves.example.com"}, f.updates)
+		assert.Empty(t, f.adminUpdates)
+	})
+
+	t.Run("an unreserved name uses the session route", func(t *testing.T) {
+		f := newFakeInstance(hosted("did:plc:hoops", "c-hoops."+renameDomain))
+		opts := applyOptions()
+		opts.AdminPDSURL = adminPDS
+
+		report, err := renameHandles(context.Background(), f.deps(), opts)
+
+		require.NoError(t, err)
+		assert.Equal(t, renameReport{Renamed: 1}, report)
+		assert.Equal(t, []string{"did:plc:hoops hoops.coves.example.com"}, f.updates)
+		assert.Empty(t, f.adminUpdates)
+	})
+}
+
+// The admin route sends the PDS admin password as basic auth, without a
+// community session, and only to the PDS the provisioner is configured for.
+func TestXRPCHandlePDS_SetHandleAsAdmin(t *testing.T) {
+	const adminPassword = "pds-admin-secret"
+
+	t.Run("calls admin.updateAccountHandle on the configured PDS", func(t *testing.T) {
+		s := &fakePDSServer{sessionDID: "did:plc:news"}
+		community := newFakePDSServer(t, s)
+		community.DID = "did:plc:news"
+		provisioner := communities.NewPDSAccountProvisioner(renameDomain, community.PDSURL,
+			append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(adminPassword))...)
+		pds := &xrpcHandlePDS{httpClient: http.DefaultClient, provisioner: provisioner}
+
+		require.NoError(t, pds.SetHandleAsAdmin(context.Background(), community, "news.coves.example.com"))
+
+		assert.Equal(t, []string{
+			// base64("admin:pds-admin-secret")
+			"com.atproto.admin.updateAccountHandle Basic YWRtaW46cGRzLWFkbWluLXNlY3JldA== did:plc:news news.coves.example.com",
+		}, s.calls, "one admin call and no createSession")
+	})
+
+	t.Run("refuses a community on another PDS without sending the password", func(t *testing.T) {
+		configured := &fakePDSServer{sessionDID: "did:plc:news"}
+		configuredCommunity := newFakePDSServer(t, configured)
+		other := &fakePDSServer{sessionDID: "did:plc:news"}
+		community := newFakePDSServer(t, other)
+		community.DID = "did:plc:news"
+		provisioner := communities.NewPDSAccountProvisioner(renameDomain, configuredCommunity.PDSURL,
+			append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(adminPassword))...)
+		pds := &xrpcHandlePDS{httpClient: http.DefaultClient, provisioner: provisioner}
+
+		err := pds.SetHandleAsAdmin(context.Background(), community, "news.coves.example.com")
+
+		require.Error(t, err)
+		for _, call := range other.calls {
+			assert.NotContains(t, call, "Basic", "the other PDS was sent the admin password")
+		}
+		assert.Empty(t, configured.calls)
+	})
 }

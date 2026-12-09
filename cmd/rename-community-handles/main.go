@@ -19,6 +19,13 @@
 // reserved-name list), when an indexed user or another community holds it, or
 // when the PDS already resolves it to another account.
 //
+// A name on the PDS' reserved list (news, nba, ...) is refused by
+// identity.updateHandle. With PDS_ADMIN_PASSWORD set, a community on the
+// configured PDS_URL is renamed with com.atproto.admin.updateAccountHandle
+// instead, which skips the list and needs no community session; without it, or
+// for a community on another PDS, the name is skipped with that reason. A
+// -revert always uses the session route, since c- handles are never reserved.
+//
 // The PDS, not the AppView row, decides whether a write is needed: a community
 // whose target handle the PDS already resolves to its own DID is not renamed
 // again, and with -apply the command only waits for the AppView row. A
@@ -90,6 +97,9 @@ type handlePDS interface {
 	ResolveHandle(ctx context.Context, pdsURL, handle string) (string, error)
 	// UpdateHandle signs in to the community's account and sets its handle.
 	UpdateHandle(ctx context.Context, community *communities.Community, newHandle string) error
+	// SetHandleAsAdmin sets the handle with com.atproto.admin.updateAccountHandle,
+	// the one route the PDS lets past its reserved-name list.
+	SetHandleAsAdmin(ctx context.Context, community *communities.Community, newHandle string) error
 }
 
 type renameDeps struct {
@@ -110,8 +120,11 @@ type renameDeps struct {
 
 type renameOptions struct {
 	InstanceDomain string
-	Apply          bool
-	Revert         bool
+	// AdminPDSURL is the PDS the admin route (admin.updateAccountHandle) may
+	// be used on: the configured PDS when PDS_ADMIN_PASSWORD is set, else "".
+	AdminPDSURL string
+	Apply       bool
+	Revert      bool
 	// Only, when non-empty, limits the run to these community names
 	// (lower-case, without the c- prefix). Required with Revert.
 	Only map[string]bool
@@ -264,7 +277,7 @@ func renameCommunity(
 	ctx context.Context, deps renameDeps, opts renameOptions, community *communities.Community, target string,
 ) (renameOutcome, error) {
 	did, old := community.DID, community.Handle
-	if reason := targetRefusal(target, opts); reason != "" {
+	if reason := targetRefusal(target, community.PDSURL, opts); reason != "" {
 		deps.Out("skipped %s %s: %s", did, old, reason)
 		return outcomeSkipped, nil
 	}
@@ -314,7 +327,13 @@ func renameCommunity(
 		return outcomeWouldRename, nil
 	}
 
-	if err := deps.PDS.UpdateHandle(ctx, community, target); err != nil {
+	update := deps.PDS.UpdateHandle
+	if useAdmin, _ := adminRoute(target, community.PDSURL, opts); useAdmin {
+		// targetRefusal let a reserved target through only with the admin
+		// route available on this community's PDS.
+		update = deps.PDS.SetHandleAsAdmin
+	}
+	if err := update(ctx, community, target); err != nil {
 		// The PDS may have applied it before the error; a dry run shows
 		// whether it did.
 		deps.Out("unconfirmed %s %s -> %s: %v", did, old, target, err)
@@ -335,18 +354,50 @@ func renameCommunity(
 	return awaitAppViewHandle(ctx, deps, opts, community, target, outcomeRenamed)
 }
 
+// adminRoute decides how a rename to target reaches the PDS. useAdmin is true
+// for a forward target whose label is on the PDS' reserved list, which only
+// com.atproto.admin.updateAccountHandle can set; refusal, when non-empty, says
+// why that route cannot be used for this community (no PDS_ADMIN_PASSWORD, or
+// the community is not on opts.AdminPDSURL). A -revert target is never
+// reserved, since the PDS' reserved names never start with c-.
+func adminRoute(target, communityPDSURL string, opts renameOptions) (useAdmin bool, refusal string) {
+	label, _, _ := strings.Cut(target, ".")
+	if opts.Revert || !users.IsPDSReservedHandleName(label) {
+		return false, ""
+	}
+	switch {
+	case opts.AdminPDSURL == "":
+		return true, fmt.Sprintf("%q is reserved on the PDS, which sets %s only through the admin route, and PDS_ADMIN_PASSWORD is not set",
+			label, target)
+	case strings.TrimSuffix(communityPDSURL, "/") != strings.TrimSuffix(opts.AdminPDSURL, "/"):
+		return true, fmt.Sprintf("%q is reserved on the PDS, and the admin route is only used on the configured PDS, not %s",
+			label, communityPDSURL)
+	}
+	return true, ""
+}
+
 // targetRefusal says why the PDS would refuse target, or "" when it would
-// not. A forward target must be a handle the PDS gives a hosted account; a
-// c- target is checked for length only, because the PDS' reserved names never
-// start with c-.
-func targetRefusal(target string, opts renameOptions) string {
-	if opts.Revert {
-		label, _, _ := strings.Cut(target, ".")
+// not. A -revert (c-) target is checked for length only. A forward target on
+// the PDS' reserved list is refused when adminRoute cannot use the admin route
+// for this community, and otherwise checked for length only. Any other forward
+// target must be a handle the PDS gives a hosted account.
+func targetRefusal(target, communityPDSURL string, opts renameOptions) string {
+	label, _, _ := strings.Cut(target, ".")
+	lengthRefusal := func() string {
 		if len(label) < pdsLabelMinLength || len(label) > pdsLabelMaxLength {
 			return fmt.Sprintf("%q is not %d to %d characters, so the PDS would refuse %s",
 				label, pdsLabelMinLength, pdsLabelMaxLength, target)
 		}
 		return ""
+	}
+	if opts.Revert {
+		return lengthRefusal()
+	}
+	if useAdmin, refusal := adminRoute(target, communityPDSURL, opts); useAdmin {
+		if refusal != "" {
+			return refusal
+		}
+		return lengthRefusal()
 	}
 	if err := users.ValidateHostedHandle(target, opts.InstanceDomain); err != nil {
 		return fmt.Sprintf("the PDS would refuse %s: %v", target, err)
@@ -406,7 +457,18 @@ func waitFor(ctx context.Context, deps renameDeps, opts renameOptions, check fun
 
 // xrpcHandlePDS is handlePDS over the community's real PDS.
 type xrpcHandlePDS struct {
-	httpClient *http.Client
+	httpClient  *http.Client
+	provisioner *communities.PDSAccountProvisioner
+}
+
+// SetHandleAsAdmin sets the handle with com.atproto.admin.updateAccountHandle,
+// without a community session. The provisioner sends the admin password only
+// to the PDS it is configured for, and refuses any other community.PDSURL.
+func (p *xrpcHandlePDS) SetHandleAsAdmin(ctx context.Context, community *communities.Community, newHandle string) error {
+	if p.provisioner == nil {
+		return errors.New("no provisioner is configured for the admin route")
+	}
+	return p.provisioner.SetReservedHandle(ctx, community.PDSURL, community.DID, newHandle)
 }
 
 // ResolveHandle asks the PDS for handle's DID; HandleNotFound is "".
@@ -575,6 +637,9 @@ func run() error {
 		return errors.New("the instance domain is not configured")
 	}
 	opts.InstanceDomain = cfg.Instance.Domain
+	if cfg.PDS.AdminPassword != "" {
+		opts.AdminPDSURL = cfg.PDS.URL
+	}
 	cipher, err := credentialcipher.NewFromBase64(cfg.EncryptionKey)
 	if err != nil {
 		return fmt.Errorf("initializing credential cipher: %w", err)
@@ -601,7 +666,13 @@ func run() error {
 		Users:       postgres.NewUserRepository(db),
 		// Dev community PDS URLs are loopback addresses the SSRF guard
 		// refuses; the gate helper opens them only in dev.
-		PDS:   &xrpcHandlePDS{httpClient: covesoauth.NewSSRFSafeHTTPClient(covesoauth.PrivateAddressOptions(cfg.IsDevEnv)...)},
+		PDS: &xrpcHandlePDS{
+			httpClient: covesoauth.NewSSRFSafeHTTPClient(covesoauth.PrivateAddressOptions(cfg.IsDevEnv)...),
+			// The admin route for reserved names, through the same client the
+			// AppView provisions communities with.
+			provisioner: communities.NewPDSAccountProvisioner(cfg.Instance.Domain, cfg.PDS.URL,
+				append(communities.PrivateHostOptions(cfg.IsDevEnv), communities.WithPDSAdminPassword(cfg.PDS.AdminPassword))...),
+		},
 		Sleep: sleepContext,
 		Out: func(format string, args ...any) {
 			fmt.Printf("rename-community-handles: "+format+"\n", args...)

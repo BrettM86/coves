@@ -1,5 +1,7 @@
 package users
 
+import "strings"
+
 // pdsReservedHandleNames is the reserved-name list of the PDS this instance
 // runs: reservedSubdomains in @atproto/pds 0.5.44
 // (dist/handle/reserved.js in ghcr.io/bluesky-social/pds:0.4.5044, the image
@@ -1035,4 +1037,13 @@ var pdsReservedHandleNames = map[string]struct{}{
 	"portalr7":          {},
 	"rede_globo":        {},
 	"zerohora":          {},
+}
+
+// IsPDSReservedHandleName reports whether the PDS refuses name as the label in
+// front of the service domain, in any letter case. createAccount and
+// identity.updateHandle refuse such a handle; only
+// com.atproto.admin.updateAccountHandle sets one.
+func IsPDSReservedHandleName(name string) bool {
+	_, reserved := pdsReservedHandleNames[strings.ToLower(name)]
+	return reserved
 }

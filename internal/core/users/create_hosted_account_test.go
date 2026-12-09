@@ -501,6 +501,13 @@ func TestCreateHostedAccount_FieldErrorsReachNoPDS(t *testing.T) {
 			wantErr: new(*InvalidHandleError),
 		},
 		{
+			// Sign-up keeps refusing PDS-reserved names in any letter case;
+			// only community creation may take one through the admin route.
+			name:    "PDS-reserved name in upper case",
+			mutate:  func(r *CreateHostedAccountRequest) { r.Handle = "NEWS.coves.social" },
+			wantErr: new(*InvalidHandleError),
+		},
+		{
 			name:    "invalid email",
 			mutate:  func(r *CreateHostedAccountRequest) { r.Email = "not-an-email" },
 			wantErr: new(*InvalidEmailError),

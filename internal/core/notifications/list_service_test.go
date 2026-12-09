@@ -428,3 +428,36 @@ func TestListNotifications_ReferencesCarryActiveModeratorLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestListNotifications_AuthorAggregatorFlag(t *testing.T) {
+	seen := time.Date(2026, time.December, 8, 9, 0, 0, 0, time.UTC)
+	const postURI = "at://did:plc:owner/social.coves.community.postv2/root"
+	const aggregatorDID = "did:plc:aggregator"
+	const plainDID = "did:plc:plain"
+	const aggregatorReplyURI = "at://did:plc:aggregator/social.coves.community.comment/reply"
+	const plainReplyURI = "at://did:plc:plain/social.coves.community.comment/reply"
+	post := &posts.PostView{URI: postURI, CID: "bafyroot", Record: map[string]interface{}{"title": "Root title", "content": "Root content"}, Community: &posts.CommunityRef{DID: "did:plc:community", Handle: "community.coves.social", Name: "Community"}}
+	rows := []notifications.ListedNotification{
+		{Reason: notifications.ReasonPostReply, RecordURI: aggregatorReplyURI, SubjectURI: postURI, RootPostURI: postURI, ActorDID: aggregatorDID, SortAt: seen.Add(time.Minute), RecordCreatedAt: seen},
+		{Reason: notifications.ReasonPostReply, RecordURI: plainReplyURI, SubjectURI: postURI, RootPostURI: postURI, ActorDID: plainDID, SortAt: seen, RecordCreatedAt: seen},
+	}
+	profiles := cannedProfiles{
+		aggregatorDID: {DID: aggregatorDID, Handle: "aggregator.test", Aggregator: true},
+		plainDID:      {DID: plainDID, Handle: "plain.test"},
+	}
+	replies := cannedComments{
+		aggregatorReplyURI: {URI: aggregatorReplyURI, CID: "bafyaggregatorreply", Content: "Aggregator reply"},
+		plainReplyURI:      {URI: plainReplyURI, CID: "bafyplainreply", Content: "Plain reply"},
+	}
+	service := notifications.NewListService(cannedListReader{page: notifications.ListPage{Notifications: rows, SeenAt: &seen}}, profiles, anonymousPosts{postURI: post}, replies)
+
+	got, err := service.ListNotifications(context.Background(), "did:plc:owner", "", 50)
+	require.NoError(t, err)
+	require.Len(t, got.Notifications, 2)
+	require.NotNil(t, got.Notifications[0].Author)
+	require.NotNil(t, got.Notifications[1].Author)
+	require.Equal(t, aggregatorDID, got.Notifications[0].Author.DID)
+	require.True(t, got.Notifications[0].Author.Aggregator, "an aggregator's notification author must carry the aggregator flag")
+	require.Equal(t, plainDID, got.Notifications[1].Author.DID)
+	require.False(t, got.Notifications[1].Author.Aggregator, "a plain author must not carry the aggregator flag")
+}
