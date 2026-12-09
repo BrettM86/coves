@@ -2,28 +2,29 @@ package communities_test
 
 import (
 	"context"
-	"net/http"
-	"regexp"
-	"strings"
+	"fmt"
 	"testing"
 
 	"Coves/internal/core/communities"
-	"Coves/internal/core/users"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// Community names on the PDS's reserved list (news, nba, ...).
+// Community names the stock PDS's createAccount refuses: names on its reserved
+// list (news, nba, ...) and names longer than its 18-character label cap.
 //
-// The stock PDS refuses a reserved name through createAccount and
-// identity.updateHandle; only com.atproto.admin.updateAccountHandle skips the
-// list. So with an admin password configured, a reserved community is created
-// on a short random placeholder handle under the instance domain (about 12
-// lowercase letters and digits, never on the reserved list, never starting
-// with "c-") and then moved to <name>.<domain> with the admin call. Every other
-// name is created on its bare handle in one createAccount, with no admin handle
-// call. The placeholder is random, so tests assert its shape, never its value.
+// The derived PDS image (docker/pds) raises the everyday label cap to 24 for
+// every caller, and lets createAccount skip the reserved list and take labels
+// up to 63 characters only for a request that carries the PDS admin
+// credentials (basic auth admin:<PDS admin password>). With an admin
+// password the provisioner sends them on createAccount, so every community,
+// whatever its name, is created directly on its bare handle <name>.<domain>
+// with one createAccount. There is no placeholder handle and no
+// com.atproto.admin.updateAccountHandle call. Without an admin password the
+// service refuses PDS-reserved names before provisioning (see
+// service_validation_test.go); any other name of 3 to 24 characters still takes
+// one createAccount on its bare handle, with no Authorization header.
 
 const (
 	reservedTestAdminPassword = "pds-admin-secret"
@@ -31,30 +32,9 @@ const (
 	reservedTestCommunityDID  = "did:plc:reservedcommunity1"
 )
 
-// placeholderHandlePattern is the shape of a reserved community's placeholder
-// handle under coves.social: a short lowercase alphanumeric label, which also
-// rules out the legacy "c-" prefix.
-var placeholderHandlePattern = regexp.MustCompile(`^[a-z0-9]{10,16}\.coves\.social$`)
-
-// requirePlaceholderHandle asserts that handle is a placeholder: the shape
-// above, and a label the PDS does not reserve.
-func requirePlaceholderHandle(t *testing.T, handle string) {
-	t.Helper()
-	require.Regexp(t, placeholderHandlePattern, handle,
-		"a reserved community is created on a short random placeholder under the instance domain")
-	label, _, _ := strings.Cut(handle, ".")
-	require.False(t, users.IsPDSReservedHandleName(label), "the placeholder label %q is on the PDS reserved list", label)
-}
-
-// requireOnePlaceholderCreate asserts the fake saw exactly one createAccount,
-// on a placeholder handle, and returns that handle.
-func requireOnePlaceholderCreate(t *testing.T, pds *inviteRequiredFakePDS) string {
-	t.Helper()
-	created := pds.createdHandles()
-	require.Len(t, created, 1, "createAccount requests")
-	requirePlaceholderHandle(t, created[0])
-	return created[0]
-}
+// reservedTestAdminAuthorization is the Authorization header for basic auth
+// admin:pds-admin-secret.
+const reservedTestAdminAuthorization = "Basic YWRtaW46cGRzLWFkbWluLXNlY3JldA=="
 
 func newReservedTestProvisioner(pdsURL, adminPassword string) *communities.PDSAccountProvisioner {
 	opts := communities.PrivateHostOptions(true)
@@ -64,76 +44,79 @@ func newReservedTestProvisioner(pdsURL, adminPassword string) *communities.PDSAc
 	return communities.NewPDSAccountProvisioner("coves.social", pdsURL, opts...)
 }
 
-func TestProvisioner_ReservedNameTakesTheBareHandleThroughTheAdminRoute(t *testing.T) {
+func TestProvisioner_EveryNameTakesItsBareHandleInOneCreateAccount(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		password string
+		// options make the fake answer a provisioner without an admin
+		// password, which cannot mint an invite.
+		options           []fakePDSOption
+		wantAuthorization string
+	}{
+		{"news", reservedTestAdminPassword, nil, reservedTestAdminAuthorization},                             // on the PDS reserved list
+		{"abcdefghijklmnopqr", reservedTestAdminPassword, nil, reservedTestAdminAuthorization},               // 18 characters
+		{"abcdefghijklmnopqrs", reservedTestAdminPassword, nil, reservedTestAdminAuthorization},              // 19 characters
+		{"abcdefghijklmnopqrstuvwxyz012345", reservedTestAdminPassword, nil, reservedTestAdminAuthorization}, // 32 characters
+		{"abcdefghijklmnopqr", "", []fakePDSOption{withInvitesNotRequired()}, ""},                            // 18 characters
+		{"gardeningandflowers", "", []fakePDSOption{withInvitesNotRequired()}, ""},                           // 19 characters
+		{"abcdefghijklmnopqrstuvwx", "", []fakePDSOption{withInvitesNotRequired()}, ""},                      // 24 characters
+		{"abcdefghijklmnopqrstuvwx", reservedTestAdminPassword, nil, reservedTestAdminAuthorization},         // 24 characters
+	} {
+		row := "with an admin password"
+		if tc.password == "" {
+			row = "without an admin password"
+		}
+		t.Run(fmt.Sprintf("%s (%d characters) %s", tc.name, len(tc.name), row), func(t *testing.T) {
+			t.Parallel()
+			pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID,
+				tc.options...)
+			provisioner := newReservedTestProvisioner(pds.server.URL, tc.password)
+
+			account, err := provisioner.ProvisionCommunityAccount(context.Background(), tc.name)
+
+			require.NoError(t, err)
+			require.NotNil(t, account)
+			bareHandle := tc.name + ".coves.social"
+			assert.Equal(t, bareHandle, account.Handle)
+			assert.Equal(t, reservedTestCommunityDID, account.DID)
+			assert.Equal(t, []string{bareHandle}, pds.createdHandles(), "createAccount handles")
+			assert.Equal(t, []string{tc.wantAuthorization}, pds.createAuthorizations(),
+				"createAccount Authorization headers: the derived PDS relaxes its handle rules only for the admin credentials")
+			assert.Empty(t, pds.handleUpdates(), "updateAccountHandle requests")
+		})
+	}
+}
+
+// Provisioning rows written before communities took bare handles carry the
+// legacy c-<name>.<domain> as their handle. Creating the account for one uses
+// the bare handle derived from the name, not c-<name> and not c-c-<name>, in
+// one createAccount.
+func TestProvisioner_LegacyPlaceholderRowTakesTheBareHandle(t *testing.T) {
 	t.Parallel()
 
 	pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID)
 	provisioner := newReservedTestProvisioner(pds.server.URL, reservedTestAdminPassword)
 
-	account, err := provisioner.ProvisionCommunityAccount(context.Background(), "news")
+	account, err := provisioner.CreatePreparedCommunityAccount(context.Background(), &communities.PreparedCommunityAccount{
+		Name:     "news",
+		Handle:   "c-news.coves.social",
+		Email:    "c-news@coves.social",
+		Password: "legacy-row-password-0123456789ab",
+		PDSURL:   pds.server.URL,
+	})
 
 	require.NoError(t, err)
 	require.NotNil(t, account)
-	// createAccount refuses the reserved bare handle, so the account is
-	// created on a random placeholder.
-	requireOnePlaceholderCreate(t, pds)
-	assert.Equal(t, []adminHandleUpdate{
-		{DID: reservedTestCommunityDID, Handle: "news.coves.social", AdminAuth: true},
-	}, pds.handleUpdates(), "the placeholder is moved to the bare handle with admin.updateAccountHandle")
+	assert.Equal(t, []string{"news.coves.social"}, pds.createdHandles(), "createAccount handles")
+	assert.Empty(t, pds.handleUpdates(), "updateAccountHandle requests")
 	assert.Equal(t, "news.coves.social", account.Handle)
-	assert.Equal(t, reservedTestCommunityDID, account.DID)
 }
 
-// The placeholder is random, not derived from the name: two creations of the
-// same reserved name use different placeholders.
-func TestProvisioner_ReservedNamePlaceholderIsRandom(t *testing.T) {
-	t.Parallel()
-
-	pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID)
-	provisioner := newReservedTestProvisioner(pds.server.URL, reservedTestAdminPassword)
-
-	for range 2 {
-		_, err := provisioner.ProvisionCommunityAccount(context.Background(), "news")
-		require.NoError(t, err)
-	}
-
-	created := pds.createdHandles()
-	require.Len(t, created, 2, "createAccount requests")
-	requirePlaceholderHandle(t, created[0])
-	requirePlaceholderHandle(t, created[1])
-	assert.NotEqual(t, created[0], created[1], "two creations of news used the same placeholder")
-}
-
-// When the account exists but the admin rename fails, the error must say so
-// with ErrReservedHandleUpdateFailed. The service maps a createAccount refusal
-// (InvalidRequest and the like) to "not a valid handle"; the admin call can
-// answer InvalidRequest too, and that must not be read as createAccount having
-// refused the name, because the account is already there.
-func TestProvisioner_ReservedNameAdminUpdateFailureIsDistinguishable(t *testing.T) {
-	t.Parallel()
-
-	pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID,
-		withUpdateHandleStatus(http.StatusBadRequest))
-	provisioner := newReservedTestProvisioner(pds.server.URL, reservedTestAdminPassword)
-
-	_, err := provisioner.ProvisionCommunityAccount(context.Background(), "news")
-
-	require.Error(t, err)
-	assert.ErrorIs(t, err, communities.ErrReservedHandleUpdateFailed)
-	requireOnePlaceholderCreate(t, pds)
-}
-
-func TestProvisioner_CanProvisionReservedNames(t *testing.T) {
-	t.Parallel()
-
-	assert.True(t, newReservedTestProvisioner("http://pds.example", reservedTestAdminPassword).CanProvisionReservedNames(),
-		"an admin password makes the admin handle route available")
-	assert.False(t, newReservedTestProvisioner("http://pds.example", "").CanProvisionReservedNames(),
-		"without an admin password there is no route to a reserved handle")
-}
-
-// SetReservedHandle sends the admin password, so it goes only to the configured
-// PDS and never along a redirect.
+// SetReservedHandle (the admin rename cmd/rename-community-handles uses for
+// legacy c- handles) sends the admin password, so it goes only to the
+// configured PDS and never along a redirect.
 func TestProvisioner_SetReservedHandleGuardsTheAdminPassword(t *testing.T) {
 	t.Parallel()
 
@@ -187,70 +170,4 @@ func TestProvisioner_SetReservedHandleGuardsTheAdminPassword(t *testing.T) {
 		assert.Error(t, err)
 		assert.Equal(t, int64(0), configured.totalRequests.Load(), "requests to the PDS")
 	})
-}
-
-// The PDS's reserved list lets the admin rename move a reserved community onto
-// a bare handle another account already holds only by failing late, after the
-// account was created on the placeholder. So before anything is minted or
-// created, the provisioner asks the configured PDS whether the bare handle
-// resolves: when it does, the name is taken; when the PDS answers
-// HandleNotFound, creation proceeds.
-func TestProvisioner_ReservedNameAlreadyHeldOnThePDSIsTaken(t *testing.T) {
-	t.Parallel()
-
-	t.Run("the bare handle resolves to an account", func(t *testing.T) {
-		t.Parallel()
-		pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID,
-			withResolvedHandle("news.coves.social", "did:plc:someoneelse0001"))
-		provisioner := newReservedTestProvisioner(pds.server.URL, reservedTestAdminPassword)
-
-		account, err := provisioner.ProvisionCommunityAccount(context.Background(), "news")
-
-		require.Error(t, err)
-		assert.ErrorIs(t, err, communities.ErrHandleTaken)
-		assert.Nil(t, account)
-		assert.Equal(t, int64(0), pds.createInviteCalls.Load(), "createInviteCode calls")
-		assert.Equal(t, int64(0), pds.createAccountCalls.Load(), "createAccount calls")
-		assert.Empty(t, pds.handleUpdates(), "updateAccountHandle requests")
-	})
-
-	t.Run("the PDS answers HandleNotFound", func(t *testing.T) {
-		t.Parallel()
-		pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID)
-		provisioner := newReservedTestProvisioner(pds.server.URL, reservedTestAdminPassword)
-
-		account, err := provisioner.ProvisionCommunityAccount(context.Background(), "news")
-
-		require.NoError(t, err)
-		require.NotNil(t, account)
-		assert.Equal(t, "news.coves.social", account.Handle)
-		requireOnePlaceholderCreate(t, pds)
-	})
-}
-
-// Provisioning rows written before reserved names took their bare handle carry
-// the legacy placeholder c-<name>.<domain> as their handle. Resuming one
-// creates the account on a random placeholder like any reserved create (not on
-// c-<name>, and not c-c-<name>) and moves it to <name>.<domain>.
-func TestProvisioner_LegacyPlaceholderRowTakesTheBareHandle(t *testing.T) {
-	t.Parallel()
-
-	pds := newInviteRequiredFakePDS(t, reservedTestAdminPassword, reservedTestInviteCode, reservedTestCommunityDID)
-	provisioner := newReservedTestProvisioner(pds.server.URL, reservedTestAdminPassword)
-
-	account, err := provisioner.CreatePreparedCommunityAccount(context.Background(), &communities.PreparedCommunityAccount{
-		Name:     "news",
-		Handle:   "c-news.coves.social",
-		Email:    "c-news@coves.social",
-		Password: "legacy-row-password-0123456789ab",
-		PDSURL:   pds.server.URL,
-	})
-
-	require.NoError(t, err)
-	require.NotNil(t, account)
-	requireOnePlaceholderCreate(t, pds)
-	assert.Equal(t, []adminHandleUpdate{
-		{DID: reservedTestCommunityDID, Handle: "news.coves.social", AdminAuth: true},
-	}, pds.handleUpdates())
-	assert.Equal(t, "news.coves.social", account.Handle)
 }

@@ -62,13 +62,17 @@ fi
 
 # Pull the digest-pinned external images (see docker-compose.prod.yml)
 log "Pulling Docker images..."
-docker compose -f docker-compose.prod.yml pull postgres pds
+docker compose -f docker-compose.prod.yml pull postgres
 
-# Build locally-built images: AppView and Caddy (official image + Cloudflare
-# DNS plugin, pinned in docker/caddy/Dockerfile)
-log "Building AppView and Caddy..."
+# Build locally-built images: AppView, Caddy (official image + Cloudflare
+# DNS plugin, pinned in docker/caddy/Dockerfile) and the PDS (stock image,
+# pinned in docker/pds/Dockerfile, with patched handle checks: createAccount
+# with the PDS admin credentials skips the reserved-name list and takes labels
+# up to 63 characters, admin updateAccountHandle takes 63, everything else is
+# stock apart from the 24-character handle cap; see the Dockerfile header)
+log "Building AppView, Caddy and PDS..."
 export VERSION="${VERSION:-$(git rev-parse --short HEAD 2>/dev/null || echo latest)}"
-docker compose -f docker-compose.prod.yml build appview caddy
+docker compose -f docker-compose.prod.yml build appview caddy pds
 
 # Start services
 log "Starting services..."

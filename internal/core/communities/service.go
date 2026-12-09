@@ -20,6 +20,7 @@ import (
 	"Coves/internal/atproto/utils"
 	"Coves/internal/core/blobs"
 	"Coves/internal/core/media"
+	"Coves/internal/core/users"
 	"Coves/internal/validation"
 
 	"github.com/bluesky-social/indigo/api/atproto"
@@ -610,27 +611,9 @@ func (s *communityService) resumeProvisionedAccount(
 		return nil, false, fmt.Errorf("failed to check community %s for stored credentials: %w", session.Did, err)
 	}
 
-	// A reserved-name account whose session shows any handle other than its
-	// bare <name>.<domain> (its placeholder, after a failed admin rename) is
-	// renamed before anything is written with the handle. If the rename was
-	// applied and only its response lost, the session already shows the bare
-	// handle. The bare handle derives from the name: stored.Handle is the
-	// provisioning row's key, and a row written before reserved names took
-	// their bare handle holds the legacy c-<name> placeholder there.
-	handle := session.Handle
-	if needsPlaceholderRoute(stored.Name) {
-		bareHandle := reservedBareHandle(stored.Name, s.instanceDomain)
-		if !strings.EqualFold(handle, bareHandle) {
-			if err := s.provisioner.SetReservedHandle(ctx, stored.PDSURL, session.Did, bareHandle); err != nil {
-				return nil, false, fmt.Errorf("failed to resume PDS account for community %s: %w: %w", stored.Handle, ErrReservedHandleUpdateFailed, err)
-			}
-		}
-		handle = bareHandle
-	}
-
 	return &CommunityPDSAccount{
 		DID:          session.Did,
-		Handle:       handle,
+		Handle:       session.Handle,
 		Email:        stored.Email,
 		Password:     stored.Password,
 		AccessToken:  session.AccessJwt,
@@ -664,28 +647,6 @@ func (s *communityService) createProvisionedAccount(ctx context.Context, prepare
 		return account, false, nil
 	}
 	createErr := fmt.Errorf("failed to provision PDS account for community: %w", err)
-	if errors.Is(err, ErrReservedHandleUpdateFailed) || errors.Is(err, errReservedHandleCheckFailed) {
-		// Either the account exists on its placeholder handle, or the bare
-		// handle could not be checked and nothing was created. The
-		// provisioning account stays, and a retry resumes it.
-		return nil, false, createErr
-	}
-	if errors.Is(err, ErrHandleTaken) {
-		// Another account holds a reserved name's bare handle, so nothing was
-		// created. As for a createAccount refusal, an overlapping create by
-		// the same creator may have made this community's account first: the
-		// saved credentials decide.
-		session, sessionErr := createPDSSession(ctx, s.pdsHTTPClient, prepared.PDSURL, prepared.Email, prepared.Password)
-		switch {
-		case sessionErr == nil:
-			return s.resumeProvisionedAccount(ctx, prepared, session)
-		case errors.Is(sessionErr, errPDSSessionAuthenticationFailed):
-			s.deleteProvisioningAccount(ctx, prepared.Handle)
-			return nil, false, createErr
-		default:
-			return nil, false, fmt.Errorf("%w (checking for an existing account also failed: %w)", createErr, sessionErr)
-		}
-	}
 	var xrpcErr *xrpc.Error
 	if !errors.As(err, &xrpcErr) || xrpcErr.StatusCode < 400 || xrpcErr.StatusCode >= 500 ||
 		xrpcErr.StatusCode == http.StatusRequestTimeout || xrpcErr.StatusCode == http.StatusTooManyRequests {
@@ -2060,30 +2021,34 @@ func isValidDomain(domain string) bool {
 	return domainRegex.MatchString(domain)
 }
 
-// pdsHandleLabelMaxLength is the longest first handle label the stock PDS
-// accepts for an account it hosts.
-const pdsHandleLabelMaxLength = 18
-
 // pdsHandleLabelMinLength is the shortest first handle label the stock PDS
 // accepts for an account it hosts.
 const pdsHandleLabelMinLength = 3
 
-// minCommunityNameLength and maxCommunityNameLength bound a name so that its
-// handle label, the name itself ({name}.{instanceDomain}), fits the PDS limits.
-const (
-	minCommunityNameLength = pdsHandleLabelMinLength
-	maxCommunityNameLength = pdsHandleLabelMaxLength
-)
+// minCommunityNameLength is the PDS's shortest handle label, since the handle
+// is {name}.{instanceDomain}.
+const minCommunityNameLength = pdsHandleLabelMinLength
+
+// maxCommunityNameLength is a product choice: 24 characters covers names like
+// artificial-intelligence (23) while staying readable in the clients (Reddit
+// allows 21, Lemmy 20). It equals the derived PDS image's everyday handle label
+// cap (see docker/pds/Dockerfile: 24 instead of the stock 18, 63 only with the
+// PDS admin credentials), so every valid name fits the PDS without the admin
+// password; only a PDS-reserved name needs it. Against a stock PDS (a
+// rollback), names of 19 to 24 characters fail at the PDS with "Handle too
+// long".
+const maxCommunityNameLength = 24
 
 func (s *communityService) validateCreateRequest(req CreateCommunityRequest) error {
 	if req.Name == "" {
 		return NewValidationError("name", "required")
 	}
 
-	// The community handle is "<name>.<instanceDomain>", and the PDS bounds
-	// that first label.
+	// The community handle is "<name>.<instanceDomain>". The upper bound is
+	// the product limit (maxCommunityNameLength); the lower bound is the PDS's
+	// handle label minimum.
 	if len(req.Name) > maxCommunityNameLength {
-		return NewValidationError("name", fmt.Sprintf("must be %d characters or less (PDS handle label limit)", maxCommunityNameLength))
+		return NewValidationError("name", fmt.Sprintf("must be %d characters or less", maxCommunityNameLength))
 	}
 	if len(req.Name) < minCommunityNameLength {
 		return NewValidationError("name", fmt.Sprintf("must be at least %d characters (PDS handle label limit)", minCommunityNameLength))
@@ -2109,14 +2074,12 @@ func (s *communityService) validateCreateRequest(req CreateCommunityRequest) err
 		return NewValidationError("name", "is not available as a community name")
 	}
 
-	// A name on the PDS's reserved list becomes a handle only through the admin
-	// route: created on a random placeholder, then renamed. That needs the
-	// admin password. The placeholder does not derive from the name, so the
-	// normal length limits above are the only ones.
-	if needsPlaceholderRoute(req.Name) {
-		if s.provisioner == nil || !s.provisioner.CanProvisionReservedNames() {
-			return NewValidationError("name", "is reserved on this instance's PDS")
-		}
+	// A name on the PDS's reserved list becomes a handle only through
+	// createAccount with the PDS admin credentials, which the derived PDS image
+	// lets skip its reserved list. Without an admin password the PDS would
+	// refuse the handle, so refuse the name here.
+	if (s.provisioner == nil || !s.provisioner.hasAdminPassword()) && users.IsPDSReservedHandleName(req.Name) {
+		return NewValidationError("name", "is reserved on this instance's PDS")
 	}
 
 	if err := validateDescription(req.Description); err != nil {

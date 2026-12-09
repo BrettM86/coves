@@ -256,10 +256,16 @@ services:
       netns:
         condition: service_healthy
 
-  # Pinned to the same PDS release and digest as production.
-  # sha256:26ac2c21… is ghcr.io/bluesky-social/pds:0.4.5044.
+  # The same locally built image as production: the stock PDS release and
+  # digest pinned in docker/pds/Dockerfile with patched handle checks.
+  # createAccount with the PDS admin credentials skips the reserved-name list
+  # and takes labels up to 63 characters, admin updateAccountHandle takes 63,
+  # everything else is stock apart from the 24-character handle cap (see the Dockerfile header).
   pds:
-    image: ghcr.io/bluesky-social/pds:0.4.5044@sha256:26ac2c219014bed23e68db7fd37df10766bf6733cb2269e457f9a57d2d5b1fbc
+    build:
+      context: ./docker/pds
+      dockerfile: Dockerfile
+    image: coves/pds:0.4.5044-longhandles-4
     network_mode: "service:netns"
     environment:
       PDS_HOSTNAME: localhost
@@ -332,7 +338,10 @@ services:
   #     sharing a rotation key would mean either could rewrite the other's
   #     identities, which is not the topology being modelled.
   pds2:
-    image: ghcr.io/bluesky-social/pds:0.4.5044@sha256:26ac2c219014bed23e68db7fd37df10766bf6733cb2269e457f9a57d2d5b1fbc
+    build:
+      context: ./docker/pds
+      dockerfile: Dockerfile
+    image: coves/pds:0.4.5044-longhandles-4
     network_mode: "service:netns"
     environment:
       PDS_HOSTNAME: localhost

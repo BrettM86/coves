@@ -89,7 +89,15 @@ services:
   # Handles user repositories, DIDs, and CAR files
   # NOTE: When using --profile plc, PDS waits for PLC directory to be healthy
   pds:
-    image: ghcr.io/bluesky-social/pds:0.4.5044@sha256:26ac2c219014bed23e68db7fd37df10766bf6733cb2269e457f9a57d2d5b1fbc
+    # Same locally built image as production: the stock PDS pinned in
+    # docker/pds/Dockerfile with patched handle checks. createAccount with the
+    # PDS admin credentials skips the reserved-name list and takes labels up to
+    # 63 characters, admin updateAccountHandle takes 63, everything else is
+    # stock apart from the 24-character handle cap (see the Dockerfile header).
+    build:
+      context: ./docker/pds
+      dockerfile: Dockerfile
+    image: coves/pds:0.4.5044-longhandles-4
     container_name: coves-dev-pds
     ports:
       - "3001:3001"  # PDS XRPC API (avoiding production PDS on :3000)

@@ -20,9 +20,12 @@ import (
 const CurrentTermsVersion = "2026-11-14"
 
 // The PDS's service-handle rules for the name in front of the service domain.
+// The derived PDS image (docker/pds/Dockerfile) raises the stock 18-character
+// label cap to 24; against a stock PDS (a rollback), names of 19 to 24
+// characters fail at the PDS with "Handle too long".
 const (
 	hostedHandleMinLength = 3
-	hostedHandleMaxLength = 18
+	hostedHandleMaxLength = 24
 )
 
 // accountSetupTimeout bounds the work after the PDS account exists: cache
@@ -47,7 +50,7 @@ func WithOAuthDirectory(dir indigoidentity.Directory) UserServiceOption {
 // instance's PDS under serviceDomain. Failures are *InvalidHandleError.
 //
 // The handle must be a valid atProto handle ending in "."+serviceDomain, and
-// the name in front of the domain must be one label of 3 to 18 characters, not
+// the name in front of the domain must be one label of 3 to 24 characters, not
 // on the PDS's reserved-name list and not in the "c-" community namespace.
 // Comparison is case-insensitive.
 func ValidateHostedHandle(handle, serviceDomain string) error {

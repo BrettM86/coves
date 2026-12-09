@@ -15,7 +15,7 @@
 // shares with everything else.
 //
 // A forward rename is skipped, and reported, when the bare handle is not one
-// the PDS would give a hosted account (3 to 18 characters, not on the PDS'
+// the PDS would give a hosted account (3 to 24 characters, not on the PDS'
 // reserved-name list), when an indexed user or another community holds it, or
 // when the PDS already resolves it to another account.
 //
@@ -79,10 +79,10 @@ import (
 
 const (
 	legacyPrefix = "c-"
-	// The stock PDS accepts a first handle label of 3 to 18 characters for
-	// an account it hosts.
+	// The derived PDS (docker/pds) accepts a first handle label of 3 to 24
+	// characters for an account it hosts.
 	pdsLabelMinLength = 3
-	pdsLabelMaxLength = 18
+	pdsLabelMaxLength = 24
 	// revokeTimeout bounds the best-effort session revocation, which runs
 	// detached from the run's cancellation.
 	revokeTimeout = 10 * time.Second

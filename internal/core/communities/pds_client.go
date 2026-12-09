@@ -36,8 +36,11 @@ type pdsClientConfig struct {
 	// pds/factory.go's field of the same name is the shape this copies.
 	transportOptions []covesoauth.Option
 
-	// pdsAdminPassword mints community invite codes and moves reserved-name
-	// communities to their bare handle. Only NewPDSAccountProvisioner reads it.
+	// pdsAdminPassword mints community invite codes, is sent as Basic auth on
+	// community createAccount (the derived PDS image needs it for PDS-reserved
+	// names), and lets cmd/rename-community-handles rename legacy c- handles.
+	// Without it, PDS-reserved community names are refused. Only
+	// NewPDSAccountProvisioner reads it.
 	pdsAdminPassword string
 
 	// roles and roleAuthorizer are the community service's role index and
@@ -70,11 +73,13 @@ func WithPrivateHostsAllowed() PDSClientOption { // coves:allow-ssrf-hatch: this
 	return func(c *pdsClientConfig) { c.allowPrivateHosts = true }
 }
 
-// WithPDSAdminPassword sets the PDS admin password used to mint community invite
-// codes and to move reserved-name communities to their bare handle with
-// admin.updateAccountHandle. Only NewPDSAccountProvisioner uses it; empty
-// leaves createAccount without an invite, which suits a PDS with invites off,
-// and refuses names on the PDS's reserved list.
+// WithPDSAdminPassword sets the PDS admin password. It mints community invite
+// codes, is sent as Basic auth on community createAccount (the derived PDS
+// image needs it for PDS-reserved names such as news), and, for
+// cmd/rename-community-handles, renames legacy c- handles with
+// admin.updateAccountHandle. Only NewPDSAccountProvisioner uses it. Empty
+// leaves createAccount without an invite or admin credentials, which suits a
+// PDS with invites off, and PDS-reserved community names are then refused.
 func WithPDSAdminPassword(password string) PDSClientOption {
 	return func(c *pdsClientConfig) { c.pdsAdminPassword = password }
 }

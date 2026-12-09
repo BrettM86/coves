@@ -244,98 +244,136 @@ func TestCreateCommunity_DoesNotValidateHostedBy(t *testing.T) {
 	})
 }
 
-// The provisioner registers the handle "<name>.<instanceDomain>", and the
-// stock PDS bounds that first label at 3 to 18 characters, so those bound the
-// name. A name outside them must be refused here with the limit named, rather
-// than sent to the PDS to come back as an InvalidHandle refusal and a 500.
+// validationAdminPassword is the PDS admin password the "with an admin
+// password" rows configure on the provisioner.
+const validationAdminPassword = "pds-admin-secret"
+
+// The provisioner registers the handle "<name>.<instanceDomain>" with one
+// createAccount. The derived PDS image takes labels of 3 to 24 characters there
+// from any caller, and up to 63 when createAccount carries the PDS admin
+// credentials. Community names are 3 to 24 characters with or without an admin
+// password; a name outside 3-24 is always refused here, on the name field, with
+// the limit named, rather than sent to the PDS to come back as an InvalidHandle
+// refusal and a 500.
+//
+// Replaced contract: names were 3-32 characters, and 19-32 needed the admin
+// password (refused with the 18-character limit named without one).
 func TestCreateCommunity_NameFitsThePDSHandleLabel(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"abc", "abcdefghijklmnopqr"} {
-		t.Run(fmt.Sprintf("a %d-character name reaches provisioning", len(name)), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		password string
+	}{
+		{"abc", ""},
+		{"abcdefghijklmnopqr", ""},
+		{"gardeningandflowers", ""},      // 19 characters, not on the PDS reserved list
+		{"abcdefghijklmnopqrstuvwx", ""}, // 24 characters
+		{"abc", validationAdminPassword},
+		{"abcdefghijklmnopqr", validationAdminPassword},
+		{"gardeningandflowers", validationAdminPassword},      // 19 characters, not on the PDS reserved list
+		{"abcdefghijklmnopqrstuvwx", validationAdminPassword}, // 24 characters
+	} {
+		t.Run(fmt.Sprintf("a %d-character name %s reaches provisioning", len(tc.name), adminPasswordRow(tc.password)), func(t *testing.T) {
 			t.Parallel()
 			req := aValidCreateRequest()
-			req.Name = name
+			req.Name = tc.name
 
-			service, _ := newValidationService(t)
+			service, _ := newValidationService(t, adminPasswordOptions(tc.password)...)
 			_, err := service.CreateCommunity(context.Background(), req)
 			require.Error(t, err, "the fail-fast provisioner refuses every request that reaches it")
 			assert.ErrorContains(t, err, reachedProvisioning,
-				"the name is the whole handle label, which the PDS accepts at this length")
+				"a community name of this length is accepted")
 		})
 	}
 
 	for _, tc := range []struct {
 		name, limit string
 	}{
-		{"abcdefghijklmnopqrs", "18"},
+		{"abcdefghijklmnopqrstuvwxy", "24"},        // 25 characters
+		{"abcdefghijklmnopqrstuvwxyz012345", "24"}, // 32 characters, the replaced maximum
 		{"ab", "3"},
 	} {
-		t.Run(fmt.Sprintf("a %d-character name is refused before provisioning", len(tc.name)), func(t *testing.T) {
+		for _, password := range []string{"", validationAdminPassword} {
+			t.Run(fmt.Sprintf("a %d-character name %s is refused before provisioning", len(tc.name), adminPasswordRow(password)), func(t *testing.T) {
+				t.Parallel()
+				req := aValidCreateRequest()
+				req.Name = tc.name
+
+				err := requireRejectedBeforeProvisioning(t, req, adminPasswordOptions(password)...)
+				var validation *communities.ValidationError
+				require.ErrorAs(t, err, &validation, "got %v", err)
+				assert.Equal(t, "name", validation.Field)
+				assert.ErrorContains(t, err, tc.limit,
+					"the message has to name the limit: a client cannot change a name to fit a number it was not told")
+				assert.NotContains(t, validation.Message, "reserved")
+			})
+		}
+	}
+}
+
+// A name on the PDS's reserved list (news, nba, ...) that the Coves deny list
+// allows becomes a handle only through createAccount with the PDS admin
+// credentials, which the derived PDS image lets skip its reserved list. With an
+// admin password the name reaches provisioning, with the same 3-24 character
+// limit as any other name; without one it is refused here, on the name field,
+// as reserved.
+func TestCreateCommunity_PDSReservedNameNeedsTheAdminPassword(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{
+		"news",
+		"music",
+		"examplesyndicated", // 17 characters
+	} {
+		t.Run(name+" with an admin password reaches provisioning", func(t *testing.T) {
 			t.Parallel()
 			req := aValidCreateRequest()
-			req.Name = tc.name
+			req.Name = name
+
+			service, _ := newValidationService(t, communities.WithPDSAdminPassword(validationAdminPassword))
+			_, err := service.CreateCommunity(context.Background(), req)
+			require.Error(t, err, "the fail-fast provisioner refuses every request that reaches it")
+			assert.ErrorContains(t, err, reachedProvisioning,
+				"a PDS-reserved name the Coves deny list allows is accepted with the admin password")
+		})
+
+		// Replaced contract: a PDS-reserved name reached provisioning without
+		// an admin password while the derived PDS relaxed createAccount for
+		// every caller.
+		t.Run(name+" without an admin password is refused as reserved", func(t *testing.T) {
+			t.Parallel()
+			req := aValidCreateRequest()
+			req.Name = name
 
 			err := requireRejectedBeforeProvisioning(t, req)
-			assert.True(t, communities.IsValidationError(err), "got %v", err)
-			assert.ErrorContains(t, err, tc.limit,
-				"the message has to name the limit: a client cannot change a name to fit a number it was not told")
+			var validation *communities.ValidationError
+			require.ErrorAs(t, err, &validation, "got %v", err)
+			assert.Equal(t, "name", validation.Field)
+			assert.Contains(t, validation.Message, "reserved")
 		})
 	}
 }
 
-// A name on the PDS's reserved list (news, nba, ...) can only become a handle
-// through the admin route: created on a random placeholder, then renamed with
-// the admin password. Without an admin password the name is refused here, on
-// the name field, before any provisioning. The placeholder does not depend on
-// the name, so a reserved name has the same 3-18 character limit as any other.
-func TestCreateCommunity_ReservedNameNeedsTheAdminRoute(t *testing.T) {
-	t.Parallel()
+func adminPasswordOptions(password string) []communities.PDSClientOption {
+	if password == "" {
+		return nil
+	}
+	return []communities.PDSClientOption{communities.WithPDSAdminPassword(password)}
+}
 
-	t.Run("a reserved name without an admin password is refused", func(t *testing.T) {
-		t.Parallel()
-		req := aValidCreateRequest()
-		req.Name = "news"
-
-		err := requireRejectedBeforeProvisioning(t, req)
-		var validation *communities.ValidationError
-		require.ErrorAs(t, err, &validation, "got %v", err)
-		assert.Equal(t, "name", validation.Field)
-	})
-
-	t.Run("a 17-character reserved name with an admin password is not refused by this rule", func(t *testing.T) {
-		t.Parallel()
-		req := aValidCreateRequest()
-		req.Name = "examplesyndicated" // 17 characters, within the PDS's 18-character label
-
-		requireAcceptedBy(t, req, "name", communities.WithPDSAdminPassword("pds-admin-secret"))
-	})
-
-	t.Run("an unreserved name without an admin password is not refused by this rule", func(t *testing.T) {
-		t.Parallel()
-		req := aValidCreateRequest()
-		req.Name = "gardening"
-
-		requireAcceptedBy(t, req, "name")
-	})
-
-	t.Run("a reserved topic name with an admin password is not refused by this rule", func(t *testing.T) {
-		t.Parallel()
-		for _, name := range []string{"news", "music"} {
-			req := aValidCreateRequest()
-			req.Name = name
-
-			requireAcceptedBy(t, req, "name", communities.WithPDSAdminPassword("pds-admin-secret"))
-		}
-	})
+func adminPasswordRow(password string) string {
+	if password == "" {
+		return "without an admin password"
+	}
+	return "with an admin password"
 }
 
 // Coves refuses some community names outright, whether or not the PDS reserves
 // them: feed and moderation words, staff and account words, and infrastructure
 // labels. The refusal is on the name field, before any repository or PDS call,
-// in any letter case. These cases run with an admin password, so a name the PDS
-// reserves is refused by Coves's own list, not for lacking the admin route.
-// Representative names only; the list itself lives in the implementation.
+// in any letter case. A name the PDS also reserves is refused by Coves's own
+// list. Representative names only; the list itself lives in the implementation.
 func TestCreateCommunity_RefusesNamesOnTheCovesDenyList(t *testing.T) {
 	t.Parallel()
 
@@ -362,10 +400,12 @@ func TestCreateCommunity_RefusesNamesOnTheCovesDenyList(t *testing.T) {
 			req := aValidCreateRequest()
 			req.Name = name
 
-			err := requireRejectedBeforeProvisioning(t, req, communities.WithPDSAdminPassword("pds-admin-secret"))
+			err := requireRejectedBeforeProvisioning(t, req, communities.WithPDSAdminPassword(validationAdminPassword))
 			var validation *communities.ValidationError
 			require.ErrorAs(t, err, &validation, "got %v", err)
 			assert.Equal(t, "name", validation.Field)
+			assert.Contains(t, validation.Message, "is not available as a community name",
+				"with an admin password configured a PDS-reserved name passes the reserved check, so the Coves deny list is what refuses it")
 		})
 	}
 }

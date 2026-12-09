@@ -36,12 +36,6 @@ var (
 	// ErrHandleTaken is returned when a community handle is already in use
 	ErrHandleTaken = errors.New("community handle is already taken")
 
-	// ErrReservedHandleUpdateFailed marks a reserved-name community whose PDS
-	// account was created on its placeholder handle but whose admin rename to
-	// the bare handle failed. The account exists, so this is not a
-	// createAccount refusal.
-	ErrReservedHandleUpdateFailed = errors.New("reserved handle update failed")
-
 	// ErrInvalidHandle is returned when a handle doesn't match the required format
 	ErrInvalidHandle = errors.New("invalid community handle format")
 

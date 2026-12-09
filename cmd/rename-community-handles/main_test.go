@@ -258,17 +258,17 @@ func TestRenameHandles_Skips(t *testing.T) {
 
 	t.Run("a bare name the PDS refuses", func(t *testing.T) {
 		f := newFakeInstance(
-			hosted("did:plc:ab", "c-ab."+renameDomain),                    // too short
-			hosted("did:plc:long", "c-abcdefghijklmnopqrs."+renameDomain), // 19, too long
-			hosted("did:plc:nba", "c-nba."+renameDomain),                  // reserved by the PDS
-			hosted("did:plc:max", "c-abcdefghijklmnopqr."+renameDomain),   // 18, accepted
+			hosted("did:plc:ab", "c-ab."+renameDomain),                          // too short
+			hosted("did:plc:long", "c-abcdefghijklmnopqrstuvwxy."+renameDomain), // 25, too long
+			hosted("did:plc:nba", "c-nba."+renameDomain),                        // reserved by the PDS
+			hosted("did:plc:max", "c-abcdefghijklmnopqrstuvwx."+renameDomain),   // 24, accepted
 		)
 
 		report, err := renameHandles(context.Background(), f.deps(), applyOptions())
 
 		require.NoError(t, err)
 		assert.Equal(t, renameReport{Skipped: 3, Renamed: 1}, report)
-		assert.Equal(t, []string{"did:plc:max abcdefghijklmnopqr.coves.example.com"}, f.updates)
+		assert.Equal(t, []string{"did:plc:max abcdefghijklmnopqrstuvwx.coves.example.com"}, f.updates)
 	})
 }
 

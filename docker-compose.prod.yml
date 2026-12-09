@@ -362,12 +362,20 @@ services:
   # Bluesky PDS (Personal Data Server)
   # Handles community accounts and their repositories
   pds:
-    # Pinned by tag + digest — the PDS holds community repo signing keys, so
-    # upgrades are an explicit reviewed commit, never an implicit pull.
-    # Bump: `docker buildx imagetools inspect ghcr.io/bluesky-social/pds:<tag>`.
-    # Same depends_on caveat as postgres above: a changed pin is applied by
+    # Built locally from the stock PDS image (pinned by tag + digest in
+    # docker/pds/Dockerfile) with patched handle checks: createAccount with
+    # the PDS admin credentials skips the reserved-name list and takes labels
+    # up to 63 characters, admin updateAccountHandle takes 63, everything else
+    # is stock apart from the 24-character handle cap (see the Dockerfile header). The PDS
+    # holds community repo signing keys, so upgrades are an explicit reviewed
+    # commit, never an implicit pull. Upgrade = bump the digest in the
+    # Dockerfile and the tag below, then `build pds` + `up -d --no-deps pds`.
+    # Same depends_on caveat as postgres above: a changed tag is applied by
     # the next `up -d caddy` unless --no-deps is used.
-    image: ghcr.io/bluesky-social/pds:0.4.5044@sha256:26ac2c219014bed23e68db7fd37df10766bf6733cb2269e457f9a57d2d5b1fbc
+    build:
+      context: ./docker/pds
+      dockerfile: Dockerfile
+    image: coves/pds:0.4.5044-longhandles-4
     container_name: coves-prod-pds
     logging: *journald-logging
     restart: unless-stopped

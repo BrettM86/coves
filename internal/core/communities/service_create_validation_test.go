@@ -68,10 +68,11 @@ func TestService_CreateRejectsNamesAHandleCannotCarry(t *testing.T) {
 		assert.True(t, communities.IsValidationError(err))
 	})
 
-	t.Run("rejects a name over the 18-character PDS handle label limit", func(t *testing.T) {
-		err := createWith(strings.Repeat("a", 19))
+	// Replaced contract: the limit was 32 characters.
+	t.Run("rejects a name over the 24-character community name limit", func(t *testing.T) {
+		err := createWith(strings.Repeat("a", 25))
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "18",
+		assert.ErrorContains(t, err, "24",
 			"the limit has to appear in the message: a client cannot shorten a name to fit a number it was not told")
 		assert.ErrorContains(t, err, "name")
 		assert.True(t, communities.IsValidationError(err))
@@ -144,14 +145,14 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 		pdsServer.Login(t, community.Handle, community.PDSPassword)
 	})
 
-	t.Run("an 18-character name passes validation and provisions", func(t *testing.T) {
-		// 18 is the largest name the service accepts: the name is the whole
-		// handle label, and 18 is exactly the PDS' handle label budget. Padded
-		// from a unique ID so the account it really creates does not squat a
-		// fixed handle.
+	t.Run("a 24-character name passes validation and provisions", func(t *testing.T) {
+		// 24 is the longest community name: the name is the whole handle label,
+		// and 24 is the derived PDS' everyday handle label cap. Padded from a
+		// unique ID so the account it really creates does not squat a fixed
+		// handle.
 		name := testkit.UniqueID(t)
-		name += strings.Repeat("a", 18-len(name))
-		require.Len(t, name, 18)
+		name += strings.Repeat("a", 24-len(name))
+		require.Len(t, name, 24)
 
 		_, err := service.CreateCommunity(ctx, communities.CreateCommunityRequest{
 			Name:                   name,
@@ -161,6 +162,6 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 			CreatedByDID:           "did:plc:namevalidation",
 			AllowExternalDiscovery: true,
 		})
-		require.NoError(t, err, "an 18-character name makes an 18-character handle label, which the PDS accepts")
+		require.NoError(t, err, "a 24-character name makes a 24-character handle label, which the PDS accepts")
 	})
 }

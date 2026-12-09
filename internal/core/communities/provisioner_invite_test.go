@@ -81,8 +81,9 @@ func TestProvisioner_MintsInviteCodeForInviteRequiredPDS(t *testing.T) {
 
 // inviteRequiredFakePDS is an httptest PDS that requires invite codes. It
 // counts createInviteCode calls, createAccount calls, every request, and every
-// request that carries an Authorization header. It records the handle of each
-// createAccount and each com.atproto.admin.updateAccountHandle request.
+// request that carries an Authorization header. It records the handle and the
+// Authorization header of each createAccount, and each
+// com.atproto.admin.updateAccountHandle request.
 type inviteRequiredFakePDS struct {
 	server             *httptest.Server
 	createInviteCalls  atomic.Int64
@@ -90,9 +91,10 @@ type inviteRequiredFakePDS struct {
 	authorizedRequests atomic.Int64
 	totalRequests      atomic.Int64
 
-	mu                   sync.Mutex
-	createAccountHandles []string
-	adminHandleUpdates   []adminHandleUpdate
+	mu                          sync.Mutex
+	createAccountHandles        []string
+	createAccountAuthorizations []string
+	adminHandleUpdates          []adminHandleUpdate
 }
 
 // adminHandleUpdate is one com.atproto.admin.updateAccountHandle request as
@@ -104,22 +106,18 @@ type adminHandleUpdate struct {
 	AdminAuth bool
 }
 
-// fakePDSBehavior changes how the fake answers updateAccountHandle,
-// createInviteCode and identity.resolveHandle. It is fixed before the server
-// starts, so handlers read it without locking. By default resolveHandle answers
-// every handle with 400 HandleNotFound.
+// fakePDSBehavior changes how the fake answers createAccount,
+// updateAccountHandle and createInviteCode. It is fixed before the server
+// starts, so handlers read it without locking. resolveHandle answers every
+// handle with 400 HandleNotFound.
 type fakePDSBehavior struct {
-	updateHandleStatus     int               // non-zero: answer updateAccountHandle with this status and {"error":"InvalidRequest"}
-	updateHandleRedirectTo string            // non-empty: answer updateAccountHandle with a 307 to this base URL
-	createInviteRedirectTo string            // non-empty: answer createInviteCode with a 307 to this base URL
-	resolvedHandles        map[string]string // handle -> DID that resolveHandle answers
+	updateHandleRedirectTo  string // non-empty: answer updateAccountHandle with a 307 to this base URL
+	createInviteRedirectTo  string // non-empty: answer createInviteCode with a 307 to this base URL
+	createAccountRedirectTo string // non-empty: answer createAccount with a 307 to this base URL
+	invitesNotRequired      bool   // createAccount succeeds without an invite code
 }
 
 type fakePDSOption func(*fakePDSBehavior)
-
-func withUpdateHandleStatus(status int) fakePDSOption {
-	return func(b *fakePDSBehavior) { b.updateHandleStatus = status }
-}
 
 func withUpdateHandleRedirectTo(baseURL string) fakePDSOption {
 	return func(b *fakePDSBehavior) { b.updateHandleRedirectTo = baseURL }
@@ -129,20 +127,28 @@ func withCreateInviteRedirectTo(baseURL string) fakePDSOption {
 	return func(b *fakePDSBehavior) { b.createInviteRedirectTo = baseURL }
 }
 
-// withResolvedHandle makes resolveHandle answer handle with did.
-func withResolvedHandle(handle, did string) fakePDSOption {
-	return func(b *fakePDSBehavior) {
-		if b.resolvedHandles == nil {
-			b.resolvedHandles = map[string]string{}
-		}
-		b.resolvedHandles[handle] = did
-	}
+func withCreateAccountRedirectTo(baseURL string) fakePDSOption {
+	return func(b *fakePDSBehavior) { b.createAccountRedirectTo = baseURL }
+}
+
+// withInvitesNotRequired makes createAccount succeed without an invite code,
+// as on a PDS with invites off.
+func withInvitesNotRequired() fakePDSOption {
+	return func(b *fakePDSBehavior) { b.invitesNotRequired = true }
 }
 
 func (f *inviteRequiredFakePDS) createdHandles() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.createAccountHandles...)
+}
+
+// createAuthorizations returns the Authorization header of each createAccount
+// request, "" for a request without one.
+func (f *inviteRequiredFakePDS) createAuthorizations() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.createAccountAuthorizations...)
 }
 
 func (f *inviteRequiredFakePDS) handleUpdates() []adminHandleUpdate {
@@ -194,6 +200,10 @@ func newInviteRequiredFakePDS(t *testing.T, adminPassword, inviteCode, community
 			writeJSON(http.StatusOK, map[string]string{"code": inviteCode})
 		case "/xrpc/com.atproto.server.createAccount":
 			fake.createAccountCalls.Add(1)
+			if behavior.createAccountRedirectTo != "" {
+				http.Redirect(w, r, behavior.createAccountRedirectTo+r.URL.Path, http.StatusTemporaryRedirect)
+				return
+			}
 			var body struct {
 				Handle     string `json:"handle"`
 				InviteCode string `json:"inviteCode"`
@@ -204,12 +214,13 @@ func newInviteRequiredFakePDS(t *testing.T, adminPassword, inviteCode, community
 			}
 			fake.mu.Lock()
 			fake.createAccountHandles = append(fake.createAccountHandles, body.Handle)
+			fake.createAccountAuthorizations = append(fake.createAccountAuthorizations, r.Header.Get("Authorization"))
 			fake.mu.Unlock()
-			if body.InviteCode == "" {
+			if body.InviteCode == "" && !behavior.invitesNotRequired {
 				writeJSON(http.StatusBadRequest, map[string]string{"error": "InvalidInviteCode", "message": "No invite code provided"})
 				return
 			}
-			if body.InviteCode != inviteCode {
+			if body.InviteCode != "" && body.InviteCode != inviteCode {
 				writeJSON(http.StatusBadRequest, map[string]string{"error": "InvalidInviteCode", "message": "Provided invite code not available"})
 				return
 			}
@@ -242,16 +253,8 @@ func newInviteRequiredFakePDS(t *testing.T, adminPassword, inviteCode, community
 				writeJSON(http.StatusUnauthorized, map[string]string{"error": "AuthMissing", "message": "Authentication Required"})
 				return
 			}
-			if behavior.updateHandleStatus != 0 {
-				writeJSON(behavior.updateHandleStatus, map[string]string{"error": "InvalidRequest", "message": "Handle update refused"})
-				return
-			}
 			w.WriteHeader(http.StatusOK)
 		case "/xrpc/com.atproto.identity.resolveHandle":
-			if did, ok := behavior.resolvedHandles[r.URL.Query().Get("handle")]; ok {
-				writeJSON(http.StatusOK, map[string]string{"did": did})
-				return
-			}
 			writeJSON(http.StatusBadRequest, map[string]string{"error": "HandleNotFound", "message": "Unable to resolve handle"})
 		default:
 			writeJSON(http.StatusNotFound, map[string]string{"error": "MethodNotImplemented"})
@@ -308,4 +311,26 @@ func TestProvisioner_InviteMintDoesNotFollowRedirects(t *testing.T) {
 	assert.Nil(t, account)
 	assert.Equal(t, int64(0), target.authorizedRequests.Load(), "redirect target requests with an Authorization header")
 	assert.Equal(t, int64(0), target.createInviteCalls.Load(), "redirect target createInviteCode calls")
+}
+
+// createAccount carries the admin password too (it lets the derived PDS image
+// take a reserved or long handle), so a createAccount redirect from the
+// configured PDS is not followed: the redirect target gets no
+// Authorization-bearing request and no createAccount, and provisioning fails.
+func TestProvisioner_CreateAccountDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+
+	target := newInviteRequiredFakePDS(t, "pds-admin-secret", "coves-invite-1", "did:plc:invitecommunity1")
+	configured := newInviteRequiredFakePDS(t, "pds-admin-secret", "coves-invite-1", "did:plc:invitecommunity1",
+		withCreateAccountRedirectTo(target.server.URL))
+
+	opts := append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword("pds-admin-secret"))
+	provisioner := communities.NewPDSAccountProvisioner("coves.social", configured.server.URL, opts...)
+
+	account, err := provisioner.ProvisionCommunityAccount(context.Background(), "invitetest")
+
+	assert.Error(t, err, "a redirected createAccount must fail provisioning")
+	assert.Nil(t, account)
+	assert.Equal(t, int64(0), target.authorizedRequests.Load(), "redirect target requests with an Authorization header")
+	assert.Equal(t, int64(0), target.createAccountCalls.Load(), "redirect target createAccount calls")
 }
