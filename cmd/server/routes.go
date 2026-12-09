@@ -101,6 +101,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterHandleAvailabilityRoute(r, handleavailability.NewChecker(
 		app.cfg.PDS.URL, app.cfg.Instance.Domain,
 		&http.Client{Timeout: 5 * time.Second}, // coves:allow-bare-client: the PDS URL is operator config (PDS_URL), this instance's own PDS
+		handleavailability.WithCommunityNameCheck(app.communityNameTaken),
 	))
 
 	routes.RegisterSignupEmailCodeRoute(r, app.signupEmailService)

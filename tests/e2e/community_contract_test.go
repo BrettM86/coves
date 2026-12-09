@@ -134,10 +134,10 @@ func communityInstanceDomain() string {
 }
 
 // communityHandleFor renders the canonical handle of a community named name:
-// the c- prefix and the instance domain that internal/core/communities'
-// provisioner uses (pds_provisioning.go, "c-%s.%s").
+// the name and the instance domain that internal/core/communities'
+// provisioner uses (pds_provisioning.go, "%s.%s").
 func communityHandleFor(name string) string {
-	return "c-" + name + "." + communityInstanceDomain()
+	return name + "." + communityInstanceDomain()
 }
 
 // communityView is the slice of social.coves.community.get's response that the

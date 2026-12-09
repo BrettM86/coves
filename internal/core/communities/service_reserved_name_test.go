@@ -56,7 +56,6 @@ func TestCreateCommunity_AllowsNamesThatMerelyResembleThePrefix(t *testing.T) {
 	t.Parallel()
 
 	allowed := []string{
-		"c",         // the bare letter is not the prefix
 		"csharp",    // no hyphen, no prefix
 		"cats",      // starts with "c" but not "c-"
 		"self-host", // a hyphen elsewhere is fine

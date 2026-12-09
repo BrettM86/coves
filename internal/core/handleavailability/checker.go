@@ -35,30 +35,49 @@ type Result struct {
 // answer is a DID or a short error object.
 const maxResponseBytes = 16 << 10
 
-// Checker validates a handle and asks the PDS whether it already exists.
+// Checker validates a handle, refuses the name of a community on this instance
+// (when configured with WithCommunityNameCheck), and asks the PDS whether the
+// handle already exists.
 //
 // It talks to the PDS over plain HTTP and deliberately holds no identity
 // directory: going through the OAuth client's cache or the AppView resolver
 // could leave a negative handle entry behind for a handle registered a moment
 // later.
 type Checker struct {
-	pdsURL        string
-	serviceDomain string
-	httpClient    *http.Client
+	pdsURL             string
+	serviceDomain      string
+	httpClient         *http.Client
+	communityNameTaken users.CommunityNameChecker
+}
+
+// Option configures a Checker.
+type Option func(*Checker)
+
+// WithCommunityNameCheck reports a handle as taken when a community on this
+// instance holds its name, the same refusal the create call makes (see
+// users.WithCommunityNameCheck).
+func WithCommunityNameCheck(check users.CommunityNameChecker) Option {
+	return func(c *Checker) {
+		c.communityNameTaken = check
+	}
 }
 
 // NewChecker constructs a Checker for the PDS at pdsURL hosting handles under
 // serviceDomain.
-func NewChecker(pdsURL, serviceDomain string, httpClient *http.Client) *Checker {
-	return &Checker{
+func NewChecker(pdsURL, serviceDomain string, httpClient *http.Client, opts ...Option) *Checker {
+	c := &Checker{
 		pdsURL:        strings.TrimRight(pdsURL, "/"),
 		serviceDomain: serviceDomain,
 		httpClient:    httpClient,
 	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
 }
 
-// Check validates handle with the create call's rules, then asks the PDS to
-// resolve it. Any PDS answer other than a DID or HandleNotFound is an error,
+// Check validates handle with the create call's rules, reports it taken when a
+// community here holds its name, then asks the PDS to resolve it. Any PDS answer other than a DID or HandleNotFound is an error,
 // never "available".
 func (c *Checker) Check(ctx context.Context, handle string) (Result, error) {
 	if err := users.ValidateHostedHandle(handle, c.serviceDomain); err != nil {
@@ -70,6 +89,17 @@ func (c *Checker) Check(ctx context.Context, handle string) (Result, error) {
 	}
 	// The same normalization ValidateHostedHandle applies.
 	normalized := strings.ToLower(strings.TrimSpace(handle))
+
+	if c.communityNameTaken != nil {
+		domain := strings.ToLower(strings.Trim(strings.TrimSpace(c.serviceDomain), "."))
+		held, err := c.communityNameTaken(ctx, strings.TrimSuffix(normalized, "."+domain))
+		if err != nil {
+			return Result{}, fmt.Errorf("check community names: %w", err)
+		}
+		if held {
+			return Result{Available: false, Reason: ReasonTaken}, nil
+		}
+	}
 
 	taken, err := c.resolveOnPDS(ctx, normalized)
 	if err != nil {

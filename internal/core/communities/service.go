@@ -526,14 +526,21 @@ func (s *communityService) provisionOrResumeCommunityAccount(ctx context.Context
 
 	pending, err := s.repo.GetProvisioningAccountByHandle(ctx, prepared.Handle)
 	if errors.Is(err, ErrProvisioningAccountNotFound) {
+		// A create interrupted before communities got bare handles saved its
+		// account under the legacy c- handle. Resume that one (or refuse it to
+		// another creator) rather than provision a second account for the name.
+		pending, err = s.repo.GetProvisioningAccountByHandle(ctx, communityHandlePrefix+prepared.Handle)
+	}
+	if errors.Is(err, ErrProvisioningAccountNotFound) {
 		// A finished create deletes its provisioning account, so a community
-		// row is then all that holds the name.
-		_, lookupErr := s.repo.GetByHandle(ctx, prepared.Handle)
-		if lookupErr == nil {
-			return nil, false, fmt.Errorf("community %s: %w", prepared.Handle, ErrHandleTaken)
-		}
-		if !errors.Is(lookupErr, ErrCommunityNotFound) {
+		// row is then all that holds the name: under the bare handle, the
+		// legacy c- handle, or the (name, origin) pair.
+		taken, lookupErr := LocalNameTaken(ctx, s.repo, req.Name, s.instanceDomain)
+		if lookupErr != nil {
 			return nil, false, fmt.Errorf("failed to check whether community handle %s is taken: %w", prepared.Handle, lookupErr)
+		}
+		if taken {
+			return nil, false, fmt.Errorf("community %s: %w", prepared.Handle, ErrHandleTaken)
 		}
 		saveErr := s.saveNewProvisioningAccount(ctx, &ProvisioningAccount{
 			Handle:       prepared.Handle,
@@ -1876,13 +1883,16 @@ func (s *communityService) ResolveCommunityIdentifier(ctx context.Context, ident
 //
 // Formats accepted:
 //
-//	!gardening@coves.social   -> the local row c-gardening.coves.social
+//	!gardening@coves.social   -> the local row gardening.coves.social
+//	                             (or the legacy c-gardening.coves.social)
 //	gardening@coves.social    -> the same
 //	comicstrips@lemmy.world   -> the bridged row stored with (name, origin)
 //
-// A local origin keeps the handle fast path: the canonical handle is fully
-// determined by the name and the instance domain, so it is rebuilt and looked
-// up directly. Any other origin is resolved against the (name, origin) pair
+// A local origin keeps the handle fast path: the handle is determined by the
+// name and the instance domain, so {name}.{domain} is looked up directly,
+// falling back to the legacy c- form. A name starting with "c-" never takes a
+// handle path: no Coves community can hold one, and its handle would be the
+// legacy handle of the different community named after the prefix. Any other origin is resolved against the (name, origin) pair
 // the community consumer validated at ingest, which is what lets a bridged
 // community be addressed by the instance it was bridged FROM rather than by
 // its lossy DNS handle.
@@ -1921,12 +1931,15 @@ func (s *communityService) resolveScopedIdentifier(ctx context.Context, scoped s
 	// !gardening@Coves.social find the row stored for coves.social.
 	name = strings.ToLower(name)
 	origin = strings.ToLower(origin)
+	reservedName := strings.HasPrefix(name, communityHandlePrefix)
 
 	if s.isLocalInstance(origin) {
-		// Construct canonical handle: c-{name}.{instanceDomain}
-		canonicalHandle := fmt.Sprintf("c-%s.%s", name, origin)
-
-		did, err := s.repo.GetDIDByHandle(ctx, canonicalHandle)
+		if reservedName {
+			return "", fmt.Errorf("community not found for scoped identifier !%s@%s: %w", name, origin, ErrCommunityNotFound)
+		}
+		// The local community's handle: {name}.{instanceDomain}, or the legacy
+		// c-{name}.{instanceDomain} that LookupDIDByHandle falls back to.
+		did, err := LookupDIDByHandle(ctx, s.repo, fmt.Sprintf("%s.%s", name, origin))
 		if err != nil {
 			if IsNotFound(err) {
 				return "", fmt.Errorf("community not found for scoped identifier !%s@%s: %w", name, origin, err)
@@ -1955,11 +1968,14 @@ func (s *communityService) resolveScopedIdentifier(ctx context.Context, scoped s
 		return "", fmt.Errorf("failed to look up community !%s@%s: %w", name, normalizedOrigin, err)
 	}
 
-	// No stored pair. A federated Coves community indexed before the origin
-	// column existed still follows the c-{name}.{origin} handle convention,
-	// and EffectiveOrigin advertises exactly that origin to clients — so the
-	// identifier the API hands out has to resolve here too.
-	did, err = s.repo.GetDIDByHandle(ctx, fmt.Sprintf("c-%s.%s", name, normalizedOrigin))
+	// No stored pair. A federated Coves community indexed without an origin
+	// still follows the {name}.{origin} (or legacy c-{name}.{origin}) handle
+	// convention, and EffectiveOrigin advertises that origin to clients — so
+	// the identifier the API hands out has to resolve here too.
+	if reservedName {
+		return "", fmt.Errorf("community not found for scoped identifier !%s@%s: %w", name, normalizedOrigin, ErrCommunityNotFound)
+	}
+	did, err = LookupDIDByHandle(ctx, s.repo, fmt.Sprintf("%s.%s", name, normalizedOrigin))
 	if err != nil {
 		if IsNotFound(err) {
 			return "", fmt.Errorf("community not found for scoped identifier !%s@%s: %w", name, normalizedOrigin, err)
@@ -2002,19 +2018,29 @@ func isValidDomain(domain string) bool {
 // accepts for an account it hosts.
 const pdsHandleLabelMaxLength = 18
 
-// maxCommunityNameLength is the longest name whose handle label,
-// communityHandlePrefix plus the name, fits pdsHandleLabelMaxLength.
-const maxCommunityNameLength = pdsHandleLabelMaxLength - len(communityHandlePrefix)
+// pdsHandleLabelMinLength is the shortest first handle label the stock PDS
+// accepts for an account it hosts.
+const pdsHandleLabelMinLength = 3
+
+// minCommunityNameLength and maxCommunityNameLength bound a name so that its
+// handle label, the name itself ({name}.{instanceDomain}), fits the PDS limits.
+const (
+	minCommunityNameLength = pdsHandleLabelMinLength
+	maxCommunityNameLength = pdsHandleLabelMaxLength
+)
 
 func (s *communityService) validateCreateRequest(req CreateCommunityRequest) error {
 	if req.Name == "" {
 		return NewValidationError("name", "required")
 	}
 
-	// The community handle is "c-<name>.<instanceDomain>", and the PDS caps
-	// that first label, so the name gets what the prefix leaves.
+	// The community handle is "<name>.<instanceDomain>", and the PDS bounds
+	// that first label.
 	if len(req.Name) > maxCommunityNameLength {
 		return NewValidationError("name", fmt.Sprintf("must be %d characters or less (PDS handle label limit)", maxCommunityNameLength))
+	}
+	if len(req.Name) < minCommunityNameLength {
+		return NewValidationError("name", fmt.Sprintf("must be at least %d characters (PDS handle label limit)", minCommunityNameLength))
 	}
 
 	// Name can only contain alphanumeric and hyphens
@@ -2024,12 +2050,11 @@ func (s *communityService) validateCreateRequest(req CreateCommunityRequest) err
 		return NewValidationError("name", "must contain only alphanumeric characters and hyphens")
 	}
 
-	// The "c-" prefix is reserved: it is what namespaces community actors apart
-	// from user actors, and clients strip exactly one leading "c-" to derive the
-	// handle they display and link to. A name like "c-sharp" would provision
-	// c-c-sharp.coves.social, which strips back to c-sharp.coves.social — the
-	// stored handle of the *different* community named "sharp". Reserving the
-	// prefix keeps that derivation unambiguous in both directions.
+	// The "c-" prefix stays reserved: legacy communities hold c-{name} handles,
+	// and clients strip exactly one leading "c-" to derive the name they
+	// display and link to. A community named "c-sharp" would provision
+	// c-sharp.coves.social — the stored handle of the legacy community named
+	// "sharp". Reserving the prefix keeps that derivation unambiguous.
 	if strings.HasPrefix(strings.ToLower(req.Name), communityHandlePrefix) {
 		return NewValidationError("name", `must not start with "c-" (reserved prefix for community handles)`)
 	}

@@ -12,20 +12,25 @@ import (
 	"Coves/internal/core/blobs"
 )
 
-// communityHandlePrefix namespaces community actor handles apart from user
-// actor handles on the PDS: a community named "gardening" on coves.social is
-// provisioned as c-gardening.coves.social. Communities bridged in from other
-// platforms keep their source handle and carry no prefix.
+// communityHandlePrefix is the LEGACY community handle namespace. Communities
+// created before bare handles were provisioned as c-{name}.{domain}
+// (c-gardening.coves.social) and keep that handle; new communities get
+// {name}.{domain} and share the instance's handle namespace with users. Names
+// starting with the prefix stay reserved for both users and communities so a
+// legacy handle can never be read as a different account's bare one.
+// Communities bridged in from other platforms keep their source handle.
 const communityHandlePrefix = "c-"
 
-// LookupByHandle fetches a community by handle, retrying with the
-// communityHandlePrefix when the bare handle misses.
+// LookupByHandle fetches a community by handle, falling back between the bare
+// and the legacy communityHandlePrefix forms of the same handle.
 //
-// Communities provisioned on this instance are stored prefixed
+// New communities and bridged ones are stored under the handle clients use and
+// resolve on the first lookup. Legacy communities are stored prefixed
 // (c-gardening.coves.social) while clients display and link to the prefix-free
-// form, so a bare handle must fall back to the prefixed row. Communities
-// bridged in from other platforms are stored unprefixed and resolve on the
-// first lookup, never reaching the retry.
+// form, so a bare handle falls back to the prefixed row. A community renamed
+// from its legacy handle to the bare one is stored bare, so an old link naming
+// the prefixed handle falls back the other way. Names starting with the prefix
+// are reserved, so the two forms can never name two different communities.
 //
 // Errors other than "not found" propagate untouched: a database outage must
 // not masquerade as a missing community, and must not trigger a second query.
@@ -36,23 +41,27 @@ func LookupByHandle(ctx context.Context, repo Repository, handle string) (*Commu
 	if err == nil {
 		return community, nil
 	}
-	if !IsNotFound(err) || strings.HasPrefix(handle, communityHandlePrefix) {
+	if !IsNotFound(err) {
 		return nil, err
 	}
 
-	prefixed, prefixedErr := repo.GetByHandle(ctx, communityHandlePrefix+handle)
-	if prefixedErr != nil {
-		if IsNotFound(prefixedErr) {
+	alternate, ok := alternateCommunityHandle(handle)
+	if !ok {
+		return nil, err
+	}
+	other, otherErr := repo.GetByHandle(ctx, alternate)
+	if otherErr != nil {
+		if IsNotFound(otherErr) {
 			// Report the miss against the handle the caller actually asked for.
 			return nil, err
 		}
-		return nil, prefixedErr
+		return nil, otherErr
 	}
-	return prefixed, nil
+	return other, nil
 }
 
 // LookupDIDByHandle is LookupByHandle's key-only counterpart: the same
-// unprefixed-then-prefixed fallback, answered without loading the community.
+// bare/prefixed fallback, answered without loading the community.
 func LookupDIDByHandle(ctx context.Context, repo Repository, handle string) (string, error) {
 	handle = strings.ToLower(handle)
 
@@ -60,19 +69,75 @@ func LookupDIDByHandle(ctx context.Context, repo Repository, handle string) (str
 	if err == nil {
 		return did, nil
 	}
-	if !IsNotFound(err) || strings.HasPrefix(handle, communityHandlePrefix) {
+	if !IsNotFound(err) {
 		return "", err
 	}
 
-	prefixed, prefixedErr := repo.GetDIDByHandle(ctx, communityHandlePrefix+handle)
-	if prefixedErr != nil {
-		if IsNotFound(prefixedErr) {
+	alternate, ok := alternateCommunityHandle(handle)
+	if !ok {
+		return "", err
+	}
+	otherDID, otherErr := repo.GetDIDByHandle(ctx, alternate)
+	if otherErr != nil {
+		if IsNotFound(otherErr) {
 			// Report the miss against the handle the caller actually asked for.
 			return "", err
 		}
-		return "", prefixedErr
+		return "", otherErr
 	}
-	return prefixed, nil
+	return otherDID, nil
+}
+
+// alternateCommunityHandle returns the other form of a community handle: the
+// legacy c-{label} form of a bare handle, or the bare form of a prefixed one.
+// A prefixed handle with nothing usable after the prefix has no alternate, and
+// neither has a doubly prefixed one (c-c-gaming.coves.social): stripping it
+// would land on the legacy handle of the community named gaming.
+func alternateCommunityHandle(handle string) (string, bool) {
+	if !strings.HasPrefix(handle, communityHandlePrefix) {
+		return communityHandlePrefix + handle, true
+	}
+	bare := handle[len(communityHandlePrefix):]
+	if strings.HasPrefix(bare, communityHandlePrefix) {
+		return "", false
+	}
+	if dot := strings.Index(bare, "."); dot <= 0 || dot == len(bare)-1 {
+		return "", false
+	}
+	return bare, true
+}
+
+// LocalNameTaken reports whether a community on this instance already holds
+// name: by its (name, origin) pair, by the bare handle {name}.{instanceDomain},
+// or by the legacy c-{name}.{instanceDomain} handle. Community creation uses it
+// to keep one community per name, and hosted sign-up uses it so a new user
+// cannot take the bare handle a legacy community's name points at.
+func LocalNameTaken(ctx context.Context, repo Repository, name, instanceDomain string) (bool, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	instanceDomain = strings.ToLower(strings.TrimSpace(instanceDomain))
+	if name == "" || instanceDomain == "" {
+		return false, nil
+	}
+
+	_, err := repo.GetDIDByNameAndOrigin(ctx, name, instanceDomain)
+	switch {
+	case err == nil, IsAmbiguous(err):
+		return true, nil
+	case !IsNotFound(err):
+		return false, fmt.Errorf("checking community name %q: %w", name, err)
+	}
+
+	// Rows indexed before the origin column existed carry no origin, so the
+	// handle is the only record of the name.
+	_, err = LookupDIDByHandle(ctx, repo, name+"."+instanceDomain)
+	switch {
+	case err == nil:
+		return true, nil
+	case IsNotFound(err):
+		return false, nil
+	default:
+		return false, fmt.Errorf("checking community handle for name %q: %w", name, err)
+	}
 }
 
 // Community represents a Coves community indexed from the firehose
@@ -354,11 +419,11 @@ type SearchCommunitiesRequest struct {
 // - "c-gaming.coves.co.uk" -> "!gaming@coves.co.uk"
 // - "c-test.dev.coves.social" -> "!test@dev.coves.social"
 func (c *Community) GetDisplayHandle() string {
-	if c.Origin != "" && c.Name != "" {
-		return fmt.Sprintf("!%s@%s", c.Name, c.Origin)
+	if origin := c.EffectiveOrigin(); origin != "" && c.Name != "" {
+		return fmt.Sprintf("!%s@%s", c.Name, origin)
 	}
 
-	// Handle format: c-{name}.{instance}
+	// Legacy native handle format without a stored name: c-{name}.{instance}.
 	if !strings.HasPrefix(c.Handle, "c-") {
 		log.Printf("DEBUG: GetDisplayHandle: handle %q missing c- prefix, returning raw handle", c.Handle)
 		return c.Handle // Fallback for invalid format
@@ -386,20 +451,40 @@ func (c *Community) GetDisplayHandle() string {
 
 // EffectiveOrigin returns the instance a community should be addressed at in
 // the name@origin form: the validated Origin column when present, otherwise
-// the domain derived from a native c-{name}.{domain} handle.
+// the domain DeriveOrigin finds in the handle.
 //
 // Rows indexed before the origin column existed carry NULL there even though
-// they are native communities whose origin is fully determined by the handle.
-// Deriving it here means API views always carry an origin for native
-// communities, so a client can build /c/{name} or /c/{name}@{origin} links
-// without re-implementing the handle convention. A bridged community stored
-// without an origin has no derivable one — its DNS handle is lossy — and gets
-// the empty string.
+// they are native communities whose origin is fully determined by the handle,
+// and ingest drops the origin of a record it cannot verify. Deriving it here
+// means API views carry an origin for native communities, so a client can
+// build /c/{name} or /c/{name}@{origin} links without re-implementing the
+// handle convention. A bridged community stored without an origin has no
+// derivable one — its DNS handle is lossy — and gets the empty string.
 func (c *Community) EffectiveOrigin() string {
 	if c.Origin != "" {
 		return c.Origin
 	}
-	return OriginFromHandle(c.Handle)
+	return DeriveOrigin(c.Handle, c.Name, c.HostedByDID)
+}
+
+// DeriveOrigin derives a native community's origin from its handle: the
+// domain of a legacy c-{name}.{domain} handle (OriginFromHandle), or the
+// domain of a bare {name}.{domain} handle whose domain is the did:web the
+// community is hosted by. The hostedBy match is what tells a bare native
+// handle from a bridged one; ingest only admits a community whose handle sits
+// under its hostedBy domain. Anything else yields the empty string.
+func DeriveOrigin(handle, name, hostedByDID string) string {
+	if origin := OriginFromHandle(handle); origin != "" {
+		return origin
+	}
+	domain, ok := strings.CutPrefix(strings.ToLower(hostedByDID), "did:web:")
+	if !ok || domain == "" || name == "" {
+		return ""
+	}
+	if !strings.EqualFold(handle, name+"."+domain) {
+		return ""
+	}
+	return domain
 }
 
 // OriginFromHandle derives the instance domain from a native community handle

@@ -2,9 +2,11 @@ package handleavailability_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,4 +120,57 @@ func TestChecker_DoesNotTouchOAuthHandleCache(t *testing.T) {
 	require.NoError(t, err, "the OAuth directory must not hold a negative entry from the availability check")
 	assert.Equal(t, cacheDID, ident.DID.String())
 	assert.Equal(t, 1, base.lookups(), "the lookup after registration must reach the base directory exactly once")
+}
+
+// A name a community on this instance holds is reported taken before the PDS
+// is asked, matching the create call's refusal.
+func TestChecker_CommunityNameIsTaken(t *testing.T) {
+	var pdsCalls atomic.Int32
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		pdsCalls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"HandleNotFound"}`))
+	}))
+	t.Cleanup(pds.Close)
+
+	var asked []string
+	checker := handleavailability.NewChecker(pds.URL, "coves.social", &http.Client{Timeout: 5 * time.Second},
+		handleavailability.WithCommunityNameCheck(func(_ context.Context, name string) (bool, error) {
+			asked = append(asked, name)
+			return name == "gardening", nil
+		}))
+
+	result, err := checker.Check(context.Background(), "Gardening.coves.social")
+	require.NoError(t, err)
+	assert.Equal(t, handleavailability.Result{Available: false, Reason: handleavailability.ReasonTaken}, result)
+	assert.Equal(t, int32(0), pdsCalls.Load(), "a community's name needs no PDS lookup")
+
+	result, err = checker.Check(context.Background(), "gardener.coves.social")
+	require.NoError(t, err)
+	assert.True(t, result.Available)
+	assert.Equal(t, []string{"gardening", "gardener"}, asked)
+	assert.Equal(t, int32(1), pdsCalls.Load())
+}
+
+// A failed community check is an error, never "available", and the PDS is not
+// asked.
+func TestChecker_CommunityNameCheckFailureIsAnError(t *testing.T) {
+	var pdsCalls atomic.Int32
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		pdsCalls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"HandleNotFound"}`))
+	}))
+	t.Cleanup(pds.Close)
+
+	dbDown := errors.New("database is down")
+	checker := handleavailability.NewChecker(pds.URL, "coves.social", &http.Client{Timeout: 5 * time.Second},
+		handleavailability.WithCommunityNameCheck(func(context.Context, string) (bool, error) {
+			return false, dbDown
+		}))
+
+	result, err := checker.Check(context.Background(), "gardening.coves.social")
+	require.ErrorIs(t, err, dbDown)
+	assert.False(t, result.Available)
+	assert.Equal(t, int32(0), pdsCalls.Load())
 }

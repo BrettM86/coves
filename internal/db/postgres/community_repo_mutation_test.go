@@ -647,3 +647,74 @@ func TestCommunityRepo_SearchIsNotSQLInjectable(t *testing.T) {
 	_, err = repo.GetByDID(ctx, "did:plc:inject"+id)
 	require.NoError(t, err, "the communities table is still there")
 }
+
+// A legacy community indexed before the origin column derives its origin from
+// its c-{name}.{domain} handle. Renaming it to the bare handle must not take
+// that origin away, so UpdateHandle stores the derived origin when the row has
+// none, and leaves a stored origin alone.
+func TestCommunityRepo_UpdateHandleKeepsTheLegacyOrigin(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no stored origin: derived from the old c- handle", func(t *testing.T) {
+		repo, community := updatableCommunity(t)
+		require.Empty(t, community.Origin)
+		bare := strings.TrimPrefix(community.Handle, "c-")
+
+		require.NoError(t, repo.UpdateHandle(ctx, community.DID, bare))
+
+		got, err := repo.GetByDID(ctx, community.DID)
+		require.NoError(t, err)
+		assert.Equal(t, bare, got.Handle)
+		assert.Equal(t, "coves.social", got.Origin)
+		assert.Equal(t, "coves.social", got.EffectiveOrigin())
+	})
+
+	t.Run("a stored origin is kept as it is", func(t *testing.T) {
+		repo, community := updatableCommunity(t)
+		community.Origin = "elsewhere.example"
+		_, err := repo.Update(ctx, community)
+		require.NoError(t, err)
+
+		require.NoError(t, repo.UpdateHandle(ctx, community.DID, strings.TrimPrefix(community.Handle, "c-")))
+
+		got, err := repo.GetByDID(ctx, community.DID)
+		require.NoError(t, err)
+		assert.Equal(t, "elsewhere.example", got.Origin)
+	})
+
+	t.Run("a move to another domain derives nothing", func(t *testing.T) {
+		repo, community := updatableCommunity(t)
+		require.Empty(t, community.Origin)
+		moved := strings.TrimSuffix(community.Handle, "coves.social") + "elsewhere.example"
+
+		require.NoError(t, repo.UpdateHandle(ctx, community.DID, moved))
+
+		got, err := repo.GetByDID(ctx, community.DID)
+		require.NoError(t, err)
+		assert.Equal(t, moved, got.Handle)
+		assert.Empty(t, got.Origin, "only the rename to the bare form of the same handle backfills origin")
+	})
+
+	t.Run("a bare old handle derives nothing", func(t *testing.T) {
+		repo := NewCommunityRepository(testkit.DB(t), credentialciphertest.Fixed())
+		id := testkit.UniqueID(t)
+		community, err := repo.Create(ctx, &communities.Community{
+			DID:          "did:plc:bare" + id,
+			Handle:       "bare-" + id + ".coves.social",
+			Name:         "bare-" + id,
+			OwnerDID:     "did:web:coves.social",
+			CreatedByDID: "did:plc:updcreator",
+			HostedByDID:  "did:web:coves.social",
+			Visibility:   "public",
+			CreatedAt:    seededUpdatedAt,
+			UpdatedAt:    seededUpdatedAt,
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, repo.UpdateHandle(ctx, community.DID, "again-"+community.Handle))
+
+		got, err := repo.GetByDID(ctx, community.DID)
+		require.NoError(t, err)
+		assert.Empty(t, got.Origin)
+	})
+}

@@ -2,6 +2,7 @@ package communities_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -240,36 +241,44 @@ func TestCreateCommunity_DoesNotValidateHostedBy(t *testing.T) {
 	})
 }
 
-// The provisioner registers the handle "c-<name>.<instanceDomain>", and the
-// stock PDS caps that first label at 18 characters. Two of those are the "c-"
-// prefix, so 16 is the longest name a community can actually be created with.
-// A longer name must be refused here with the limit named, rather than sent to
-// the PDS to come back as an InvalidHandle refusal and a 500.
+// The provisioner registers the handle "<name>.<instanceDomain>", and the
+// stock PDS bounds that first label at 3 to 18 characters, so those bound the
+// name. A name outside them must be refused here with the limit named, rather
+// than sent to the PDS to come back as an InvalidHandle refusal and a 500.
 func TestCreateCommunity_NameFitsThePDSHandleLabel(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a 16-character name reaches provisioning", func(t *testing.T) {
-		t.Parallel()
-		req := aValidCreateRequest()
-		req.Name = "abcdefghijklmnop"
+	for _, name := range []string{"abc", "abcdefghijklmnopqr"} {
+		t.Run(fmt.Sprintf("a %d-character name reaches provisioning", len(name)), func(t *testing.T) {
+			t.Parallel()
+			req := aValidCreateRequest()
+			req.Name = name
 
-		service, _ := newValidationService(t)
-		_, err := service.CreateCommunity(context.Background(), req)
-		require.Error(t, err, "the fail-fast provisioner refuses every request that reaches it")
-		assert.ErrorContains(t, err, reachedProvisioning,
-			"a 16-character name makes an 18-character handle label, which the PDS accepts")
-	})
+			service, _ := newValidationService(t)
+			_, err := service.CreateCommunity(context.Background(), req)
+			require.Error(t, err, "the fail-fast provisioner refuses every request that reaches it")
+			assert.ErrorContains(t, err, reachedProvisioning,
+				"the name is the whole handle label, which the PDS accepts at this length")
+		})
+	}
 
-	t.Run("a 17-character name is refused before provisioning", func(t *testing.T) {
-		t.Parallel()
-		req := aValidCreateRequest()
-		req.Name = "abcdefghijklmnopq"
+	for _, tc := range []struct {
+		name, limit string
+	}{
+		{"abcdefghijklmnopqrs", "18"},
+		{"ab", "3"},
+	} {
+		t.Run(fmt.Sprintf("a %d-character name is refused before provisioning", len(tc.name)), func(t *testing.T) {
+			t.Parallel()
+			req := aValidCreateRequest()
+			req.Name = tc.name
 
-		err := requireRejectedBeforeProvisioning(t, req)
-		assert.True(t, communities.IsValidationError(err), "got %v", err)
-		assert.ErrorContains(t, err, "16",
-			"the message has to name the limit: a client cannot shorten a name to fit a number it was not told")
-	})
+			err := requireRejectedBeforeProvisioning(t, req)
+			assert.True(t, communities.IsValidationError(err), "got %v", err)
+			assert.ErrorContains(t, err, tc.limit,
+				"the message has to name the limit: a client cannot change a name to fit a number it was not told")
+		})
+	}
 }
 
 func TestValidateHandle(t *testing.T) {

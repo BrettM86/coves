@@ -68,10 +68,10 @@ func TestService_CreateRejectsNamesAHandleCannotCarry(t *testing.T) {
 		assert.True(t, communities.IsValidationError(err))
 	})
 
-	t.Run("rejects a name over the 16-character PDS handle label limit", func(t *testing.T) {
-		err := createWith(strings.Repeat("a", 17))
+	t.Run("rejects a name over the 18-character PDS handle label limit", func(t *testing.T) {
+		err := createWith(strings.Repeat("a", 19))
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "16",
+		assert.ErrorContains(t, err, "18",
 			"the limit has to appear in the message: a client cannot shorten a name to fit a number it was not told")
 		assert.ErrorContains(t, err, "name")
 		assert.True(t, communities.IsValidationError(err))
@@ -132,9 +132,9 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 		// DNS is case-insensitive and the provisioner lower-cases before building
 		// the handle, so a mixed-case name must not produce a mixed-case handle —
 		// the AppView looks communities up by a lower-cased handle string, and a
-		// row holding "c-Ok-9x.coves.social" would never be found by anyone.
+		// row holding "Ok-9x.coves.social" would never be found by anyone.
 		assert.Equal(t, name, community.Name, "the name is stored as the creator typed it")
-		assert.Equal(t, strings.ToLower("c-"+name+"."+instanceDomain), community.Handle)
+		assert.Equal(t, strings.ToLower(name+"."+instanceDomain), community.Handle)
 		assert.Equal(t, community.Handle, strings.ToLower(community.Handle),
 			"a handle with upper case in it is a row the resolver's lower-cased lookup cannot reach")
 
@@ -144,13 +144,14 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 		pdsServer.Login(t, community.Handle, community.PDSPassword)
 	})
 
-	t.Run("a 16-character name passes validation and provisions", func(t *testing.T) {
-		// 16 is the largest name the service accepts: "c-" plus 16 characters
-		// is 18, exactly the PDS' handle label budget. Padded from a unique ID
-		// so the account it really creates does not squat a fixed handle.
+	t.Run("an 18-character name passes validation and provisions", func(t *testing.T) {
+		// 18 is the largest name the service accepts: the name is the whole
+		// handle label, and 18 is exactly the PDS' handle label budget. Padded
+		// from a unique ID so the account it really creates does not squat a
+		// fixed handle.
 		name := testkit.UniqueID(t)
-		name += strings.Repeat("a", 16-len(name))
-		require.Len(t, name, 16)
+		name += strings.Repeat("a", 18-len(name))
+		require.Len(t, name, 18)
 
 		_, err := service.CreateCommunity(ctx, communities.CreateCommunityRequest{
 			Name:                   name,
@@ -160,6 +161,6 @@ func TestService_CreateAcceptsLegalDNSLabelNames(t *testing.T) {
 			CreatedByDID:           "did:plc:namevalidation",
 			AllowExternalDiscovery: true,
 		})
-		require.NoError(t, err, "a 16-character name makes an 18-character handle label, which the PDS accepts")
+		require.NoError(t, err, "an 18-character name makes an 18-character handle label, which the PDS accepts")
 	})
 }

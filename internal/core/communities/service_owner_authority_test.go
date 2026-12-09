@@ -150,7 +150,7 @@ func TestCreateCommunity_OwnerRecordWriteFailureFailsTheCreate(t *testing.T) {
 			h := newCommunityMediaHarness(t)
 			h.authz.roles.rows = nil
 			h.prepareCreate()
-			handle := "c-gardening." + fakeInstanceDomain
+			handle := "gardening." + fakeInstanceDomain
 			if test.resumed {
 				h.repo.seedProvisioningAccount(&communities.ProvisioningAccount{
 					Handle: handle, Name: "gardening",
@@ -183,7 +183,7 @@ func TestCreateCommunity_ResumedCreateWritesTheOwnerRecordWithPutRecord(t *testi
 	h.authz.roles.rows = nil
 	h.prepareCreate()
 	h.repo.seedProvisioningAccount(&communities.ProvisioningAccount{
-		Handle: "c-gardening." + fakeInstanceDomain, Name: "gardening",
+		Handle: "gardening." + fakeInstanceDomain, Name: "gardening",
 		CreatedByDID: ownerAuthorityCreator, HostedByDID: fakeInstanceDID,
 		PDSURL: h.pdsURL, PDSEmail: "community-gardening@coves.example", PDSPassword: "saved-provisioning-password",
 	})
@@ -201,4 +201,44 @@ func TestCreateCommunity_ResumedCreateWritesTheOwnerRecordWithPutRecord(t *testi
 	for _, write := range h.recordWrites() {
 		assert.Equal(t, "putRecord", write.method, "a resumed create replaces records rather than creating them")
 	}
+}
+
+// A create interrupted before communities got bare handles saved its account
+// under the legacy c- handle. The creator's retry resumes that account rather
+// than provisioning a second one under the bare handle, and another creator is
+// told the name is taken.
+func TestCreateCommunity_ResumesAnInterruptedCreateSavedUnderTheLegacyHandle(t *testing.T) {
+	seedLegacy := func(h *communityMediaHarness) {
+		h.repo.seedProvisioningAccount(&communities.ProvisioningAccount{
+			Handle: "c-gardening." + fakeInstanceDomain, Name: "gardening",
+			CreatedByDID: ownerAuthorityCreator, HostedByDID: fakeInstanceDID,
+			PDSURL: h.pdsURL, PDSEmail: "community-gardening@coves.example", PDSPassword: "saved-provisioning-password",
+		})
+	}
+
+	t.Run("the same creator resumes it", func(t *testing.T) {
+		h := newCommunityMediaHarness(t)
+		h.authz.roles.rows = nil
+		h.prepareCreate()
+		seedLegacy(h)
+
+		created, err := h.service.CreateCommunity(context.Background(), aValidCreateRequest())
+		require.NoError(t, err)
+		require.NotNil(t, created)
+		assert.Empty(t, h.requestsAt("/xrpc/com.atproto.server.createAccount"),
+			"the legacy interrupted create's account is resumed, not duplicated under the bare handle")
+	})
+
+	t.Run("another creator is told the name is taken", func(t *testing.T) {
+		h := newCommunityMediaHarness(t)
+		h.authz.roles.rows = nil
+		h.prepareCreate()
+		seedLegacy(h)
+
+		request := aValidCreateRequest()
+		request.CreatedByDID = "did:plc:someoneelse"
+		_, err := h.service.CreateCommunity(context.Background(), request)
+		require.ErrorIs(t, err, communities.ErrHandleTaken)
+		assert.Empty(t, h.requestsAt("/xrpc/com.atproto.server.createAccount"))
+	})
 }

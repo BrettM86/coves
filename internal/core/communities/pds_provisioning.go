@@ -80,7 +80,7 @@ func NewPDSAccountProvisioner(instanceDomain, pdsURL string, opts ...PDSClientOp
 // so the password is known even if the createAccount response is lost.
 type PreparedCommunityAccount struct {
 	Name     string // Community name the handle and email derive from
-	Handle   string // e.g., c-gaming.coves.social
+	Handle   string // e.g., gaming.coves.social
 	Email    string // System email for PDS account management
 	Password string // Cleartext password (MUST be encrypted before database storage)
 	PDSURL   string // PDS the account is created on
@@ -94,10 +94,13 @@ func (p *PDSAccountProvisioner) PrepareCommunityAccount(communityName string) (*
 	}
 
 	// 1. Generate unique handle for the community
-	// Format: c-{name}.{instance-domain}
-	// Example: "c-gaming.coves.social"
-	// Uses c- prefix to distinguish from user handles while keeping single-level subdomain
-	handle := fmt.Sprintf("c-%s.%s", strings.ToLower(communityName), p.instanceDomain)
+	// Format: {name}.{instance-domain}
+	// Example: "gaming.coves.social"
+	// Communities and users share the instance's handle namespace: whichever
+	// account takes a name first holds it, and the PDS refuses the other.
+	// Communities created before this carry the legacy c-{name} handle; see
+	// communityHandlePrefix.
+	handle := fmt.Sprintf("%s.%s", strings.ToLower(communityName), p.instanceDomain)
 
 	// 2. Generate system email for PDS account management
 	// This email is used for account operations, not for user communication

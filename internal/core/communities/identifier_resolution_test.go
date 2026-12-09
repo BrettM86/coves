@@ -216,6 +216,9 @@ func TestResolveCommunityIdentifier_ScopedForms(t *testing.T) {
 	// EffectiveOrigin advertises othercoves.social for it, so that has to
 	// resolve, and the only thing that can find it is its handle.
 	federated := &Community{DID: "did:plc:federated789", Handle: "c-gaming.othercoves.social", Name: "gaming"}
+	// A community holding the bare {name}.{domain} handle: created after the
+	// c- prefix was dropped, or renamed to it.
+	bareLocal := &Community{DID: "did:plc:bare000", Handle: "cooking.coves.social", Name: "cooking", Origin: "coves.social"}
 
 	tests := []struct {
 		name            string
@@ -228,25 +231,25 @@ func TestResolveCommunityIdentifier_ScopedForms(t *testing.T) {
 			name:            "bare name is a local community",
 			identifier:      "gaming",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:            "bare name is lower-cased",
 			identifier:      "Gaming",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:            "!name@local takes the handle fast path",
 			identifier:      "!gaming@coves.social",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:            "name@local without the bang takes the same path",
 			identifier:      "gaming@Coves.Social",
 			wantDID:         local.DID,
-			wantHandleLooks: []string{"c-gaming.coves.social"},
+			wantHandleLooks: []string{"gaming.coves.social", "c-gaming.coves.social"},
 		},
 		{
 			name:          "name@remote resolves by (name, origin)",
@@ -271,13 +274,25 @@ func TestResolveCommunityIdentifier_ScopedForms(t *testing.T) {
 			identifier:      "gaming@othercoves.social",
 			wantDID:         federated.DID,
 			wantPairLooks:   [][2]string{{"gaming", "othercoves.social"}},
-			wantHandleLooks: []string{"c-gaming.othercoves.social"},
+			wantHandleLooks: []string{"gaming.othercoves.social", "c-gaming.othercoves.social"},
+		},
+		{
+			name:            "a bare name finds a community holding the bare handle",
+			identifier:      "cooking",
+			wantDID:         bareLocal.DID,
+			wantHandleLooks: []string{"cooking.coves.social"},
+		},
+		{
+			name:            "an old c- handle link finds a community renamed to the bare handle",
+			identifier:      "c-cooking.coves.social",
+			wantDID:         bareLocal.DID,
+			wantHandleLooks: []string{"c-cooking.coves.social", "cooking.coves.social"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := newStubRepo(local, bridged, federated)
+			repo := newStubRepo(local, bridged, federated, bareLocal)
 			svc := &communityService{repo: repo, instanceDomain: "coves.social"}
 
 			did, err := svc.ResolveCommunityIdentifier(context.Background(), tt.identifier)
@@ -327,6 +342,31 @@ func TestResolveCommunityIdentifier_ScopedMisses(t *testing.T) {
 		_, err := svc.ResolveCommunityIdentifier(context.Background(), "nope")
 		if !errors.Is(err, ErrCommunityNotFound) {
 			t.Fatalf("error = %v, want it to wrap ErrCommunityNotFound", err)
+		}
+	})
+
+	// A name starting with "c-" is reserved: no Coves community holds one, and
+	// {name}.{origin} would be the legacy handle of the community named after
+	// the prefix, which must not answer for it.
+	legacyGaming := &Community{DID: "did:plc:legacygaming", Handle: "c-gaming.coves.social", Name: "gaming"}
+	legacyRemote := &Community{DID: "did:plc:legacyremote", Handle: "c-sharp.othercoves.social", Name: "sharp"}
+	for _, identifier := range []string{"c-gaming", "!c-gaming@coves.social", "c-gaming@coves.social", "!c-sharp@othercoves.social"} {
+		t.Run("reserved name "+identifier+" is not found", func(t *testing.T) {
+			repo := newStubRepo(legacyGaming, legacyRemote)
+			svc := &communityService{repo: repo, instanceDomain: "coves.social"}
+			did, err := svc.ResolveCommunityIdentifier(context.Background(), identifier)
+			if !errors.Is(err, ErrCommunityNotFound) {
+				t.Fatalf("resolved %q to %q (err %v), want ErrCommunityNotFound", identifier, did, err)
+			}
+		})
+	}
+
+	t.Run("a doubly prefixed handle does not fall back to the legacy handle", func(t *testing.T) {
+		repo := newStubRepo(legacyGaming)
+		svc := &communityService{repo: repo, instanceDomain: "coves.social"}
+		did, err := svc.ResolveCommunityIdentifier(context.Background(), "c-c-gaming.coves.social")
+		if !errors.Is(err, ErrCommunityNotFound) {
+			t.Fatalf("resolved to %q (err %v), want ErrCommunityNotFound", did, err)
 		}
 	})
 
@@ -419,4 +459,35 @@ func TestOriginFromHandle(t *testing.T) {
 	if got := unknown.ToCommunityView().Origin; got != "" {
 		t.Errorf("bridged row without origin: view origin = %q, want empty (not derivable)", got)
 	}
+}
+
+func TestDeriveOrigin(t *testing.T) {
+	tests := []struct {
+		name, handle, communityName, hostedBy, want string
+	}{
+		{"legacy c- handle", "c-gaming.coves.social", "gaming", "did:web:coves.social", "coves.social"},
+		{"bare native handle under its hostedBy domain", "gaming.coves.social", "gaming", "did:web:coves.social", "coves.social"},
+		{"bare native handle, mixed case", "Gaming.Coves.Social", "gaming", "did:web:coves.social", "coves.social"},
+		{"bare handle under another domain than hostedBy", "gaming.coves.social", "gaming", "did:web:other.example", ""},
+		{"bridged handle: label is not the name", "comicstrips.lemmy-world.tdpl.io", "comicstrips", "did:web:tdpl.io", ""},
+		{"hostedBy is not did:web", "gaming.coves.social", "gaming", "did:plc:abc", ""},
+		{"no name", "gaming.coves.social", "", "did:web:coves.social", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := DeriveOrigin(tt.handle, tt.communityName, tt.hostedBy); got != tt.want {
+				t.Errorf("DeriveOrigin(%q, %q, %q) = %q, want %q", tt.handle, tt.communityName, tt.hostedBy, got, tt.want)
+			}
+		})
+	}
+
+	t.Run("a bare native community without a stored origin keeps its display form", func(t *testing.T) {
+		c := &Community{Handle: "gaming.coves.social", Name: "gaming", HostedByDID: "did:web:coves.social"}
+		if got := c.EffectiveOrigin(); got != "coves.social" {
+			t.Errorf("EffectiveOrigin() = %q, want coves.social", got)
+		}
+		if got := c.GetDisplayHandle(); got != "!gaming@coves.social" {
+			t.Errorf("GetDisplayHandle() = %q, want !gaming@coves.social", got)
+		}
+	})
 }

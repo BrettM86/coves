@@ -82,7 +82,7 @@ func postViewColumns(admissionStatusExpr, communityAvatarExpr, removalCodeExpr, 
 		p.uri, p.cid, p.rkey,
 		p.author_did, COALESCE(u.handle, p.author_did) as author_handle, u.display_name as author_display_name, u.avatar_cid as author_avatar, u.pds_url as author_pds_url,
 		COALESCE(u.origin, '') as author_origin, COALESCE(u.origin_username, '') as author_origin_username, COALESCE(u.origin_software, '') as author_origin_software,
-		p.community_did, c.handle as community_handle, c.name as community_name, ` + communityAvatarExpr + ` as community_avatar, c.pds_url as community_pds_url, c.origin as community_origin, COALESCE(c.origin_software, '') as community_origin_software,
+		p.community_did, c.handle as community_handle, c.name as community_name, ` + communityAvatarExpr + ` as community_avatar, c.pds_url as community_pds_url, c.origin as community_origin, COALESCE(c.origin_software, '') as community_origin_software, COALESCE(c.hosted_by_did, '') as community_hosted_by_did,
 		p.title, p.content, p.content_facets, p.embed, p.content_labels,
 		p.created_at, p.edited_at, p.indexed_at,
 		p.upvote_count + p.bridged_upvote_count AS upvote_count, p.downvote_count + p.bridged_downvote_count AS downvote_count, p.score, p.comment_count,
@@ -743,6 +743,7 @@ func scanPostView(rows *sql.Rows, extraDest ...interface{}) (*posts.PostView, er
 		communityAvatar   sql.NullString
 		communityPDSURL   sql.NullString
 		communityOrigin   sql.NullString
+		communityHostedBy string
 		admissionStatus   sql.NullString
 		acceptanceURI     sql.NullString
 		removalCode       sql.NullString
@@ -754,7 +755,7 @@ func scanPostView(rows *sql.Rows, extraDest ...interface{}) (*posts.PostView, er
 		&postView.URI, &postView.CID, &postView.RKey,
 		&authorView.DID, &authorView.Handle, &authorDisplayName, &authorAvatar, &authorPDSURL,
 		&authorView.Origin, &authorView.OriginUsername, &authorView.OriginSoftware,
-		&communityRef.DID, &communityHandle, &communityRef.Name, &communityAvatar, &communityPDSURL, &communityOrigin, &communityRef.OriginSoftware,
+		&communityRef.DID, &communityHandle, &communityRef.Name, &communityAvatar, &communityPDSURL, &communityOrigin, &communityRef.OriginSoftware, &communityHostedBy,
 		&title, &content, &facets, &embed, &labelsJSON,
 		&postView.CreatedAt, &editedAt, &postView.IndexedAt,
 		&postView.UpvoteCount, &postView.DownvoteCount, &postView.Score, &postView.CommentCount,
@@ -797,7 +798,7 @@ func scanPostView(rows *sql.Rows, extraDest ...interface{}) (*posts.PostView, er
 	// clients build /c/{name}@{origin} links from this ref.
 	if origin := communityOrigin.String; origin != "" {
 		communityRef.Origin = &origin
-	} else if derived := communities.OriginFromHandle(communityRef.Handle); derived != "" {
+	} else if derived := communities.DeriveOrigin(communityRef.Handle, communityRef.Name, communityHostedBy); derived != "" {
 		communityRef.Origin = &derived
 	}
 	postView.Community = &communityRef

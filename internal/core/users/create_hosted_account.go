@@ -138,6 +138,9 @@ func (s *userService) CreateHostedAccount(ctx context.Context, req CreateHostedA
 	if req.AcceptedTermsVersion != CurrentTermsVersion {
 		return nil, ErrInvalidTermsVersion
 	}
+	if err := s.refuseCommunityName(ctx, handle); err != nil {
+		return nil, err
+	}
 
 	if err := s.signupTickets.Claim(ctx, req.SignupTicket); err != nil {
 		return nil, err
@@ -345,4 +348,28 @@ func (s *userService) writeNewAccountProfileRecord(ctx context.Context, created 
 	if err := repo.MarkCovesProfileRecordSeen(ctx, created.DID, time.Now()); err != nil {
 		slog.Warn("marking a new account's Coves profile record seen failed", slog.String("did", created.DID))
 	}
+}
+
+// refuseCommunityName returns HandleNotAvailableError when handle is on this
+// instance's domain and a community here holds the name in front of it (see
+// WithCommunityNameCheck). Handles on other domains, and services built
+// without the check, pass.
+func (s *userService) refuseCommunityName(ctx context.Context, handle string) error {
+	if s.communityNameTaken == nil {
+		return nil
+	}
+	handle = strings.ToLower(strings.TrimSpace(handle))
+	domain := strings.ToLower(strings.Trim(strings.TrimSpace(s.instanceDomain), "."))
+	name, onInstance := strings.CutSuffix(handle, "."+domain)
+	if domain == "" || !onInstance {
+		return nil
+	}
+	taken, err := s.communityNameTaken(ctx, name)
+	if err != nil {
+		return fmt.Errorf("check community names: %w", err)
+	}
+	if taken {
+		return &HandleNotAvailableError{Handle: handle}
+	}
+	return nil
 }

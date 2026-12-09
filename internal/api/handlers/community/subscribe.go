@@ -36,9 +36,9 @@ func NewSubscribeHandler(service communities.Service) *SubscribeHandler {
 // SubscriptionConflict.
 // Where <identifier> can be:
 //   - DID: did:plc:xxx
-//   - Canonical handle: c-name.coves.social
+//   - Canonical handle: name.coves.social (legacy communities: c-name.coves.social)
 //   - Scoped identifier: !name@coves.social
-//   - At-identifier: @c-name.coves.social
+//   - At-identifier: @name.coves.social
 func (h *SubscribeHandler) HandleSubscribe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -111,9 +111,9 @@ func (h *SubscribeHandler) HandleSubscribe(w http.ResponseWriter, r *http.Reques
 // Request body: { "community": "<identifier>" }
 // Where <identifier> can be:
 //   - DID: did:plc:xxx
-//   - Canonical handle: c-name.coves.social
+//   - Canonical handle: name.coves.social (legacy communities: c-name.coves.social)
 //   - Scoped identifier: !name@coves.social
-//   - At-identifier: @c-name.coves.social
+//   - At-identifier: @name.coves.social
 func (h *SubscribeHandler) HandleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

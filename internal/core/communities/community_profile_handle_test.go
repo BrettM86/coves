@@ -82,8 +82,8 @@ func TestCreateCommunity_ProfileRecordCarriesTheHandle(t *testing.T) {
 
 	// The shape is asserted independently of the service's own string building,
 	// so a change to the derivation has to be a deliberate edit here too.
-	assert.Truef(t, strings.HasPrefix(handle, "c-"+name+"."),
-		"the handle %q must be the c-{name}.{domain} form the provisioner builds; a handle in any other shape does not "+
+	assert.Truef(t, strings.HasPrefix(handle, strings.ToLower(name)+"."),
+		"the handle %q must be the {name}.{domain} form the provisioner builds; a handle in any other shape does not "+
 			"resolve to this community's DID, and every client addressing it by handle 404s while the row looks healthy", handle)
 	assert.NotContains(t, handle, "handle.invalid",
 		"the reserved unverifiable-identity handle must never reach a record: it is the value that collides on the UNIQUE constraint")

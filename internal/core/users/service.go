@@ -75,6 +75,11 @@ type userService struct {
 	// Empty disables the check. See validateLocalHandleNamespace.
 	instanceDomain string
 
+	// communityNameTaken reports whether a community on this instance holds a
+	// name. Optional; when set, hosted sign-up refuses that name. See
+	// WithCommunityNameCheck.
+	communityNameTaken CommunityNameChecker
+
 	// signupTickets checks and claims sign-up tickets for the create-account
 	// call. nil → CreateHostedAccount returns ErrSignupDisabled (503).
 	signupTickets SignupTickets
@@ -232,16 +237,34 @@ func WithInstanceDomain(domain string) UserServiceOption {
 	}
 }
 
+// CommunityNameChecker reports whether a community on this instance already
+// holds name (the label in front of the instance domain).
+type CommunityNameChecker func(ctx context.Context, name string) (bool, error)
+
+// WithCommunityNameCheck makes sign-up (both create-account paths) refuse a
+// name a community on this instance holds. Communities and users share the
+// instance's handle namespace: a new community's bare handle is already
+// refused by the PDS, but a legacy community holds c-{name}, so without this
+// check a user could take the bare {name} handle that community's name points
+// at. An existing user can still switch to such a name with the PDS's
+// updateHandle until the legacy communities are renamed to bare handles.
+func WithCommunityNameCheck(check CommunityNameChecker) UserServiceOption {
+	return func(s *userService) {
+		s.communityNameTaken = check
+	}
+}
+
 // communityHandlePrefix mirrors the communities package's reserved prefix.
 // Duplicated rather than imported to keep users from depending on communities;
 // the two must stay in sync.
 const communityHandlePrefix = "c-"
 
 // validateLocalHandleNamespace rejects handles that squat the community
-// namespace on THIS instance. Community actors are provisioned as
-// c-{name}.{instanceDomain}, so a user holding c-gardening.coves.social could
-// either block provisioning of the "gardening" community or hold the handle the
-// AppView treats as that community's identity.
+// namespace on THIS instance. Legacy community actors hold
+// c-{name}.{instanceDomain}, and clients strip one leading "c-" to get the name
+// they display, so a user holding c-gardening.coves.social would hold the
+// handle the AppView treats as the legacy "gardening" community's identity.
+// New communities get bare handles, which the PDS keeps unique on its own.
 //
 // Scoped deliberately to our own domain: a remote user legitimately named
 // c-foo.example.com is in someone else's namespace and must still index fine.
@@ -495,6 +518,9 @@ func (s *userService) ResolveHandleToDID(ctx context.Context, handle string) (st
 // This is what a UI signup button would call - it handles the PDS account creation
 func (s *userService) RegisterAccount(ctx context.Context, req RegisterAccountRequest) (*RegisterAccountResponse, error) {
 	if err := s.validateRegisterRequest(req); err != nil {
+		return nil, err
+	}
+	if err := s.refuseCommunityName(ctx, req.Handle); err != nil {
 		return nil, err
 	}
 
