@@ -550,6 +550,7 @@ func notificationProfileView(did string, profiles map[string]*users.User) Profil
 		view.OriginUsername = profile.OriginUsername
 		view.OriginURL = profile.OriginURL
 		view.OriginSoftware = profile.OriginSoftware
+		view.Aggregator = profile.Aggregator
 	}
 	return view
 }

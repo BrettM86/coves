@@ -2893,3 +2893,39 @@ func (*mockCommunityRepo) DeleteProvisioningAccount(context.Context, string) err
 func (*mockCommunityRepo) AttachHostedCredentials(context.Context, *communities.Community) error {
 	return communities.ErrCommunityNotFound
 }
+
+// TestCommentService_buildThreadViews_AggregatorAuthor: an aggregator's
+// visible comment carries the aggregator flag; its removed comment's
+// placeholder never does, even though the author was fetched.
+func TestCommentService_buildThreadViews_AggregatorAuthor(t *testing.T) {
+	commentRepo := newMockCommentRepo()
+	userRepo := newMockUserRepo()
+	postRepo := newMockPostRepo()
+	communityRepo := newMockCommunityRepo()
+
+	postURI := "at://did:plc:post123/app.bsky.feed.post/test"
+	aggregatorDID := "did:plc:aggregator123"
+	aggregator := createTestUser(aggregatorDID, "aggregator.test")
+	aggregator.Aggregator = true
+	_, _ = userRepo.Create(context.Background(), aggregator)
+
+	visibleComment := createTestComment("at://did:plc:aggregator123/comment/1", aggregatorDID, "aggregator.test", postURI, postURI, 0)
+	removedComment := createTestComment("at://did:plc:aggregator123/comment/2", aggregatorDID, "aggregator.test", postURI, postURI, 0)
+	hide := HideReasonCommunityBan
+	removedComment.HideReason = &hide
+
+	service := NewCommentService(commentRepo, userRepo, postRepo, communityRepo, nil, nil, nil, withMockCommentFeeds(commentRepo)).(*commentService)
+
+	result, err := service.buildThreadViews(context.Background(), []*Comment{visibleComment, removedComment}, 10, &mockRepoCommentGenerator{repo: commentRepo, sort: "hot"}, nil)
+	require.NoError(t, err)
+	require.Len(t, result, 2)
+
+	require.Equal(t, visibleComment.URI, result[0].Comment.URI)
+	require.NotNil(t, result[0].Comment.Author)
+	assert.True(t, result[0].Comment.Author.Aggregator, "an aggregator's visible comment must carry the aggregator flag")
+
+	require.Equal(t, removedComment.URI, result[1].Comment.URI)
+	require.True(t, result[1].Comment.IsDeleted, "the removed comment must be served as a placeholder")
+	require.NotNil(t, result[1].Comment.Author)
+	assert.False(t, result[1].Comment.Author.Aggregator, "a placeholder must not carry the aggregator flag")
+}
