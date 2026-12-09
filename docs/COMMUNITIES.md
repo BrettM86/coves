@@ -129,3 +129,31 @@ go run ./cmd/backfill-community-owners [-timeout 1h]
 ```
 
 For each hosted community it lists the repo's role records on the PDS (not the index); a repo that already holds an indexable `owner` record (a `did:plc` or `did:web` subject at `RoleRecordKey(subject)`, the rule the indexer applies) is left alone, so a rerun writes nothing. A repo whose `owner` records all fail that rule gets no write and is counted as `owner-unindexable`; the log names the community DID and the record URI, and an instance admin must assign that community an owner. A listRecords cursor that repeats fails the community rather than risk writing a second owner over one on an unread page. Otherwise it writes an `owner` record for the profile's `createdBy` at `RoleRecordKey(createdBy)`, with `createdBy` as `moderator`, signed in with the community's stored handle and password. It writes no database rows, not even refreshed tokens. A community is skipped when `createdBy` is empty, is not an indexed account, or is an erased account; a console-created community whose `createdBy` is an indexed admin account gets that account as owner. It prints `written`, `already-owned`, `owner-unindexable`, `skipped` and `failed` counts. A failing community is logged and the run continues, and the command exits non-zero if any failed; rerun it after fixing the cause. A skipped or owner-unindexable community has no owner until an instance admin acts for it.
+
+### Renaming legacy `c-` handles
+
+`cmd/rename-community-handles` moves hosted communities from `c-<name>.<instance domain>` to the bare `<name>.<instance domain>`. Run it after the AppView that provisions bare handles is deployed and running, because that AppView's identity consumer is what updates each `communities` row. The command needs the AppView's configuration. In production, build and run it the way [PRODUCTION_DEPLOY.md § Bridged handle reconciliation](PRODUCTION_DEPLOY.md#bridged-handle-reconciliation) runs `cmd/reconcile-handles`, with the same subshell, network and `-e` flags, and this build line:
+
+```sh
+sh -c 'CGO_ENABLED=0 go build -buildvcs=false -o /tmp/rename-community-handles ./cmd/rename-community-handles && exec /tmp/rename-community-handles'
+```
+
+Append the flags after the binary inside the quotes. In the dev stack, `go run ./cmd/rename-community-handles` with `.env.dev` loaded does the same. Save stdout from every run; it is the rollback record.
+
+1. Dry run (no flags). It writes nothing and prints `would rename`, `skipped` (with the reason), `already renamed on the PDS` and `not found` lines, then a totals line.
+2. `-apply`. Each candidate is renamed one at a time, `-pause` apart (default 10s). The command signs in to the community's PDS account with its DID and stored password, calls `com.atproto.identity.updateHandle`, waits up to `-wait` (default 2m) for the PDS to resolve the new handle, then up to `-wait` again for the AppView row to carry it. It never writes the AppView row itself. `-timeout` (default 1h) bounds the whole run.
+3. `-apply -revert -only <names>` moves the named communities back to `c-` handles.
+
+A forward rename is skipped when the bare handle is one the PDS would not give a hosted account (not 3 to 18 characters, or on the PDS's reserved-name list, which includes common words such as `news`, `tech` and `nba`), when an indexed user or another community holds it, or when the PDS already resolves it to another account. A skipped community keeps its `c-` handle.
+
+The PDS, not the AppView row, decides whether a community still needs the write. If the PDS already resolves the target handle to the community, the command does not call `updateHandle` again and only waits for the AppView row. `-only` names may be given with or without `c-`. A named community is a candidate whichever handle its row shows, so a community whose PDS rename went through while its row stayed on `c-` can still be reverted. An `-only` name that matches no hosted community is printed as `not found` and counts as failed.
+
+Output lines to keep:
+
+- `renamed <did> <old> -> <new>`: the PDS accepted the update.
+- `unconfirmed <did> <old> -> <new>: <error>`: `updateHandle` returned an error and may or may not have applied. A dry run shows which: `already renamed on the PDS` means it applied.
+- `pending <did>: ...`: the PDS took the new handle, but the PDS or the AppView row had not caught up when the wait ended or the run stopped. Rerun with `-only <name>` (the line names it): a named community is checked whichever handle its row shows, and the PDS is not written again once it resolves the new handle.
+
+The command exits non-zero when any community failed or is pending.
+
+Records, AT URIs and `/c/<name>` links do not change: communities are referenced by DID and linked by name, and a lookup of the old `c-` handle falls back to the bare handle (see Handles above).
