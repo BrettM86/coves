@@ -83,6 +83,12 @@ func isReservedHandleName(name string) bool {
 	return reserved
 }
 
+// IsPDSReservedName reports whether the PDS refuses name (any case) as the
+// label in front of the service domain.
+func IsPDSReservedName(name string) bool {
+	return isReservedHandleName(strings.ToLower(name))
+}
+
 // createdPDSAccount is the part of a createAccount answer the AppView uses.
 // accessJwt stays inside the service: it authorises only the profile record
 // write.

@@ -77,6 +77,15 @@ func TestService_CreateRejectsNamesAHandleCannotCarry(t *testing.T) {
 		assert.True(t, communities.IsValidationError(err))
 	})
 
+	t.Run("rejects a reserved name whose c- handle would pass the label limit", func(t *testing.T) {
+		// "examplesyndicated" is on the PDS reserved list and 17 characters, so
+		// its fallback handle c-examplesyndicated is 19.
+		err := createWith("examplesyndicated")
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "reserved")
+		assert.True(t, communities.IsValidationError(err))
+	})
+
 	// Every character here is one that changes what the resulting handle MEANS
 	// rather than merely looking wrong: a dot adds a label, an @ or a ! collides
 	// with the scoped-identifier syntax the resolver parses, whitespace makes a

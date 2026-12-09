@@ -99,8 +99,9 @@ func (p *PDSAccountProvisioner) PrepareCommunityAccount(communityName string) (*
 	// Communities and users share the instance's handle namespace: whichever
 	// account takes a name first holds it, and the PDS refuses the other.
 	// Communities created before this carry the legacy c-{name} handle; see
-	// communityHandlePrefix.
-	handle := fmt.Sprintf("%s.%s", strings.ToLower(communityName), p.instanceDomain)
+	// communityHandlePrefix. A name the PDS reserves keeps the c- form; see
+	// NewCommunityHandle.
+	handle := NewCommunityHandle(communityName, p.instanceDomain)
 
 	// 2. Generate system email for PDS account management
 	// This email is used for account operations, not for user communication

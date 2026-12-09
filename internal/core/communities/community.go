@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"Coves/internal/core/blobs"
+	"Coves/internal/core/users"
 )
 
 // communityHandlePrefix is the LEGACY community handle namespace. Communities
@@ -20,6 +21,20 @@ import (
 // legacy handle can never be read as a different account's bare one.
 // Communities bridged in from other platforms keep their source handle.
 const communityHandlePrefix = "c-"
+
+// NewCommunityHandle is the handle a new community named name gets on domain:
+// {name}.{domain}, or the legacy c-{name}.{domain} when the PDS reserves the
+// bare name (nba, tech, news and others). A reserved word is fine as a
+// community name, since links and display use the name; only the bare handle
+// is the PDS's to refuse, and no user can hold it either. LookupByHandle's
+// fallback lets !nba@domain find c-nba.domain.
+func NewCommunityHandle(name, domain string) string {
+	name = strings.ToLower(name)
+	if users.IsPDSReservedName(name) {
+		return communityHandlePrefix + name + "." + domain
+	}
+	return name + "." + domain
+}
 
 // LookupByHandle fetches a community by handle, falling back between the bare
 // and the legacy communityHandlePrefix forms of the same handle.

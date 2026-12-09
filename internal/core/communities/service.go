@@ -20,6 +20,7 @@ import (
 	"Coves/internal/atproto/utils"
 	"Coves/internal/core/blobs"
 	"Coves/internal/core/media"
+	"Coves/internal/core/users"
 	"Coves/internal/validation"
 
 	"github.com/bluesky-social/indigo/api/atproto"
@@ -2057,6 +2058,12 @@ func (s *communityService) validateCreateRequest(req CreateCommunityRequest) err
 	// "sharp". Reserving the prefix keeps that derivation unambiguous.
 	if strings.HasPrefix(strings.ToLower(req.Name), communityHandlePrefix) {
 		return NewValidationError("name", `must not start with "c-" (reserved prefix for community handles)`)
+	}
+
+	// A name the PDS reserves gets the c-{name} handle (NewCommunityHandle),
+	// which must still fit the PDS label limit.
+	if users.IsPDSReservedName(req.Name) && len(communityHandlePrefix)+len(req.Name) > maxCommunityNameLength {
+		return NewValidationError("name", "this name is reserved")
 	}
 
 	if err := validateDescription(req.Description); err != nil {
