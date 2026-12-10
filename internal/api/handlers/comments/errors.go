@@ -57,6 +57,9 @@ var errorMapper = xrpc.NewMapper("comments",
 		"UnsupportedFeedScope", "The feed does not serve comment threads"),
 	xrpc.Sentinel(comments.ErrTimeframeNotSupported, http.StatusBadRequest,
 		"InvalidRequest", "timeframe can only be used with the comments-top feed"),
+	// Fixed message: a missing or malformed getComments post parameter.
+	xrpc.Sentinel(comments.ErrInvalidPostURI, http.StatusBadRequest,
+		"InvalidRequest", "post must be a valid AT-URI"),
 	// Fixed message: the repository layer wraps this one with detail the client
 	// has no use for.
 	xrpc.Sentinel(comments.ErrInvalidCursor, http.StatusBadRequest,

@@ -745,7 +745,7 @@ func TestCommentAPIContract(t *testing.T) {
 		require.Equal(t, post.URI, sub.Post.URI, "a subtree response still names the post it came from")
 	})
 
-	t.Run("the not-found shapes are distinguishable", func(t *testing.T) {
+	t.Run("the not-found and malformed-post shapes are distinguishable", func(t *testing.T) {
 		// Every wait in this tier depends on telling "not indexed yet" from "the
 		// route is gone" (testkit.IsNotFound insists on the XRPC shape), and this
 		// endpoint has TWO not-founds a client must not confuse: the post is
@@ -763,29 +763,18 @@ func TestCommentAPIContract(t *testing.T) {
 		require.Contains(t, err.Error(), "ParentNotFound",
 			"a real post with an unknown parentRkey must be ParentNotFound — a client following a stale "+
 				"permalink needs to know the THREAD still exists")
-	})
 
-	t.Run("a malformed post URI answers 500 (known defect)", func(t *testing.T) {
-		// PINNED AS-IS, NOT ENDORSED. `post` is client-supplied and unvalidated
-		// past "is it present": the handler checks only for emptiness, and the
-		// service's own at:// check returns a bare errors.New that
-		// comments.IsValidationError cannot recognise, so the mapper falls through
-		// to 500 (internal/api/handlers/comments/errors.go's catch-alls match
-		// sentinels, and this is not one).
-		//
-		// The correct answer is 400 InvalidRequest. The current 500 behaviour
-		// is pinned here so a fix cannot land unnoticed.
-		//
-		// THIS IS THE PIN THAT FIRES ON FIX. Its sibling at T0
-		// (TestGetComments_UnmappedValidationErrorIs500) drives a fake service
-		// with a hand-built error, so it can only see the mapper half and stays
-		// green whichever half is corrected. Only a real malformed URI through
-		// the shipped binary — this — goes red.
-		err := p.AppView.Query(ctx, "social.coves.community.comment.getComments",
-			url.Values{"post": {"not-an-at-uri"}}, nil)
-		require.Truef(t, testkit.IsStatus(err, http.StatusInternalServerError),
-			"a malformed post URI answered %v; if this now says 400 InvalidRequest the defect is FIXED — "+
-				"delete this subtest and fold the case into the not-found-shapes one above", err)
+		// A malformed post URI is neither not-found: it is the client's error, a
+		// 400 InvalidRequest. That includes a value that only LOOKS like an
+		// AT-URI because it starts with at://.
+		for _, malformed := range []string{"not-an-at-uri", "at://garbage"} {
+			err := p.AppView.Query(ctx, "social.coves.community.comment.getComments",
+				url.Values{"post": {malformed}}, nil)
+			require.Truef(t, testkit.IsStatus(err, http.StatusBadRequest),
+				"post=%q must be a 400, got: %v", malformed, err)
+			require.Containsf(t, err.Error(), "InvalidRequest",
+				"post=%q must be InvalidRequest, got: %v", malformed, err)
+		}
 	})
 
 	t.Run("the comment is served on its author's feed, by DID and by handle", func(t *testing.T) {

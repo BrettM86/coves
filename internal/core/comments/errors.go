@@ -52,6 +52,10 @@ var (
 	// ErrInvalidCursor indicates a malformed or sort-mismatched pagination cursor
 	ErrInvalidCursor = errors.New("invalid pagination cursor")
 
+	// ErrInvalidPostURI indicates a getComments post that is missing or not a
+	// valid AT-URI
+	ErrInvalidPostURI = errors.New("post must be a valid AT-URI")
+
 	// ErrTimeframeNotSupported indicates a getComments timeframe on a feed
 	// other than comments-top, the only comment feed that ranks within one
 	ErrTimeframeNotSupported = errors.New("timeframe can only be used with the comments-top feed")
@@ -94,6 +98,7 @@ func IsValidationError(err error) bool {
 		errors.Is(err, ErrContentEmpty) ||
 		errors.Is(err, ErrInvalidFacets) ||
 		errors.Is(err, ErrInvalidCursor) ||
+		errors.Is(err, ErrInvalidPostURI) ||
 		errors.Is(err, ErrTimeframeNotSupported) ||
 		errors.Is(err, ErrInvalidRecord)
 }

@@ -1887,11 +1887,11 @@ func validateGetCommentsRequest(req *GetCommentsRequest) error {
 
 	// Validate PostURI is present and well-formed
 	if req.PostURI == "" {
-		return errors.New("post URI is required")
+		return fmt.Errorf("%w: post URI is required", ErrInvalidPostURI)
 	}
 
-	if !strings.HasPrefix(req.PostURI, "at://") {
-		return errors.New("invalid AT-URI format: must start with 'at://'")
+	if _, err := syntax.ParseATURI(req.PostURI); err != nil {
+		return fmt.Errorf("%w: invalid AT-URI format for post", ErrInvalidPostURI)
 	}
 
 	// Validate ParentRkey syntax if provided (defense-in-depth; the handler also validates)

@@ -337,41 +337,18 @@ func TestGetComments_ServiceErrorsKeepTheirCodes(t *testing.T) {
 	}
 }
 
-// An unrecognised validation error becomes a 500, which is HALF of the
-// malformed-URI defect — and this test can only see that half. Read the scope
-// note before trusting it.
+// An error the mapper does not recognise is a 500 — a well-formed server
+// error, not a 200 or a panic. The errors_test.go catch-all rules are what
+// would change if it stopped being true.
 //
-// # WHAT IS ACTUALLY BROKEN
-//
-// `post` is client-supplied and the handler validates only that it is present.
-// The at:// check lives in the service (comments.validateGetCommentsRequest) and
-// returns a bare errors.New, which GetComments wraps as "invalid request: ...".
-// That value matches neither a sentinel rule nor comments.IsValidationError, so
-// errorMapper falls through to its 500 and a client typo is reported as a
-// server fault.
-//
-// # WHY THIS TEST CANNOT BE THE ONE THAT CATCHES THE FIX
-//
-// The defect has two halves — a service that returns an unmapped error, and a
-// mapper that answers 500 when it meets one — and this test drives a FAKE
-// service with a hand-built error, so it exercises the second half only. The
-// likely fix is in the first half (return a sentinel from the service), and
-// after it lands this test would still pass: it would still be handing the
-// mapper an unrecognised error, and the mapper would still, correctly, answer
-// 500 to one. So it must not claim to fail on fix.
-//
-// It is kept because the behaviour it does pin is worth pinning on its own —
-// "an error the mapper does not recognise is a 500, not a 200 or a panic" is a
-// real contract, and the errors_test.go catch-all rules are what would change
-// if it stopped being true.
-//
-// THE PIN THAT FIRES ON FIX is the end-to-end one, in
-// tests/e2e/comment_contract_test.go's TestCommentAPIContract — it sends a real
-// malformed URI to the shipped binary, so it goes red the moment either half is
-// corrected. If you are fixing this defect, that is the test to expect.
+// This drives a FAKE service with a hand-built error, so it says nothing about
+// what a malformed post URI gets: that is 400 InvalidRequest, pinned through
+// the real service by TestGetComments_MalformedPostIsInvalidRequest and through
+// the shipped binary by tests/e2e/comment_contract_test.go's
+// TestCommentAPIContract.
 func TestGetComments_UnmappedValidationErrorIs500(t *testing.T) {
-	// The exact string comments.GetComments produces today for a malformed
-	// post URI, so the case this stands in for is unambiguous.
+	// A plain error wrapping no sentinel (the shape GetComments once returned
+	// for a malformed post URI).
 	svc := &fakeCommentService{err: errors.New("invalid request: invalid AT-URI format: must start with 'at://'")}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet,
