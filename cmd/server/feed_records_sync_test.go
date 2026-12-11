@@ -38,10 +38,13 @@ func (h *syncLogHandler) snapshot() []slog.Record {
 	return append([]slog.Record(nil), h.records...)
 }
 
-// syncRecordClient serves GetRecord from getErr and records PutRecord rkeys.
+// syncRecordClient serves GetRecord from getErr and records PutRecord rkeys
+// and records. A PutRecord for an rkey in putErrs fails.
 type syncRecordClient struct {
-	getErr  error
-	putKeys []string
+	getErr     error
+	putErrs    map[string]error
+	putKeys    []string
+	putRecords []any
 }
 
 func (c *syncRecordClient) GetRecord(ctx context.Context, collection, rkey string) (*pds.RecordResponse, error) {
@@ -50,6 +53,10 @@ func (c *syncRecordClient) GetRecord(ctx context.Context, collection, rkey strin
 
 func (c *syncRecordClient) PutRecord(ctx context.Context, collection, rkey string, record any, swapRecord string) (string, string, error) {
 	c.putKeys = append(c.putKeys, rkey)
+	c.putRecords = append(c.putRecords, record)
+	if err := c.putErrs[rkey]; err != nil {
+		return "", "", err
+	}
 	return "at://did:plc:instance/" + collection + "/" + rkey, "bafyreiputcid", nil
 }
 

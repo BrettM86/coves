@@ -122,9 +122,13 @@ services:
       PDS_ADMIN_PASSWORD: ${PDS_ADMIN_PASSWORD:-admin}
       PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${PDS_PLC_ROTATION_KEY:-af514fb84c4356241deed29feb392d1ee359f99c05a7b8f7bff2e5f2614f64b2}
 
-      # Service endpoints
-      # Allow both user handles (.local.coves.dev) and community handles (c-*.coves.social)
-      PDS_SERVICE_HANDLE_DOMAINS: ${PDS_SERVICE_HANDLE_DOMAINS:-.local.coves.dev,.coves.social}
+      # Service handle domains. The first entry is the user domain
+      # (*.local.coves.dev), which testkit reads; then communities
+      # created before the dev server identity (c-*.coves.social) and new
+      # communities (*.dev-server.coves.dev, the dev SERVER_DID's domain). The
+      # PDS takes the first entry a handle matches; no entry is a suffix of
+      # another, so the order matters only for the user domain.
+      PDS_SERVICE_HANDLE_DOMAINS: ${PDS_SERVICE_HANDLE_DOMAINS:-.local.coves.dev,.coves.social,.dev-server.coves.dev}
 
       # Dev mode settings (allows HTTP instead of HTTPS)
       PDS_DEV_MODE: "true"
@@ -140,18 +144,110 @@ services:
       NODE_ENV: development
       LOG_ENABLED: "true"
       LOG_LEVEL: ${LOG_LEVEL:-debug}
+
+      # The PDS fetches did:web documents over https (plain http only for the
+      # hostname localhost, which in this container is the PDS itself), so it
+      # reaches did:web:dev-server.coves.dev through server-did-front's network
+      # alias and trusts the dev CA that signs its certificate. Nothing is
+      # fetched from the public internet.
+      NODE_EXTRA_CA_CERTS: /server-did-tls/ca.crt
     volumes:
       - pds-data:/pds
+      - server-did-tls:/server-did-tls:ro
     networks:
       - coves-dev
     depends_on:
       mailpit:
+        condition: service_healthy
+      server-did-tls-cert:
+        condition: service_completed_successfully
+      server-did-front:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3001/xrpc/_health"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # The dev server identity, did:web:dev-server.coves.dev (see "Dev server
+  # identity" in docs/LOCAL_DEVELOPMENT.md). Modelled on docker-compose.ci.yml's
+  # labeler-tls-cert and labeler-front.
+  #
+  # Writes a dev CA and a dev-server.coves.dev leaf certificate into the
+  # server-did-tls volume, once. Uses the postgres image the stack already
+  # pulls, which ships the openssl CLI.
+  server-did-tls-cert:
+    image: postgres:15
+    container_name: coves-dev-server-did-tls-cert
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        dir=/server-did-tls
+        if [ -s "$$dir/ca.crt" ] && [ -s "$$dir/dev-server.coves.dev.crt" ] && [ -s "$$dir/dev-server.coves.dev.key" ]; then
+            echo "dev certificates already present"
+            exit 0
+        fi
+        work=$$(mktemp -d)
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+            -subj "/CN=Coves dev server DID CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout "$$work/ca.key" -out "$$work/ca.crt"
+        openssl req -newkey rsa:2048 -nodes -subj "/CN=dev-server.coves.dev" \
+            -keyout "$$work/dev-server.coves.dev.key" -out "$$work/dev-server.coves.dev.csr"
+        printf '%s\n' \
+            'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' \
+            'extendedKeyUsage=serverAuth' \
+            'subjectAltName=DNS:dev-server.coves.dev' >"$$work/leaf.ext"
+        openssl x509 -req -days 825 -in "$$work/dev-server.coves.dev.csr" \
+            -CA "$$work/ca.crt" -CAkey "$$work/ca.key" -CAcreateserial \
+            -extfile "$$work/leaf.ext" -out "$$work/dev-server.coves.dev.crt"
+        openssl verify -CAfile "$$work/ca.crt" "$$work/dev-server.coves.dev.crt"
+        chmod 0644 "$$work/ca.crt" "$$work/dev-server.coves.dev.crt" "$$work/dev-server.coves.dev.key"
+        # The CA goes last: its presence is what the check above treats as done.
+        mv "$$work/dev-server.coves.dev.key" "$$work/dev-server.coves.dev.crt" "$$dir/"
+        mv "$$work/ca.crt" "$$dir/"
+        rm -rf "$$work"
+    volumes:
+      - server-did-tls:/server-did-tls
+
+  # Serves the document `make dev-server-account` writes to
+  # ./data/dev-server-did/did.json: over https on :443 to the PDS, which
+  # reaches it by the network alias dev-server.coves.dev, and over plain http on
+  # host 127.0.0.1:3003 to the AppView (DID_WEB_HOSTS in .env.dev). Until the
+  # document is written the route is a 404. Same pinned nginx image as CI's
+  # labeler-front.
+  server-did-front:
+    image: nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    container_name: coves-dev-server-did-front
+    ports:
+      - "127.0.0.1:3003:80"
+    volumes:
+      - ./docker/dev-server-did/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./data/dev-server-did:/server-did:ro
+      - server-did-tls:/server-did-tls:ro
+    networks:
+      coves-dev:
+        aliases:
+          - dev-server.coves.dev
+    healthcheck:
+      # The plain listener the AppView uses, and the certificate the PDS
+      # checks against the dev CA.
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS http://127.0.0.1/_server_did_front_health | grep -qx ok &&
+          curl -fsS --cacert /server-did-tls/ca.crt --resolve dev-server.coves.dev:443:127.0.0.1
+          https://dev-server.coves.dev/_server_did_front_health | grep -qx ok
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    depends_on:
+      server-did-tls-cert:
+        condition: service_completed_successfully
 
   # Jetstream - Consumes PDS firehose and serves JSON WebSocket
   # This is the RECOMMENDED approach for local E2E testing
@@ -358,3 +454,5 @@ volumes:
     name: coves-dev-pds-data
   jetstream-data:
     name: coves-dev-jetstream-data
+  server-did-tls:
+    name: coves-dev-server-did-tls

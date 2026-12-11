@@ -42,7 +42,7 @@ func NewUncachedResolver(config Config) UncachedResolver {
 	if config.httpClient == nil {
 		config.httpClient = resolverHTTPClient(config.allowPrivateHosts)
 	}
-	return newBaseResolverWithWellKnownHosts(config.PLCURL, config.httpClient, config.wellKnownHosts)
+	return newBaseResolverWithWellKnownHosts(config.PLCURL, config.httpClient, config.wellKnownHosts, config.didWebHosts)
 }
 
 // ResolveDeclaredIdentity implements UncachedResolver. Errors are classified

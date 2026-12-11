@@ -22,6 +22,8 @@ go.work
 .env.production
 .env.prod
 .env.test
+# Dev server account keys, written by make dev-server-account
+/.env.dev.server-account
 
 # IDE
 .idea/

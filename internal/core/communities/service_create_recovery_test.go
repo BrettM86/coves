@@ -50,6 +50,26 @@ type recoveryRepository struct {
 	lostCreateAcks int
 }
 
+// CreateCommunity's name check needs a NameHolderLookup; forward it to the
+// wrapped Postgres repository.
+var _ communities.NameHolderLookup = (*recoveryRepository)(nil)
+
+func (r *recoveryRepository) nameHolders() communities.NameHolderLookup {
+	holders, ok := r.Repository.(communities.NameHolderLookup)
+	if !ok {
+		panic("recoveryRepository: wrapped repository is not a communities.NameHolderLookup")
+	}
+	return holders
+}
+
+func (r *recoveryRepository) GetDIDByNameAndOriginIncludingUnhosted(ctx context.Context, name, origin string) (string, error) {
+	return r.nameHolders().GetDIDByNameAndOriginIncludingUnhosted(ctx, name, origin)
+}
+
+func (r *recoveryRepository) GetDIDByHandleIncludingUnhosted(ctx context.Context, handle string) (string, error) {
+	return r.nameHolders().GetDIDByHandleIncludingUnhosted(ctx, handle)
+}
+
 func (r *recoveryRepository) Create(ctx context.Context, community *communities.Community, options ...communities.CreateOption) (*communities.Community, error) {
 	if r.beforeCreate != nil {
 		if err := r.beforeCreate(ctx, community); err != nil {

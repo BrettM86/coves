@@ -2,6 +2,7 @@ package community
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"Coves/internal/api/xrpc"
@@ -64,6 +65,21 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 }
 
 // handleServiceError converts service errors to appropriate HTTP responses.
+//
+// ErrHostingRecordUnavailable is answered before the mapper: the server could
+// not write the community's hosting record, so the create stopped before the
+// profile and a retry resumes it. The mapper's dead-session check runs ahead
+// of every rule, and a refused server login carries pds.ErrUnauthorized, which
+// must not be answered as the creator's own session needing sign-in.
 func handleServiceError(w http.ResponseWriter, err error) {
+	if errors.Is(err, communities.ErrHostingRecordUnavailable) {
+		// The answer carries no detail, so the cause is logged here. The
+		// wrapped error holds PDS status text and record keys, never the
+		// server password or session tokens.
+		slog.Error("community create failed: hosting record unavailable", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "PDSUnavailable",
+			"The community could not be created right now; try again")
+		return
+	}
 	errorMapper.Write(w, err)
 }

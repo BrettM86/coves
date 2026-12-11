@@ -28,12 +28,13 @@ import (
 // # WHICH AT-URI IS THE FEED
 //
 // The feed is named at://<SERVER_DID>/social.coves.feed.generator/hot, built
-// from the AppView's configured instance DID. In this stack SERVER_DID is
-// unset, so the AppView runs on internal/config's default, which this package
-// records once as communityInstanceDID. The PDS record's own at-uri carries the
-// instance PDS account's did:plc and is a different string; that is expected,
-// and it is why the record is looked up by handle and the feed by the instance
-// DID.
+// from the AppView's configured instance DID. In this stack .env.ci sets
+// SERVER_DID=did:web:coves.social (the same value as internal/config's
+// default), which this package records once as communityInstanceDID. The
+// instance's server account lives
+// under that same did:web on the PDS, so the record's own at-uri is the feed
+// URI; the record is looked up here by handle and the feed by the instance DID
+// (server_account_contract_test.go pins the record's exact at-uri).
 
 // generatorCollection and hotGeneratorRKey are spelled out for the same reason
 // communityProfileCollection is: they are wire identifiers the AppView and any

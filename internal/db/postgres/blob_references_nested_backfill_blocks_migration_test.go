@@ -229,6 +229,8 @@ func TestNestedBlobReferencesBackfill065_InsertOnlyDownAndRerun(t *testing.T) {
 			assert.Equal(t, before, nestedBackfillSnapshot(t, db, table, ""), "%s changed on Down or rerun", table)
 		}
 	}
+	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
+	require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120), "120 (community hosting records) must be rolled back first")
 	require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119 (community label appeals) must be rolled back first")
 	require.EqualValues(t, 118, testkit.MigrateDownOne(t, db, 118), "118 (community content label records) must be rolled back first")
 	require.EqualValues(t, 117, testkit.MigrateDownOne(t, db, 117), "117 (comment removal notification facts) must be rolled back first")

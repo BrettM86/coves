@@ -209,6 +209,8 @@ func TestMigration119DownRefusesWhileCommunityAppealsExist(t *testing.T) {
 		insertMigration119LabelAction(ctx, t, db)
 		require.NoError(t, insertMigration119Appeal(ctx, db, migration119Appeal{cid: migration119CID, status: "open"}))
 
+		require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
+		require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120), "120 (community hosting records) must be rolled back first")
 		require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119's Down runs with no community appeal")
 
 		assert.False(t, adminReportsHasCommunityDID(t, db), "119's Down drops the column")

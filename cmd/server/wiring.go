@@ -228,6 +228,9 @@ type application struct {
 	feedGeneratorService       feedgen.Service
 	feedRegistry               *feedgen.Registry
 	discoverHotStateCleaner    discover.DiscoverHotStateCleaner
+	// communityHostingRecordSync is the startup hosting-record sweep, started
+	// by run as a background job.
+	communityHostingRecordSync func(context.Context)
 	aggregatorService          aggregators.Service
 	apiKeyService              *aggregators.APIKeyService
 	blueskyService             blueskypost.Service
@@ -481,6 +484,12 @@ func (a *application) buildIdentity() {
 	// surfaces as every community resolving to handle.invalid.
 	if len(a.cfg.Identity.WellKnownHosts) > 0 {
 		identityOpts = append(identityOpts, identity.WithWellKnownHosts(a.cfg.Identity.WellKnownHosts))
+	}
+	// DID_WEB_HOSTS, gated the same way: in CI the instance's own
+	// did:web:coves.social is served by a local front, and this resolver must
+	// reach it as the service-JWT directory already does.
+	if len(a.cfg.Identity.DIDWebHosts) > 0 {
+		identityOpts = append(identityOpts, identity.WithDIDWebHosts(a.cfg.Identity.DIDWebHosts))
 	}
 	identityConfig := identity.DefaultConfig(identityOpts...)
 	identityConfig.PLCURL = a.cfg.Identity.ResolverPLCURL
@@ -840,6 +849,20 @@ func (a *application) buildServices(ctx context.Context) error {
 	a.communityStateService = moderation.NewCommunityStateService(
 		postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates), a.communityRoleAuthorizer,
 		postgresRepo.NewCommunitySubjectStateReader(a.db))
+	// CreateCommunity writes the community's hosting record into the server
+	// account's repo. Without SERVER_HANDLE / SERVER_REPO_PASSWORD no login is
+	// passed, and every create fails retryably with 503 PDSUnavailable.
+	if a.cfg.PDS.HasServerCredentials() {
+		serverLogin := passwordRecordLogin(pds.PrivateHostOptions(a.allowPrivateHosts())...)
+		pdsCfg := a.cfg.PDS
+		communityPDSOptions = append(communityPDSOptions, communities.WithServerRecordLogin(
+			func(ctx context.Context) (communities.HostingRecordClient, error) {
+				return serverLogin(ctx, pdsCfg.URL, pdsCfg.ServerHandle, pdsCfg.ServerRepoPassword)
+			}))
+	} else {
+		slog.Error("SERVER_HANDLE / SERVER_REPO_PASSWORD not set; community creates fail until they are set",
+			"pds_url", a.cfg.PDS.URL)
+	}
 	a.communityService = communities.NewCommunityService(
 		a.communityRepo,
 		a.cfg.PDS.URL,
@@ -1051,6 +1074,14 @@ func (a *application) buildServices(ctx context.Context) error {
 		passwordRecordLogin(pds.PrivateHostOptions(a.allowPrivateHosts())...),
 		feedRegistry, time.Now())
 	a.feedRegistry = feedRegistry
+
+	// The hosting-record sweep reads the database, so it is only built here;
+	// run starts it as a background job after buildApplication.
+	hostedCommunities := postgresRepo.NewHostedCommunityQuery(a.db)
+	hostingRecordLogin := passwordRecordLogin(pds.PrivateHostOptions(a.allowPrivateHosts())...)
+	a.communityHostingRecordSync = func(syncCtx context.Context) {
+		syncCommunityHostingRecords(syncCtx, a.cfg.PDS, hostingRecordLogin, hostedCommunities, time.Now())
+	}
 
 	// getComments resolves its comment generator (feed or sort) from the same
 	// registry, so it is built after it.

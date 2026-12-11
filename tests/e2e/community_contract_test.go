@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -113,10 +114,10 @@ const (
 	// and the consumer must independently agree on.
 	communityProfileCollection = "social.coves.community.profile"
 
-	// communityInstanceDID is the AppView's instance identity, which in the CI
-	// stack is internal/config's compiled-in default: SERVER_DID (and the deprecated INSTANCE_DID) is unset in
-	// .env.ci, so Instance.DID is "did:web:coves.social" and Instance.Domain is
-	// derived from it.
+	// communityInstanceDID is the AppView's instance identity: .env.ci sets
+	// SERVER_DID=did:web:coves.social, the same value as internal/config's
+	// compiled-in default, so Instance.DID is "did:web:coves.social" and
+	// Instance.Domain is derived from it.
 	//
 	// A contract cannot read it from an endpoint — the AppView publishes its
 	// instance DID nowhere — so it is written down here, and the ingestion
@@ -184,9 +185,11 @@ type provisionedCommunity struct {
 //
 // It is the community analogue of pipeline.IndexedAccount, with one difference
 // that matters: there is no signup step and nothing tells the AppView this
-// account exists. Communities enter the index through the profile record alone
-// — the community consumer, unlike the user consumer, indexes repos it has
-// never seen — so the account is invisible until a record is written to it.
+// account exists. Communities enter the index through the firehose — the
+// community consumer, unlike the user consumer, indexes repos it has never seen
+// — but only once BOTH halves are there: the profile record naming hostedBy H,
+// and H's social.coves.community.hosting record for the community's DID
+// (writeHostingRecord). A profile alone leaves the account an ordinary account.
 //
 // Tasks 12-15 need communities to hang posts, comments and votes on; this is
 // the cheap way to get one that the AppView learned about honestly.
@@ -227,6 +230,42 @@ func communityProfile(c provisionedCommunity, creatorDID, displayName, descripti
 		"createdAt":   time.Now().UTC().Format(time.RFC3339),
 		"federation":  map[string]any{"allowExternalDiscovery": true},
 	}
+}
+
+// communityHostingCollection is the server-repo record that vouches for a
+// community: social.coves.community.hosting/<community DID> in the hosting
+// instance's own repo. Spelled out for the reason communityProfileCollection is.
+const communityHostingCollection = "social.coves.community.hosting"
+
+// serverAccount logs in to the instance's server account (SERVER_DID,
+// communityInstanceDID) on the primary PDS, with the SERVER_HANDLE and
+// SERVER_REPO_PASSWORD the runner reads from .env.ci, as the AppView does.
+func serverAccount(t *testing.T, p *pipeline) *testkit.Account {
+	t.Helper()
+	handle := os.Getenv("SERVER_HANDLE")
+	password := os.Getenv("SERVER_REPO_PASSWORD")
+	require.NotEmpty(t, handle,
+		"SERVER_HANDLE must be set (the runner reads it from .env.ci, as the AppView does); run 'make ci'")
+	require.NotEmpty(t, password,
+		"SERVER_REPO_PASSWORD must be set (the runner reads it from .env.ci, as the AppView does); run 'make ci'")
+	account := p.PDS.Login(t, handle, password)
+	require.Equal(t, communityInstanceDID, account.DID,
+		"SERVER_HANDLE logged in to an account that is not the instance's server account")
+	return account
+}
+
+// writeHostingRecord writes social.coves.community.hosting/<communityDID> into
+// the server account's repo, the record community.create writes for the
+// communities this instance hosts. The AppView indexes a community only when its
+// profile's hostedBy names a host whose repo holds this record, so every fixture
+// that writes a community profile directly calls this first.
+func writeHostingRecord(t *testing.T, p *pipeline, communityDID string) {
+	t.Helper()
+	serverAccount(t, p).PutRecord(t, communityHostingCollection, communityDID, map[string]any{
+		"$type":     communityHostingCollection,
+		"community": communityDID,
+		"createdAt": time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 // withCommunityImage attaches a blob reference to a community profile record.
@@ -295,6 +334,7 @@ func TestCommunityProfileIngestion(t *testing.T) {
 	// which is what exercises the nil→value transition the consumer's `if ok`
 	// guards (community_consumer.go's create and update paths) actually govern:
 	// a profile that gains a picture it did not have.
+	writeHostingRecord(t, p, community.DID)
 	avatar := community.UploadBlob(t, testkit.TestPNG(64, 64), "image/png")
 	community.PutRecord(t, communityProfileCollection, "self",
 		withCommunityImage(
@@ -439,6 +479,7 @@ func TestCommunityAPIContract(t *testing.T) {
 	community := provisionCommunityRepo(t, p, "a")
 
 	displayName := "api contract " + testkit.UniqueID(t)
+	writeHostingRecord(t, p, community.DID)
 	community.PutRecord(t, communityProfileCollection, "self",
 		communityProfile(community, creator.DID, displayName, "read back through the client surface", "public"))
 

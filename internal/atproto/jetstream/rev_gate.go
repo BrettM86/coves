@@ -6,6 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
+	"time"
+
+	"github.com/lib/pq"
 )
 
 // This file implements rev-gating: the ordering guard that makes it safe to
@@ -262,4 +266,53 @@ func applyGated(ctx context.Context, gate *RevGate, consumer, did string, commit
 		return fmt.Errorf("failed to commit rev-gate transaction for %s: %w", uri, err)
 	}
 	return nil
+}
+
+// errRecordGateBusy means the record's gate row stayed locked past the wait:
+// an event for the same record was being applied. Nothing ran, so the caller
+// can retry later.
+var errRecordGateBusy = errors.New("record rev gate busy")
+
+// withRecordGateLocked runs fn while holding the gate row lock of the record
+// at uri, without advancing the gate. It is for writes that come from reading
+// the record out of band (from its PDS) rather than from a commit event: an
+// event for the same record waits in applyGated until fn returns, so a delete
+// either finished before fn read the record (and the PDS no longer serves it)
+// or applies after fn's write. With no gate row yet, a placeholder row is
+// inserted to hold the lock and is rolled back with the transaction, so the
+// gate never records a rev it did not see. wait bounds the wait for the lock;
+// when it runs out fn does not run and the error wraps errRecordGateBusy. A
+// nil gate runs fn directly.
+func (g *RevGate) withRecordGateLocked(ctx context.Context, uri string, wait time.Duration, fn func() error) error {
+	if g == nil {
+		return fn()
+	}
+	tx, err := g.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin rev-gate lock transaction for %s: %w", uri, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', $1, true)`,
+		strconv.FormatInt(wait.Milliseconds(), 10)+"ms"); err != nil {
+		return fmt.Errorf("failed to bound rev-gate lock wait for %s: %w", uri, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO jetstream_record_revs (record_uri, rev) VALUES ($1, '')
+		ON CONFLICT (record_uri) DO NOTHING`, uri); err != nil {
+		return recordGateLockError(uri, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`SELECT 1 FROM jetstream_record_revs WHERE record_uri = $1 FOR UPDATE`, uri); err != nil {
+		return recordGateLockError(uri, err)
+	}
+	return fn()
+}
+
+func recordGateLockError(uri string, err error) error {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == lockNotAvailableCode {
+		return fmt.Errorf("%w: %s", errRecordGateBusy, uri)
+	}
+	return fmt.Errorf("failed to lock rev-gate row for %s: %w", uri, err)
 }

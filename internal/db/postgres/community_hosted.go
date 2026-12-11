@@ -46,6 +46,11 @@ type HostedCommunitySource interface {
 	// IsHostedCommunity reports whether this AppView stores communityDID's PDS
 	// refresh token: the same predicate as HostedCommunityDIDs.
 	IsHostedCommunity(ctx context.Context, communityDID string) (bool, error)
+	// UnhostedCommunityDIDs returns the DIDs of every community whose
+	// unhosted_at is set, in a stable order.
+	UnhostedCommunityDIDs(ctx context.Context) ([]string, error)
+	// IsCommunityUnhosted reports whether communityDID's unhosted_at is set.
+	IsCommunityUnhosted(ctx context.Context, communityDID string) (bool, error)
 }
 
 // NewHostedCommunityQuery returns the hosted-community scope query.
@@ -102,4 +107,48 @@ func (q *hostedCommunityQuery) IsHostedCommunity(ctx context.Context, communityD
 		return false, fmt.Errorf("checking whether community %s is hosted: %w", communityDID, err)
 	}
 	return hosted, nil
+}
+
+// IsCommunityUnhosted reports whether the community whose DID is communityDID
+// has unhosted_at set. An unknown DID is not unhosted.
+func (q *hostedCommunityQuery) IsCommunityUnhosted(ctx context.Context, communityDID string) (bool, error) {
+	var unhosted bool
+	err := q.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM communities
+			WHERE did = $1 AND unhosted_at IS NOT NULL
+		)
+	`, communityDID).Scan(&unhosted)
+	if err != nil {
+		return false, fmt.Errorf("checking whether community %s is unhosted: %w", communityDID, err)
+	}
+	return unhosted, nil
+}
+
+// UnhostedCommunityDIDs returns the DIDs of the communities whose unhosted_at
+// is set.
+func (q *hostedCommunityQuery) UnhostedCommunityDIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT did
+		FROM communities
+		WHERE unhosted_at IS NOT NULL
+		ORDER BY did
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("listing unhosted community DIDs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var dids []string
+	for rows.Next() {
+		var did string
+		if err := rows.Scan(&did); err != nil {
+			return nil, fmt.Errorf("scanning an unhosted community DID: %w", err)
+		}
+		dids = append(dids, did)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating unhosted community DIDs: %w", err)
+	}
+	return dids, nil
 }

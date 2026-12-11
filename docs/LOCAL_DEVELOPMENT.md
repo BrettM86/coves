@@ -11,6 +11,7 @@ The dev stack runs in Docker from `docker-compose.dev.yml` with settings from `.
 | Postgres (test, `coves_test`) | 5434 | `make test-integration` |
 | PDS | 3001 | `make dev-up` |
 | PLC directory | 3002 | `make dev-up` |
+| Dev server DID document (plain http) | 3003 (127.0.0.1 only) | `make dev-up` |
 | Mail catcher (Mailpit) UI and API | 8025 (127.0.0.1 only) | `make dev-up` |
 | Mail catcher (Mailpit) SMTP | 1025 (127.0.0.1 only) | `make dev-up` |
 | Jetstream / metrics | 6008 / 6009 | `make dev-up` |
@@ -21,7 +22,7 @@ The dev stack runs in Docker from `docker-compose.dev.yml` with settings from `.
 
 ## Running
 
-`make dev-up` starts Postgres, the PLC directory and its Postgres, Mailpit, the PDS and Jetstream. `make run` runs `make db-migrate` and then `scripts/dev-run.sh`, which sources `.env.dev` and runs `go run -tags dev,nodynamic ./cmd/server`. The server also applies migrations itself at startup.
+`make dev-up` starts Postgres, the PLC directory and its Postgres, Mailpit, the dev server DID document server, the PDS and Jetstream. `make run` runs `make db-migrate` and then `scripts/dev-run.sh`, which sources `.env.dev` and runs `go run -tags dev,nodynamic ./cmd/server`. The server also applies migrations itself at startup.
 
 The `dev` build tag compiles in the localhost OAuth resolvers (`internal/atproto/oauth/dev_resolver.go`, `dev_auth_resolver.go`). Without it the server falls back to stubs and OAuth against the local HTTP PDS does not work. Do not start the dev AppView with plain `go run ./cmd/server`.
 
@@ -43,7 +44,36 @@ Open the app at `http://127.0.0.1:8080`, not `localhost`. The PDS rejects `local
 
 Identity, handle checks and OAuth resolve through the local PLC (`PLC_DIRECTORY_URL=http://localhost:3002`) and the local PDS. Never point dev at public Bluesky services: a lookup that succeeds there does not prove local login works.
 
-`HANDLE_WELL_KNOWN_HOSTS` sends handle verification for `.local.coves.dev` and `.coves.social` to the local PDS, because the dev PDS mints handles under both (`PDS_SERVICE_HANDLE_DOMAINS`). Config refuses it unless `IS_DEV_ENV=true`. A side effect: a dev AppView that consumes a feed carrying real `coves.social` communities verifies them against the local PDS, gets a 404 and indexes nothing for them.
+`HANDLE_WELL_KNOWN_HOSTS` sends handle verification for `.local.coves.dev`, `.coves.social` and `.dev-server.coves.dev` to the local PDS, because the dev PDS mints handles under all three (`PDS_SERVICE_HANDLE_DOMAINS`). Config refuses it unless `IS_DEV_ENV=true`. A side effect: a dev AppView that consumes a feed carrying real `coves.social` communities verifies them against the local PDS, gets a 404 and indexes nothing for them.
+
+## Dev server identity
+
+The dev stack has its own server identity, `SERVER_DID=did:web:dev-server.coves.dev`, never production's `did:web:coves.social`. Its document is the file `data/dev-server-did/did.json` (gitignored), served by the `server-did-front` nginx service (`docker/dev-server-did/nginx.conf`):
+
+- over https on port 443 inside the `coves-dev` network, where the service carries the network alias `dev-server.coves.dev`. The PDS fetches did:web documents over https (plain http only for `localhost`, which inside its container is the PDS itself), so it trusts a dev CA through `NODE_EXTRA_CA_CERTS`; `server-did-tls-cert` generates that CA and the leaf certificate once into the `coves-dev-server-did-tls` volume.
+- over plain http on host `127.0.0.1:3003`, which the AppView reaches through `DID_WEB_HOSTS=dev-server.coves.dev=127.0.0.1:3003`.
+
+Nothing fetches the document, or any `*.dev-server.coves.dev` name, from the public internet: the PDS reaches `dev-server.coves.dev` through the network alias, and the AppView through `DID_WEB_HOSTS` (the document) and `HANDLE_WELL_KNOWN_HOSTS=...,.dev-server.coves.dev=localhost:3001` (community handle checks, sent to the local PDS). The server account (`SERVER_HANDLE=coves-server.local.coves.dev`) lives on the dev PDS under that DID. New communities get `<name>.dev-server.coves.dev` handles and `hostedBy` the dev DID.
+
+One-time setup:
+
+1. Merge the server identity settings from the committed `.env.dev` into your local copy by hand, since local copies carry their own edits: `SERVER_DID`, `SERVER_HANDLE`, `SERVER_REPO_PASSWORD`, `SERVER_DID_DOCUMENT_PATH`, `SERVER_DID_DOCUMENT_URL`, `DID_WEB_HOSTS`, the new `PDS_SERVICE_HANDLE_DOMAINS`, and `HANDLE_WELL_KNOWN_HOSTS` with `.dev-server.coves.dev=localhost:3001` appended. Leave `LABEL_SIGNING_KEY` and `SERVER_ATPROTO_PUBLIC_KEY` unset there.
+2. `make dev-up`. It recreates the PDS (new CA, new handle domain) and starts the document server.
+3. `make dev-server-account`. It creates and activates the account on the dev PDS, writes the document, and writes `LABEL_SIGNING_KEY` (generated on the first run) and `SERVER_ATPROTO_PUBLIC_KEY` to `.env.dev.server-account` (mode 0600, gitignored). It prints `created` or `exists` and the public values. Rerunning it is safe while `.env.dev.server-account` (or `LABEL_SIGNING_KEY` in the environment) holds the label key the DID document lists. If that key is lost, the run fails without writing the env file and says to restore `.env.dev.server-account`, or to delete `data/dev-server-did/did.json` and the server account on the dev PDS and then rerun.
+4. Restart the AppView with `make run` (or `make run-web`); both source `.env.dev.server-account` after `.env.dev`.
+
+Existing local communities were indexed under `hostedBy: did:web:coves.social` with `c-<name>.coves.social` handles. They stay indexed through the hosting-record migration seed, and the hosting-record sweep writes their hosting records into the dev server repo. `.coves.social` stays in `PDS_SERVICE_HANDLE_DOMAINS` and `HANDLE_WELL_KNOWN_HOSTS` for them.
+
+Known dev changes from switching `SERVER_DID`:
+
+- Moderation, ban, removal, restriction and classification rows and labels written under `did:web:coves.social` stop applying.
+- Existing `coves.social`-domain communities no longer count as local: name collisions, `!name@domain` addresses and local-community signals treat them as remote.
+- Feed generator at-uris move to the dev DID.
+- The service-JWT audience becomes the dev DID; tokens minted for `did:web:coves.social` are refused.
+- Labeler proxying through the dev PDS (`atproto-proxy: ...#atproto_labeler`) does not work: the document's `#atproto_labeler` is `http://127.0.0.1:8081`, which the PDS container cannot reach.
+- OAuth client metadata is unaffected; it derives from `APPVIEW_PUBLIC_URL`.
+- In-app sign-up handles move from `.coves.social` to `.dev-server.coves.dev`; sign-up validates handles against the domain of `SERVER_DID`.
+- Dev now always has a `LABEL_SIGNING_KEY`, so it publishes signed labels, mounts the AppView's own `/.well-known/did.json`, and permits `CLASSIFIER_AUTO_LABEL_ENABLED`. At its first boot with the key it exports every active instance moderation decision as a signed label. Each boot checks that stored labels were signed by the configured key and fails if not (it re-signs them only when `LABEL_SIGNING_KEY_RETIRING` names the old key). Once labels are published, booting without `LABEL_SIGNING_KEY` fails.
 
 ## Secrets that must stay stable
 

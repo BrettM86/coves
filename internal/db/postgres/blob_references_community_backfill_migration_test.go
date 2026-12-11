@@ -23,6 +23,8 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	var existingCommunities int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM communities`).Scan(&existingCommunities))
 	require.Zero(t, existingCommunities, "the cloned database must contain no communities")
+	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
+	require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120), "120 (community hosting records) must be rolled back first")
 	require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119 (community label appeals) must be rolled back first")
 	require.EqualValues(t, 118, testkit.MigrateDownOne(t, db, 118), "118 (community content label records) must be rolled back first")
 	require.EqualValues(t, 117, testkit.MigrateDownOne(t, db, 117), "117 (comment removal notification facts) must be rolled back first")
@@ -153,7 +155,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	communitiesSnapshot := func() string {
 		t.Helper()
 		var snapshot string
-		require.NoError(t, db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.did), '[]'::jsonb)::text
+		require.NoError(t, db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(c) - 'unhosted_at' ORDER BY c.did), '[]'::jsonb)::text
 			FROM communities c`).Scan(&snapshot))
 		return snapshot
 	}
@@ -210,6 +212,8 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	require.Equal(t, oldUpdated, updated.UTC().Format(time.RFC3339))
 	firstRun := referencesSnapshot()
 	require.NotEqual(t, "[]", firstRun)
+	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
+	require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120), "120 (community hosting records) must be rolled back first")
 	require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119 (community label appeals) must be rolled back first")
 	require.EqualValues(t, 118, testkit.MigrateDownOne(t, db, 118), "118 (community content label records) must be rolled back first")
 	require.EqualValues(t, 117, testkit.MigrateDownOne(t, db, 117), "117 (comment removal notification facts) must be rolled back first")
@@ -316,6 +320,8 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 
 func TestCommunityBlobReferencesBackfill064_PagesPastCommunitiesWithoutImages(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
+	require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120), "120 (community hosting records) must be rolled back first")
 	require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119 (community label appeals) must be rolled back first")
 	require.EqualValues(t, 118, testkit.MigrateDownOne(t, db, 118), "118 (community content label records) must be rolled back first")
 	require.EqualValues(t, 117, testkit.MigrateDownOne(t, db, 117), "117 (comment removal notification facts) must be rolled back first")

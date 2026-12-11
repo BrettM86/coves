@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Seeds the CI stack: registers both PDSes with the relay, then creates the
-# server account and two moderation admin accounts before the AppView boots.
+# server account (under SERVER_DID, with cmd/provision-server-account) and two
+# moderation admin accounts before the AppView boots.
 #
 # Both halves must happen after the infrastructure is healthy and before the
 # AppView boots, which is why they share a stage in scripts/lib/ci-stack.sh
@@ -15,8 +16,16 @@
 # tree — and has been there ever since.
 #
 # CI starts from an empty PDS on every run, so the account has to be created
-# each time, and it has to exist before the AppView boots. That ordering is why
+# each time, and it has to exist before the AppView boots. As in production,
+# the account is SERVER_DID's own repo (did:web:coves.social, handle
+# SERVER_HANDLE in its alsoKnownAs), so the records' at-uris are the feed URIs
+# clients use. Creating a did:web account needs the DID document served first:
+# cmd/provision-server-account writes it to the volume labeler-front serves
+# (docker-compose.ci.yml), which the PDS reads over https and the relay over
+# http. That ordering is why
 # this is a separate stage in scripts/ci.sh rather than part of ci-runner.sh.
+# A spike confirmed the PDS resolves the document again with forceRefresh at
+# activateAccount, so it does not keep the first version it fetched cached.
 #
 # This is exactly the class of hidden dependency on accumulated dev-stack state
 # that a hermetic gate is supposed to surface.
@@ -50,6 +59,7 @@ if [ -z "$HANDLE" ] || [ -z "$PASSWORD" ]; then
     exit 1
 fi
 EMAIL=${COVES_CI_SERVER_EMAIL:-instance@local.coves.dev}
+SERVER_DID=${SERVER_DID:?SERVER_DID must be set (see .env.ci)}
 ADMIN_ONE_HANDLE=${CI_MODERATION_ADMIN_ONE_HANDLE:?CI_MODERATION_ADMIN_ONE_HANDLE must be set (see .env.ci)}
 ADMIN_ONE_PASSWORD=${CI_MODERATION_ADMIN_ONE_PASSWORD:?CI_MODERATION_ADMIN_ONE_PASSWORD must be set (see .env.ci)}
 ADMIN_TWO_HANDLE=${CI_MODERATION_ADMIN_TWO_HANDLE:?CI_MODERATION_ADMIN_TWO_HANDLE must be set (see .env.ci)}
@@ -212,7 +222,31 @@ provision_account() {
     PROVISIONED_DID=$account_did
 }
 
-provision_account "server" "$HANDLE" "$EMAIL" "$PASSWORD"
+# The server account lives under SERVER_DID itself (did:web:coves.social), as
+# in production, so it cannot be created like the did:plc accounts above:
+# cmd/provision-server-account proves control of the DID with a throwaway key
+# listed in the document it writes for labeler-front to serve, then re-renders
+# the document with the key the PDS holds and activates the account. It is
+# built once and run twice: the second run must find the account active and the
+# served #atproto key equal to the PDS's recommended key and report "exists",
+# which proves against the real PDS that a rerun changes nothing.
+echo "▶ Provisioning the server account ($HANDLE) under $SERVER_DID..."
+provisioner_dir=$(mktemp -d)
+(cd /src && go build -buildvcs=false -o "$provisioner_dir/provision-server-account" ./cmd/provision-server-account)
+provision_server_account() {
+    SERVER_HANDLE=$HANDLE SERVER_REPO_PASSWORD=$PASSWORD COVES_CI_SERVER_EMAIL=$EMAIL \
+        "$provisioner_dir/provision-server-account"
+}
+first_outcome=$(provision_server_account)
+echo "  ✓ first run: $first_outcome"
+second_outcome=$(provision_server_account)
+if [[ $second_outcome != exists ]]; then
+    echo "  ✗ the second provisioning run reported \"$second_outcome\", expected \"exists\"" >&2
+    exit 1
+fi
+echo "  ✓ second run: $second_outcome"
+rm -rf "$provisioner_dir"
+
 provision_account "moderation admin one" "$ADMIN_ONE_HANDLE" "${CI_MODERATION_ADMIN_ONE_EMAIL:-modadmin-one@local.coves.dev}" "$ADMIN_ONE_PASSWORD"
 admin_one_did=$PROVISIONED_DID
 provision_account "moderation admin two" "$ADMIN_TWO_HANDLE" "${CI_MODERATION_ADMIN_TWO_EMAIL:-modadmin-two@local.coves.dev}" "$ADMIN_TWO_PASSWORD"

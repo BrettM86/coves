@@ -4,6 +4,10 @@
 
 set -a  # automatically export all variables
 source .env.dev
+# The dev server account's keys, written by `make dev-server-account`.
+if [ -f .env.dev.server-account ]; then
+    source .env.dev.server-account
+fi
 set +a
 
 echo "🚀 Starting Coves server in DEV mode..."

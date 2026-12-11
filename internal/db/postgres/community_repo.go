@@ -39,6 +39,8 @@ func communityPostCountAliasedC(authorityParam int) string {
 	return visiblePostCountSubquery("c.did", fmt.Sprintf("$%d", authorityParam))
 }
 
+var _ communities.NameHolderLookup = (*postgresCommunityRepo)(nil)
+
 type postgresCommunityRepo struct {
 	db     *sql.DB
 	cipher *credentialcipher.Cipher
@@ -334,10 +336,23 @@ func (r *postgresCommunityRepo) ExistsByDID(ctx context.Context, did string) (bo
 	return exists, nil
 }
 
-// GetDIDByHandle is GetByHandle's key-only counterpart for identifier resolution.
+// GetDIDByHandle is GetByHandle's key-only counterpart for identifier
+// resolution. Like GetByHandle it skips unhosted communities.
 func (r *postgresCommunityRepo) GetDIDByHandle(ctx context.Context, handle string) (string, error) {
+	return r.getDIDByHandle(ctx, handle, "AND unhosted_at IS NULL")
+}
+
+// GetDIDByHandleIncludingUnhosted is GetDIDByHandle counting unhosted
+// communities too: an unhosted community still holds its handle.
+func (r *postgresCommunityRepo) GetDIDByHandleIncludingUnhosted(ctx context.Context, handle string) (string, error) {
+	return r.getDIDByHandle(ctx, handle, "")
+}
+
+// getDIDByHandle looks a handle up with extraCondition, a fixed SQL fragment,
+// appended to its WHERE clause.
+func (r *postgresCommunityRepo) getDIDByHandle(ctx context.Context, handle, extraCondition string) (string, error) {
 	var did string
-	err := r.db.QueryRowContext(ctx, `SELECT did FROM communities WHERE handle = $1`, handle).Scan(&did)
+	err := r.db.QueryRowContext(ctx, `SELECT did FROM communities WHERE handle = $1 `+extraCondition, handle).Scan(&did)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", communities.ErrCommunityNotFound
 	}
@@ -349,10 +364,23 @@ func (r *postgresCommunityRepo) GetDIDByHandle(ctx context.Context, handle strin
 
 // GetDIDByNameAndOrigin is GetByNameAndOrigin's key-only counterpart for
 // identifier resolution, with the same refusal when two rows share the pair.
+// Like GetByNameAndOrigin it skips unhosted communities.
 func (r *postgresCommunityRepo) GetDIDByNameAndOrigin(ctx context.Context, name, origin string) (string, error) {
+	return r.getDIDByNameAndOrigin(ctx, name, origin, "AND unhosted_at IS NULL")
+}
+
+// GetDIDByNameAndOriginIncludingUnhosted is GetDIDByNameAndOrigin counting
+// unhosted communities too: an unhosted community still holds its name.
+func (r *postgresCommunityRepo) GetDIDByNameAndOriginIncludingUnhosted(ctx context.Context, name, origin string) (string, error) {
+	return r.getDIDByNameAndOrigin(ctx, name, origin, "")
+}
+
+// getDIDByNameAndOrigin looks the pair up with extraCondition, a fixed SQL
+// fragment, appended to its WHERE clause.
+func (r *postgresCommunityRepo) getDIDByNameAndOrigin(ctx context.Context, name, origin, extraCondition string) (string, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT did FROM communities
-		WHERE lower(name) = lower($1) AND origin = $2
+		WHERE lower(name) = lower($1) AND origin = $2 `+extraCondition+`
 		LIMIT 2`, name, origin)
 	if err != nil {
 		return "", fmt.Errorf("failed to get community DID by name and origin: %w", err)
@@ -394,7 +422,7 @@ func (r *postgresCommunityRepo) GetByHandle(ctx context.Context, handle string) 
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
 			` + communityRemovedSQL("did", "$2") + ` AS removed
 		FROM communities
-		WHERE handle = $1`
+		WHERE handle = $1 AND unhosted_at IS NULL`
 
 	var displayName, description, avatarCID, bannerCID, moderationType sql.NullString
 	var federatedFrom, federatedID, recordURI, recordCID, origin sql.NullString
@@ -462,7 +490,7 @@ func (r *postgresCommunityRepo) GetByNameAndOrigin(ctx context.Context, name, or
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
 			` + communityRemovedSQL("did", "$3") + ` AS removed
 		FROM communities
-		WHERE lower(name) = lower($1) AND origin = $2
+		WHERE lower(name) = lower($1) AND origin = $2 AND unhosted_at IS NULL
 		LIMIT 2`
 
 	rows, err := r.db.QueryContext(ctx, query, name, origin, r.authorityDID)
@@ -898,7 +926,8 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 		argCount++
 	}
 
-	// A removed community is not listed.
+	// A removed or unhosted community is not listed.
+	whereClauses = append(whereClauses, "c.unhosted_at IS NULL")
 	whereClauses = append(whereClauses, "NOT "+communityRemovedSQL("c.did", fmt.Sprintf("$%d", argCount)))
 	args = append(args, r.authorityDID)
 	argCount++
@@ -1055,7 +1084,8 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 		argCount++
 	}
 
-	// A removed community is neither a result nor counted in the total.
+	// A removed or unhosted community is neither a result nor counted in the total.
+	whereClauses = append(whereClauses, "unhosted_at IS NULL")
 	whereClauses = append(whereClauses, "NOT "+communityRemovedSQL("did", fmt.Sprintf("$%d", argCount)))
 	args = append(args, r.authorityDID)
 	argCount++

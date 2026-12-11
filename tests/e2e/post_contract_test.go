@@ -110,8 +110,9 @@ func (p *pipeline) Post(ctx context.Context, uri string) (postView, error) {
 	return views[0], nil
 }
 
-// indexedCommunity provisions a community's repo, writes its profile, and waits
-// for the AppView to have learned about it from the firehose.
+// indexedCommunity provisions a community's repo, has the server account write
+// the community's hosting record, writes its profile, and waits for the AppView
+// to have learned about it from the firehose.
 //
 // Posts, comments and votes all need a community that is INDEXED, not merely
 // provisioned — the post consumer refuses a post whose community it has never
@@ -123,6 +124,7 @@ func indexedCommunity(t *testing.T, p *pipeline, prefix, creatorDID string) prov
 	t.Helper()
 
 	community := provisionCommunityRepo(t, p, prefix)
+	writeHostingRecord(t, p, community.DID)
 	community.PutRecord(t, communityProfileCollection, "self",
 		communityProfile(community, creatorDID, "host "+community.Name, "a community to hang records on", "public"))
 

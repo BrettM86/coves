@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"Coves/internal/atproto/identity"
 	covesoauth "Coves/internal/atproto/oauth"
+	"Coves/internal/atproto/pds"
 	"Coves/internal/atproto/utils"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/richtext"
@@ -96,6 +100,7 @@ type CommunityEventConsumer struct {
 	skipVerification bool                                              // Skip did:web verification (for dev mode)
 	revGate          *RevGate                                          // Optional: cross-feed ordering guard for commit events (nil = ungated)
 	roster           communities.RoleRepository                        // Optional: community role index (nil = role records not indexed)
+	hostingRecords   communities.HostingRecordRepository               // Optional: hosting record index (nil = hosting records not indexed)
 
 	// bridgeTrust decides which repos may assert an `origin` that differs from
 	// their verified handle's domain (see admitCommunityOrigin). nil is
@@ -185,6 +190,14 @@ func WithCommunityRevGate(gate *RevGate) CommunityConsumerOption {
 // WithPostBridgeTrust.
 func WithCommunityBridgeTrust(bt *BridgeTrust) CommunityConsumerOption {
 	return func(c *CommunityEventConsumer) { c.bridgeTrust = bt }
+}
+
+// WithCommunityHostingRecords turns on indexing of social.coves.community.hosting
+// records into store and the community creation gate that consults them.
+func WithCommunityHostingRecords(store communities.HostingRecordRepository) CommunityConsumerOption {
+	return func(c *CommunityEventConsumer) {
+		c.hostingRecords = store
+	}
 }
 
 // WithCommunityUncachedIdentityResolver sets the resolver that answers a fresh,
@@ -469,6 +482,15 @@ func (c *CommunityEventConsumer) HandleEvent(ctx context.Context, event *Jetstre
 		})
 	case communities.RoleCollection:
 		return c.handleCommunityRoleEvent(ctx, event.Did, commit)
+	case communities.HostingCollection:
+		if c.hostingRecords == nil {
+			return nil
+		}
+		// Hosting records are hard-deleted, so the gate row is the tombstone
+		// that rejects a stale cross-feed create arriving after the delete.
+		return applyGated(ctx, c.revGate, ConsumerCommunities, event.Did, commit, func() error {
+			return c.handleHostingRecord(ctx, event.Did, commit)
+		})
 	default:
 		// Not a community-related collection
 		return nil
@@ -1063,6 +1085,21 @@ func (c *CommunityEventConsumer) createCommunity(ctx context.Context, did string
 		log.Printf("🚨 SECURITY: Rejecting community %s - hostedBy verification failed: %v", did, err)
 		log.Printf("    Handle: %s, HostedBy: %s", profile.Handle, profile.HostedBy)
 		return fmt.Errorf("hostedBy verification failed: %w", err)
+	}
+
+	// The creation gate: a profile alone does not make a community. Its
+	// hostedBy must also publish social.coves.community.hosting/<did>. A
+	// community BridgeTrust admits is exempt; skipVerification does not skip it.
+	if c.hostingRecords != nil && (resolved == nil || !c.bridgeTrust.TrustsCommunity(profile.Handle, resolved.PDSURL)) {
+		admitted, err := c.hostAdmitsCommunity(ctx, profile.HostedBy, did)
+		if err != nil {
+			return err
+		}
+		if !admitted {
+			slog.Info("community profile not indexed: its host publishes no hosting record for it",
+				"did", did, "hosted_by", profile.HostedBy)
+			return nil
+		}
 	}
 
 	// Build AT-URI for this record
@@ -2258,4 +2295,278 @@ func extractBlobCID(blob map[string]interface{}) (string, bool) {
 	}
 
 	return link, true
+}
+
+// handleHostingRecord indexes a social.coves.community.hosting record from
+// hostDID's repo. The rkey is the hosted community's DID; a record is indexed
+// only when its community equals its rkey and that is a did:plc. Anything else
+// is acknowledged without a row, and a record whose community no longer
+// matches its rkey removes the row an earlier version left. While did:web
+// verification is on, only a did:web repo can be a host, so records from any
+// other repo are acknowledged without a row or a fetch. A delete removes the row.
+//
+// A delete also unhosts the community the deleting repo hosts (unhosted_at),
+// unless BridgeTrust trusts it by its stored handle and PDS; it does so even
+// when no row was stored. An indexed create or update clears that mark for
+// the community the writing repo hosts. Nothing else changes the mark.
+func (c *CommunityEventConsumer) handleHostingRecord(ctx context.Context, hostDID string, commit *CommitEvent) error {
+	communityDID := commit.RKey
+	switch commit.Operation {
+	case "create", "update":
+		if !c.skipVerification && !strings.HasPrefix(hostDID, "did:web:") {
+			slog.Info("hosting record from a repo that is not a did:web; not indexed",
+				"host_did", hostDID, "rkey", communityDID)
+			return nil
+		}
+		if !strings.HasPrefix(communityDID, "did:plc:") {
+			slog.Info("hosting record key is not a did:plc; not indexed",
+				"host_did", hostDID, "rkey", communityDID)
+			return nil
+		}
+		if recordCommunity, _ := commit.Record["community"].(string); recordCommunity != communityDID {
+			if err := c.hostingRecords.DeleteHostingRecord(ctx, hostDID, communityDID); err != nil {
+				return fmt.Errorf("remove hosting record: %w", err)
+			}
+			slog.Info("hosting record community differs from its key; not indexed, any stored row removed",
+				"host_did", hostDID, "rkey", communityDID, "community", recordCommunity)
+			return nil
+		}
+		record := communities.HostingRecord{
+			HostDID:      hostDID,
+			CommunityDID: communityDID,
+			RecordURI:    fmt.Sprintf("at://%s/%s/%s", hostDID, communities.HostingCollection, communityDID),
+			RecordCID:    commit.CID,
+		}
+		if err := c.hostingRecords.UpsertHostingRecord(ctx, record); err != nil {
+			return fmt.Errorf("index hosting record: %w", err)
+		}
+		if err := c.hostingRecords.ClearCommunityUnhosted(ctx, hostDID, communityDID); err != nil {
+			return fmt.Errorf("restore hosted community: %w", err)
+		}
+		return c.indexArrivedCommunity(ctx, hostDID, communityDID)
+	case "delete":
+		if err := c.hostingRecords.DeleteHostingRecord(ctx, hostDID, communityDID); err != nil {
+			return fmt.Errorf("remove hosting record: %w", err)
+		}
+		// A trusted bridge's community is not unhosted: the bridge, not a
+		// hosting record, vouches for it.
+		if err := c.hostingRecords.MarkCommunityUnhosted(ctx, hostDID, communityDID, c.bridgeTrust.TrustsCommunity); err != nil {
+			return fmt.Errorf("unhost community: %w", err)
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+// hostingRecordLockWait bounds how long the creation gate waits for a hosting
+// record's rev-gate row before reading that record from the host's PDS. The
+// holder is that record's own event, whose arrival trigger may read and index
+// the community's profile, so the bound covers one fetch plus the create
+// path's identity resolution and did:web verification.
+const hostingRecordLockWait = fetchTimeout + IdentityRefreshLockWaitTimeout
+
+// arrivalProfileLockWait bounds how long a hosting record's arrival trigger
+// waits for the community profile's rev-gate row. It is short on purpose: the
+// trigger already holds the hosting record's row, and a profile event holding
+// the profile's row may be waiting in hostAdmitsCommunity for that hosting
+// row. The trigger gives up first and its event is retried.
+const arrivalProfileLockWait = time.Second
+
+// hostAdmitsCommunity reports whether hostDID publishes a hosting record for
+// communityDID. An indexed row answers without a network read; otherwise the
+// record is read from the host's PDS and, when it names communityDID, stored.
+// The read and the store run while holding the hosting record's rev-gate row,
+// so a delete of that record from another feed cannot land between them and be
+// undone by the store. A missing record, or one naming another community, is
+// false with no error, as is a profile with no hostedBy or a community whose
+// DID is not a did:plc, which are refused without a read. A database failure
+// is a plain error; a failed read of the host's PDS, or a hosting event that
+// held the record's gate row past hostingRecordLockWait, is
+// ErrUnresolvedReference.
+func (c *CommunityEventConsumer) hostAdmitsCommunity(ctx context.Context, hostDID, communityDID string) (bool, error) {
+	if hostDID == "" {
+		slog.Info("community profile names no hostedBy; no host can admit it", "did", communityDID)
+		return false, nil
+	}
+	if !strings.HasPrefix(communityDID, "did:plc:") {
+		slog.Info("community DID is not a did:plc; no hosting record can admit it",
+			"did", communityDID, "hosted_by", hostDID)
+		return false, nil
+	}
+	exists, err := c.hostingRecords.HostingRecordExists(ctx, hostDID, communityDID)
+	if err != nil {
+		return false, fmt.Errorf("check hosting record: %w", err)
+	}
+	if exists {
+		return true, nil
+	}
+
+	recordURI := fmt.Sprintf("at://%s/%s/%s", hostDID, communities.HostingCollection, communityDID)
+	admitted := false
+	err = c.revGate.withRecordGateLocked(ctx, recordURI, hostingRecordLockWait, func() error {
+		fetched, found, err := c.fetchRepoRecord(ctx, hostDID, communities.HostingCollection, communityDID)
+		if err != nil {
+			return fmt.Errorf("%w: read hosting record for %s from %s: %w", ErrUnresolvedReference, communityDID, hostDID, err)
+		}
+		if !found {
+			return nil
+		}
+		if recordCommunity, _ := fetched.Value["community"].(string); recordCommunity != communityDID {
+			return nil
+		}
+		record := communities.HostingRecord{
+			HostDID:      hostDID,
+			CommunityDID: communityDID,
+			RecordURI:    recordURI,
+			RecordCID:    fetched.CID,
+		}
+		if err := c.hostingRecords.UpsertHostingRecord(ctx, record); err != nil {
+			return fmt.Errorf("index hosting record: %w", err)
+		}
+		admitted = true
+		return nil
+	})
+	if errors.Is(err, errRecordGateBusy) {
+		return false, fmt.Errorf("%w: %w", ErrUnresolvedReference, err)
+	}
+	if err != nil {
+		return false, err
+	}
+	return admitted, nil
+}
+
+// indexArrivedCommunity indexes a community whose hosting record just arrived,
+// when it has no communities row yet: its profile may have been refused by the
+// creation gate before the record existed. The profile is read from the
+// community's own PDS and goes through the ordinary create path, but only when
+// it names hostDID as its host: a profile naming another host waits for that
+// host's own record. A community with no profile is left alone. The read and
+// the create run while holding the profile's rev-gate row, so a profile delete
+// from another feed either finished before the read (and the PDS no longer
+// serves the profile) or applies after the create. The hosting record itself
+// was valid, so a profile the create path refuses permanently is logged and
+// acknowledged; a profile event holding the profile's gate row past
+// arrivalProfileLockWait, and any other failure of the read or the create, is
+// ErrUnresolvedReference.
+func (c *CommunityEventConsumer) indexArrivedCommunity(ctx context.Context, hostDID, communityDID string) error {
+	profileURI := fmt.Sprintf("at://%s/social.coves.community.profile/self", communityDID)
+	err := c.revGate.withRecordGateLocked(ctx, profileURI, arrivalProfileLockWait, func() error {
+		return c.indexArrivedCommunityLocked(ctx, hostDID, communityDID)
+	})
+	if errors.Is(err, errRecordGateBusy) {
+		return fmt.Errorf("%w: index community %s on its hosting record: %w", ErrUnresolvedReference, communityDID, err)
+	}
+	return err
+}
+
+// indexArrivedCommunityLocked is indexArrivedCommunity's work, run while the
+// profile's rev-gate row is held.
+func (c *CommunityEventConsumer) indexArrivedCommunityLocked(ctx context.Context, hostDID, communityDID string) error {
+	if _, err := c.repo.GetByDID(ctx, communityDID); err == nil {
+		return nil
+	} else if !communities.IsNotFound(err) {
+		return fmt.Errorf("look up community %s: %w", communityDID, err)
+	}
+
+	fetched, found, err := c.fetchRepoRecord(ctx, communityDID, "social.coves.community.profile", "self")
+	if err != nil {
+		return fmt.Errorf("%w: read profile of %s: %w", ErrUnresolvedReference, communityDID, err)
+	}
+	if !found {
+		return nil
+	}
+	if hostedBy, _ := fetched.Value["hostedBy"].(string); hostedBy != hostDID {
+		slog.Info("hosting record arrived, but the community's profile names another host; not indexed from it",
+			"host_did", hostDID, "did", communityDID, "hosted_by", hostedBy)
+		return nil
+	}
+	commit := &CommitEvent{
+		Operation:  "create",
+		Collection: "social.coves.community.profile",
+		RKey:       "self",
+		CID:        fetched.CID,
+		Record:     fetched.Value,
+	}
+	if err := c.createCommunity(ctx, communityDID, commit); err != nil {
+		if errors.Is(err, ErrPermanentEvent) {
+			slog.Warn("community not indexed on its hosting record: its profile was refused",
+				"host_did", hostDID, "did", communityDID, "error", err)
+			return nil
+		}
+		if errors.Is(err, ErrUnresolvedReference) {
+			return fmt.Errorf("index community %s on its hosting record: %w", communityDID, err)
+		}
+		return fmt.Errorf("%w: index community %s on its hosting record: %w", ErrUnresolvedReference, communityDID, err)
+	}
+	return nil
+}
+
+// fetchedRecord is a record read with com.atproto.repo.getRecord.
+type fetchedRecord struct {
+	CID   string
+	Value map[string]interface{}
+}
+
+// fetchRepoRecord reads collection/rkey from repoDID's repo on the PDS its DID
+// document names, through the consumer's SSRF-guarded client. found is false
+// only for the PDS's RecordNotFound answer; every other failure is an error.
+func (c *CommunityEventConsumer) fetchRepoRecord(ctx context.Context, repoDID, collection, rkey string) (*fetchedRecord, bool, error) {
+	if c.identityResolver == nil {
+		return nil, false, fmt.Errorf("no identity resolver to locate %s", repoDID)
+	}
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+
+	resolved, err := c.identityResolver.Resolve(ctx, repoDID)
+	if err != nil {
+		return nil, false, fmt.Errorf("resolve %s: %w", repoDID, err)
+	}
+	if resolved == nil || resolved.PDSURL == "" {
+		return nil, false, fmt.Errorf("%s names no PDS", repoDID)
+	}
+
+	query := url.Values{"repo": {repoDID}, "collection": {collection}, "rkey": {rkey}}
+	endpoint := strings.TrimSuffix(resolved.PDSURL, "/") + "/xrpc/com.atproto.repo.getRecord?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("build getRecord request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("getRecord %s/%s/%s: %w", repoDID, collection, rkey, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchedRecordBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("read getRecord response: %w", err)
+	}
+	if len(body) > maxFetchedRecordBytes {
+		return nil, false, fmt.Errorf("getRecord response exceeds %d bytes", maxFetchedRecordBytes)
+	}
+	if resp.StatusCode != http.StatusOK {
+		if pds.IsRecordNotFoundResponse(resp.StatusCode, body) {
+			return nil, false, nil
+		}
+		detail := string(body)
+		if len(detail) > maxFetchErrorDetailBytes {
+			detail = detail[:maxFetchErrorDetailBytes]
+		}
+		return nil, false, fmt.Errorf("getRecord %s/%s/%s answered status %d: %s",
+			repoDID, collection, rkey, resp.StatusCode, strconv.Quote(detail))
+	}
+
+	var result struct {
+		CID   string                 `json:"cid"`
+		Value map[string]interface{} `json:"value"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, false, fmt.Errorf("decode getRecord response: %w", err)
+	}
+	if result.Value == nil {
+		return nil, false, fmt.Errorf("getRecord %s/%s/%s returned no record value", repoDID, collection, rkey)
+	}
+	return &fetchedRecord{CID: result.CID, Value: result.Value}, true, nil
 }

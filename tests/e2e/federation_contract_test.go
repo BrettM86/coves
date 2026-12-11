@@ -75,23 +75,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// federatedInstanceDID is the did:web of the instance that hosts the federated
-// communities in this file: the OTHER instance, not ours.
-//
-// It has to agree with pds2's handle domain, because the community consumer
-// verifies that a community's hostedBy domain matches its handle's domain
-// (verifyHostedByClaim). Derived from the handle domain rather than written
-// twice, so a change to PDS2_SERVICE_HANDLE_DOMAINS cannot leave a stale
-// literal behind — the failure that would produce is a security rejection deep
-// in the consumer, which reads nothing like a configuration drift.
-//
-// The bidirectional half of that verification (fetching .well-known/did.json)
-// is off in CI via SKIP_DID_WEB_VERIFICATION, as community_contract_test.go
-// records: these contracts prove field transport, not domain ownership.
-func federatedInstanceDID(remote *testkit.PDS) string {
-	return "did:web:" + remote.Endpoint.HandleDomain
-}
-
 // federatedCommunity provisions a community whose REPO LIVES ON PDS2 and waits
 // for the AppView to index it from the firehose.
 //
@@ -103,8 +86,11 @@ func federatedInstanceDID(remote *testkit.PDS) string {
 // possible explanation.
 //
 // Nothing tells the AppView the account exists — as in the local case, the
-// community consumer indexes repos it has never seen — so the profile record is
-// both the registration and the pipeline proof.
+// community consumer indexes repos it has never seen. The community is hosted
+// by THIS instance (hostedBy communityInstanceDID, vouched for by the hosting
+// record the server account writes first, writeHostingRecord); only its repo is
+// remote. What the file is about is that repo living on pds2, not a second
+// hosting instance. The profile record is the pipeline proof.
 func federatedCommunity(t *testing.T, p *pipeline, remote *testkit.PDS, prefix, creatorDID string) provisionedCommunity {
 	t.Helper()
 
@@ -120,6 +106,7 @@ func federatedCommunity(t *testing.T, p *pipeline, remote *testkit.PDS, prefix, 
 		testkit.WithEmail(name+"@community.remote.test"))
 	community := provisionedCommunity{Account: account, Name: name}
 
+	writeHostingRecord(t, p, community.DID)
 	community.PutRecord(t, communityProfileCollection, "self",
 		federatedCommunityProfile(remote, community, creatorDID,
 			"remote "+name, "a community whose repo lives on the PDS the AppView does not front"))
@@ -132,7 +119,11 @@ func federatedCommunity(t *testing.T, p *pipeline, remote *testkit.PDS, prefix, 
 }
 
 // federatedCommunityProfile is communityProfile's remote twin: the same record
-// shape, hosted by the OTHER instance.
+// shape, with the handle on pds2's handle domain. hostedBy is this instance
+// (communityInstanceDID): the handle-domain half of verifyHostedByClaim does not
+// run in CI (SKIP_DID_WEB_VERIFICATION=true, see community_contract_test.go), and
+// the AppView indexes the community because the server account's hosting record
+// vouches for it.
 func federatedCommunityProfile(remote *testkit.PDS, c provisionedCommunity, creatorDID, displayName, description string) map[string]any {
 	return map[string]any{
 		"$type":       communityProfileCollection,
@@ -142,7 +133,7 @@ func federatedCommunityProfile(remote *testkit.PDS, c provisionedCommunity, crea
 		"description": description,
 		"visibility":  "public",
 		"createdBy":   creatorDID,
-		"hostedBy":    federatedInstanceDID(remote),
+		"hostedBy":    communityInstanceDID,
 		"createdAt":   time.Now().UTC().Format(time.RFC3339),
 		"federation":  map[string]any{"allowExternalDiscovery": true},
 	}
@@ -494,6 +485,7 @@ func TestFederationRemoteBlobFetch(t *testing.T) {
 	profile := federatedCommunityProfile(remote, community, creator.DID,
 		"remote avatar "+name, "its avatar exists only on the other PDS")
 	profile["avatar"] = blobRefValue(avatar)
+	writeHostingRecord(t, p, community.DID)
 	community.PutRecord(t, communityProfileCollection, "self", profile)
 
 	var served communityView

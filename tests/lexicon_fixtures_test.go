@@ -118,6 +118,10 @@ var invalidFixtureExpectedErrors = map[string]string{
 	// Modlog content snapshots and comment thread roots.
 	"action-view-invalid-snapshot-missing-captured-cid.json": "required field missing: capturedCid",
 	"action-view-invalid-root-uri-not-at-uri.json":           "AT-URI syntax",
+	// Community hosting record (social.coves.community.hosting).
+	"hosting-invalid-missing-community.json": "required field missing: community",
+	"hosting-invalid-missing-createdAt.json": "required field missing: createdAt",
+	"hosting-invalid-community-not-did.json": "DID syntax didn't validate via regex",
 	// Community roster procedures (resignModerator and removeModerator).
 	"remove-moderator-input-invalid-missing-subject.json":   "required field missing: subject",
 	"resign-moderator-input-invalid-missing-community.json": "required field missing: community",

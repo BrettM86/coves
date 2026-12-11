@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"Coves/internal/atproto/pds"
 	"Coves/internal/core/blobs"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/media"
@@ -90,16 +91,126 @@ type communityMediaHarness struct {
 	// the identifier and password, as when an interrupted create never made
 	// the account.
 	refuseSessions bool
+
+	// options are the extra options the harness was built with; rebuildService
+	// passes them again.
+	options []communities.PDSClientOption
+	// serverRecords is the server account's repo behind the server record
+	// login. Its GetRecord and PutRecord calls go to the same ordered log as
+	// the community PDS requests, under serverGetRecordPath and
+	// serverPutRecordPath; recordWrites and writesTo never include them.
+	serverRecords *fakeHostingRecordClient
+	// omitServerLogin builds the service without WithServerRecordLogin; set it
+	// and call rebuildService.
+	omitServerLogin bool
+	// serverLoginErr fails the server record login.
+	serverLoginErr error
+	// serverGetErr fails every server GetRecord; serverPutErr every PutRecord.
+	serverGetErr, serverPutErr error
+}
+
+// The ordered-log paths of the server record client's calls.
+const (
+	serverGetRecordPath = "server:com.atproto.repo.getRecord"
+	serverPutRecordPath = "server:com.atproto.repo.putRecord"
+)
+
+// harnessServerRecords is the server record client the harness's login hands
+// out: it logs each call to the harness's ordered log, then answers from
+// h.serverRecords unless the harness's knobs fail it.
+type harnessServerRecords struct{ h *communityMediaHarness }
+
+func (c harnessServerRecords) GetRecord(ctx context.Context, collection, rkey string) (*pds.RecordResponse, error) {
+	c.h.mu.Lock()
+	c.h.requests = append(c.h.requests, mediaPDSRequest{
+		path: serverGetRecordPath, body: map[string]any{"collection": collection, "rkey": rkey},
+	})
+	failure := c.h.serverGetErr
+	c.h.mu.Unlock()
+	if failure != nil {
+		return nil, failure
+	}
+	return c.h.serverRecords.GetRecord(ctx, collection, rkey)
+}
+
+func (c harnessServerRecords) PutRecord(ctx context.Context, collection, rkey string, record any, swapRecord string) (string, string, error) {
+	c.h.mu.Lock()
+	c.h.requests = append(c.h.requests, mediaPDSRequest{
+		path: serverPutRecordPath, body: map[string]any{"collection": collection, "rkey": rkey, "record": record},
+	})
+	failure := c.h.serverPutErr
+	c.h.mu.Unlock()
+	if failure != nil {
+		return "", "", failure
+	}
+	uri, cid, err := c.h.serverRecords.PutRecord(ctx, collection, rkey, record, swapRecord)
+	if err == nil {
+		// A later GetRecord finds what was written.
+		written := c.h.serverRecords.writes[len(c.h.serverRecords.writes)-1]
+		c.h.serverRecords.gets[rkey] = hostingGet{resp: storedHostingRecord(rkey, written.community, written.createdAt)}
+	}
+	return uri, cid, err
+}
+
+// seedHostingRecord stores a hosting record for rkey in the server's repo.
+func (h *communityMediaHarness) seedHostingRecord(rkey, community, createdAt string) {
+	h.serverRecords.gets[rkey] = hostingGet{resp: storedHostingRecord(rkey, community, createdAt)}
+}
+
+// hostingPuts returns the hosting records the server's repo accepted.
+func (h *communityMediaHarness) hostingPuts() []hostingWrite {
+	return h.serverRecords.writes
+}
+
+// eventIndex returns the position in the ordered log of the first request at
+// path for which match is true, or -1.
+func (h *communityMediaHarness) eventIndex(path string, match func(mediaPDSRequest) bool) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, request := range h.requests {
+		if request.path == path && (match == nil || match(request)) {
+			return i
+		}
+	}
+	return -1
+}
+
+// rebuildService builds the harness's service again over the same repository,
+// PDS and server repo, as a restart with changed configuration would.
+func (h *communityMediaHarness) rebuildService(t *testing.T) {
+	t.Helper()
+	pipeline, err := media.NewPipeline(media.Config{MaxConcurrent: 2, MaxLongEdge: media.DefaultMaxLongEdge})
+	require.NoError(t, err)
+	options := append(communities.PrivateHostOptions(true), h.authz.option())
+	if !h.omitServerLogin {
+		options = append(options, communities.WithServerRecordLogin(func(context.Context) (communities.HostingRecordClient, error) {
+			h.mu.Lock()
+			failure := h.serverLoginErr
+			h.mu.Unlock()
+			if failure != nil {
+				return nil, failure
+			}
+			return harnessServerRecords{h: h}, nil
+		}))
+	}
+	h.service = communities.NewCommunityService(
+		h.repo, h.pdsURL, fakeInstanceDID, fakeInstanceDomain,
+		communities.NewPDSAccountProvisioner(fakeInstanceDomain, h.pdsURL, communities.PrivateHostOptions(true)...),
+		nil, h.blobs, pipeline, append(options, h.options...)...,
+	)
 }
 
 // newCommunityMediaHarness builds the service against the recording PDS; the
-// options are appended to the ones every harness service gets.
+// options are appended to the ones every harness service gets. The service has
+// a working server record login unless a test sets its knobs.
 func newCommunityMediaHarness(t *testing.T, options ...communities.PDSClientOption) *communityMediaHarness {
 	t.Helper()
 	h := &communityMediaHarness{
 		repo: newFakeCommunityRepo(), blobs: &recordingMediaBlobs{},
 		accessToken:     communityAccountJWT(t),
 		existingRecords: map[string]bool{}, failingCollections: map[string]bool{},
+		options:       options,
+		serverRecords: &fakeHostingRecordClient{gets: map[string]hostingGet{}},
 	}
 	// The creator is the indexed owner of the seeded community, so updates by
 	// the creator stay authorized.
@@ -163,14 +274,8 @@ func newCommunityMediaHarness(t *testing.T, options ...communities.PDSClientOpti
 		}
 	}))
 	t.Cleanup(server.Close)
-	pipeline, err := media.NewPipeline(media.Config{MaxConcurrent: 2, MaxLongEdge: media.DefaultMaxLongEdge})
-	require.NoError(t, err)
-	h.service = communities.NewCommunityService(
-		h.repo, server.URL, fakeInstanceDID, fakeInstanceDomain,
-		communities.NewPDSAccountProvisioner(fakeInstanceDomain, server.URL, communities.PrivateHostOptions(true)...),
-		nil, h.blobs, pipeline, append(append(communities.PrivateHostOptions(true), h.authz.option()), options...)...,
-	)
 	h.pdsURL = server.URL
+	h.rebuildService(t)
 	h.stored = h.repo.seed(&communities.Community{
 		DID: mediaCommunityDID, Handle: "c-gardening." + fakeInstanceDomain,
 		Name: "gardening", OwnerDID: mediaCommunityDID, CreatedByDID: aValidCreateRequest().CreatedByDID,

@@ -182,6 +182,10 @@ func requireWellKnownHostsGate(config Config) {
 		panic(fmt.Sprintf("identity: WithWellKnownHosts redirects handle verification to %d operator-named host(s), "+
 			"so WithPrivateHostsAllowed is required alongside it", len(config.wellKnownHosts)))
 	}
+	if len(config.didWebHosts) > 0 && !config.allowPrivateHosts {
+		panic(fmt.Sprintf("identity: WithDIDWebHosts redirects did:web resolution to %d operator-named host(s), "+
+			"so WithPrivateHostsAllowed is required alongside it", len(config.didWebHosts)))
+	}
 }
 
 // wellKnownSuffixes returns the mapped suffixes, for indigo's

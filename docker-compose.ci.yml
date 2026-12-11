@@ -409,7 +409,10 @@ services:
   #     argument, and the image's entrypoint is `dumb-init --`, so the command
   #     has to restate the binary. Without it the relay dials wss:// to the
   #     PDSes and validates requestCrawl hostnames over https, neither of which
-  #     exists in this stack.
+  #     exists in this stack. The same flag makes BigSky resolve did:web over
+  #     plain http, so it fetches the server account's document
+  #     (did:web:coves.social) from labeler-front's 127.0.0.1:80 listener and
+  #     needs no test CA.
   #   * BGS_PORT and LOG_LEVEL are ignored. The listen address is --api-listen
   #     (default :2470, which is what the rest of the stack expects) and the log
   #     knob is BSKYLOG_LOG_LEVEL.
@@ -598,6 +601,16 @@ services:
   # .env.ci. Production has no equivalent in this file: coves.social is served
   # by the production Caddy.
   #
+  # did:web:coves.social is also the server account's repo (as in production),
+  # so the PDS resolves its document to create and activate that account, and
+  # the relay resolves it to index the repo. That happens before the AppView
+  # boots, so the document is not the AppView's: cmd/provision-server-account
+  # (run by scripts/ci-bootstrap.sh) renders it into the server-did-document
+  # volume, the way production's Caddy serves a static did.json in front of
+  # the AppView's own route. It lists the account's PDS-held #atproto key, the
+  # CI PDS as #atproto_pds, and the #atproto_label key and #atproto_labeler
+  # endpoint (APPVIEW_PUBLIC_URL) the AppView's document would.
+  #
   # The PDS (0.4.5044) resolves did:web:coves.social only by fetching
   # https://coves.social/.well-known/did.json; it uses plain http only for the
   # hostname localhost. When it proxies a request with
@@ -611,10 +624,20 @@ services:
   # NODE_EXTRA_CA_CERTS:
   #   * serves https://coves.social with a certificate signed by a test CA that
   #     labeler-tls-cert generates and only the PDS trusts;
-  #   * proxies /.well-known/did.json to the AppView and rewrites the
-  #     serviceEndpoint "http://127.0.0.1:8081" to "https://coves.social";
+  #   * serves /.well-known/did.json from the server-did-document volume and
+  #     rewrites the serviceEndpoint "http://127.0.0.1:8081" to
+  #     "https://coves.social";
   #   * proxies everything else to the AppView unchanged, so the forwarded
   #     createReport reaches the AppView with the PDS's service JWT.
+  #
+  # It also serves the same document, unrewritten, on plain http at
+  # 127.0.0.1:80, for the two resolvers that do not use https:
+  #   * the relay: BigSky's --crawl-insecure-ws also makes its did:web
+  #     resolver fetch http://coves.social/.well-known/did.json, so it needs no
+  #     test CA;
+  #   * the AppView and the runner's tests, through DID_WEB_HOSTS in .env.ci,
+  #     which dials plain http. They get the unrewritten #atproto_labeler
+  #     endpoint, http://127.0.0.1:8081, which they can reach directly.
   #
   # Its healthcheck does not touch the AppView, which starts after the PDS.
 
@@ -662,8 +685,9 @@ services:
       netns:
         condition: service_healthy
 
-  # Same pinned nginx image as turnstile-stub. Listens on 127.0.0.1:443, which
-  # is what coves.social resolves to inside the namespace.
+  # Same pinned nginx image as turnstile-stub. Listens on 127.0.0.1:443 and
+  # 127.0.0.1:80, which is what coves.social resolves to inside the namespace.
+  # Until the bootstrap writes the document, /.well-known/did.json is a 404.
   labeler-front:
     image: nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
     network_mode: "service:netns"
@@ -686,16 +710,16 @@ services:
                 return 200 'ok';
             }
 
-            # The AppView serves this as compact JSON with Content-Type
-            # application/json. Accept-Encoding is cleared because sub_filter
-            # cannot rewrite a compressed body.
+            # The bootstrap-written document (see above), never the
+            # AppView's. Not cached, because the bootstrap rewrites it between
+            # createAccount and activateAccount.
             location = /.well-known/did.json {
-                proxy_pass http://127.0.0.1:8081;
-                proxy_set_header Host $$host;
-                proxy_set_header Accept-Encoding "";
+                alias /server-did/did.json;
+                default_type application/json;
+                add_header Cache-Control no-store;
                 sub_filter '"http://127.0.0.1:8081"' '"https://coves.social"';
                 sub_filter_once off;
-                sub_filter_types application/json application/did+ld+json;
+                sub_filter_types application/json;
             }
 
             location / {
@@ -703,16 +727,42 @@ services:
                 proxy_set_header Host $$host;
             }
         }
+
+        # Plain http, for the relay and DID_WEB_HOSTS (see above). Serves only
+        # the document, unrewritten.
+        server {
+            listen 127.0.0.1:80;
+            server_name coves.social;
+
+            location = /_labeler_front_health {
+                default_type text/plain;
+                return 200 'ok';
+            }
+
+            location = /.well-known/did.json {
+                alias /server-did/did.json;
+                default_type application/json;
+                add_header Cache-Control no-store;
+            }
+
+            location / {
+                return 404;
+            }
+        }
         CONF
         exec nginx -g 'daemon off;'
     volumes:
       - labeler-tls:/labeler-tls:ro
+      - server-did-document:/server-did:ro
     healthcheck:
       # Verifies the certificate against the test CA and the coves.social
-      # mapping in /etc/hosts, which is what the PDS relies on.
+      # mapping in /etc/hosts, which is what the PDS relies on, and the
+      # plain-http listener the relay and DID_WEB_HOSTS rely on.
       test:
         - CMD-SHELL
-        - curl -fsS --cacert /labeler-tls/ca.crt https://coves.social/_labeler_front_health | grep -qx ok
+        - >-
+          curl -fsS --cacert /labeler-tls/ca.crt https://coves.social/_labeler_front_health | grep -qx ok &&
+          curl -fsS http://coves.social/_labeler_front_health | grep -qx ok
       interval: 2s
       timeout: 3s
       retries: 15
@@ -814,6 +864,11 @@ services:
       # COVES_CI_PROJECT is for) sharing one channel would let either run's
       # watcher answer the other's requests and restart the wrong AppView.
       COVES_STACK_CONTROL_DIR: /src/.ci-out/stack-control-${COVES_CI_PROJECT:-coves-ci}
+      # cmd/provision-server-account writes the server DID document here (the
+      # server-did-document volume) and reads it back as labeler-front serves
+      # it over plain http.
+      SERVER_DID_DOCUMENT_PATH: /server-did/did.json
+      SERVER_DID_DOCUMENT_URL: http://coves.social/.well-known/did.json
     volumes:
       # The checkout. Read-write because the Go toolchain and goose both expect
       # a normal working tree; scripts/ci.sh asserts afterwards that the run
@@ -824,6 +879,9 @@ services:
       # `make ci` fast. Discarded by `make ci-clean`.
       - go-mod-cache:/go/pkg/mod
       - go-build-cache:/go-build-cache
+      # Where scripts/ci-bootstrap.sh writes the did:web:coves.social document
+      # that labeler-front serves.
+      - server-did-document:/server-did
     depends_on:
       postgres:
         condition: service_healthy
@@ -872,6 +930,9 @@ volumes:
   # The test CA and coves.social certificate for labeler-front. Removed with the
   # other state volumes, so every stack generates its own.
   labeler-tls:
+  # The did:web:coves.social document: written by the bootstrap (runner),
+  # served by labeler-front. Scoped like the PDS volume whose account it names.
+  server-did-document:
 
   # The Go caches are deliberately the exception: external, so the teardown that
   # wipes state cannot wipe them. This is what separates "every run starts from

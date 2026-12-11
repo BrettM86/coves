@@ -28,7 +28,7 @@ type baseResolver struct {
 
 // newBaseResolver creates a new base resolver using Indigo
 func newBaseResolver(plcURL string, httpClient *http.Client) Resolver {
-	return newBaseResolverWithWellKnownHosts(plcURL, httpClient, nil)
+	return newBaseResolverWithWellKnownHosts(plcURL, httpClient, nil, nil)
 }
 
 // newBaseResolverWithWellKnownHosts is newBaseResolver plus the dev/CI override
@@ -43,8 +43,10 @@ func newBaseResolver(plcURL string, httpClient *http.Client) Resolver {
 // applied twice.
 //
 // hosts is nil for every resolver but the dev and CI ones, and a nil map leaves
-// the client and the directory exactly as they were.
-func newBaseResolverWithWellKnownHosts(plcURL string, httpClient *http.Client, hosts map[string]string) *baseResolver {
+// the client and the directory exactly as they were. didWebHosts (DID_WEB_HOSTS,
+// also dev and CI only) redirects did:web document fetches on the same copied
+// client, so the shared client the config holds is never wrapped twice.
+func newBaseResolverWithWellKnownHosts(plcURL string, httpClient *http.Client, hosts, didWebHosts map[string]string) *baseResolver {
 	// Create Indigo's BaseDirectory which handles DNS and HTTPS resolution
 	dir := &indigoIdentity.BaseDirectory{
 		PLCURL:     plcURL,
@@ -58,6 +60,11 @@ func newBaseResolverWithWellKnownHosts(plcURL string, httpClient *http.Client, h
 		// because WithPrivateHostsAllowed was required alongside.
 		dir.HTTPClient.Transport = newWellKnownRewriteTransport(dir.HTTPClient.Transport, hosts)
 		dir.SkipDNSDomainSuffixes = wellKnownSuffixes(hosts)
+	}
+	if len(didWebHosts) > 0 {
+		// Also wrapping: the rewritten did:web address is dialled through the
+		// same guard, which admits loopback only because the hatch was required.
+		dir.HTTPClient.Transport = newDIDWebRewriteTransport(dir.HTTPClient.Transport, didWebHosts)
 	}
 
 	return &baseResolver{

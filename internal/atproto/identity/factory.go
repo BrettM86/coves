@@ -54,6 +54,11 @@ type Config struct {
 	// package, with no option and nothing to grep for. WithWellKnownHosts is the
 	// way in, and it is gated on allowPrivateHosts.
 	wellKnownHosts map[string]string
+
+	// didWebHosts maps a did:web host to the host:port serving its
+	// /.well-known/did.json (DID_WEB_HOSTS). Unexported and gated on
+	// allowPrivateHosts for the same reasons as wellKnownHosts.
+	didWebHosts map[string]string
 }
 
 // ConfigOption configures a resolver Config.
@@ -99,6 +104,19 @@ func WithWellKnownHosts(hosts map[string]string) ConfigOption {
 		}
 		c.wellKnownHosts = lowered
 	}
+}
+
+// WithDIDWebHosts redirects did:web document fetches for the hosts it names to
+// the host:port each maps to, as identity.NewIndigoDirectory does for the
+// service-JWT directory. In CI the server account lives under
+// did:web:coves.social, whose document a local front serves; without this the
+// main resolver could not resolve the instance's own DID there.
+//
+// DEV AND CI ONLY, and gated like WithWellKnownHosts: construction panics
+// without WithPrivateHostsAllowed. The rewrite transport copies and lowercases
+// the map, so a caller mutating it afterwards changes nothing.
+func WithDIDWebHosts(hosts map[string]string) ConfigOption {
+	return func(c *Config) { c.didWebHosts = hosts }
 }
 
 // withHTTPClient substitutes the client a resolver dials through.
@@ -237,7 +255,7 @@ func NewResolver(db *sql.DB, config Config) Resolver {
 	}
 
 	// Create base resolver using Indigo
-	base := newBaseResolverWithWellKnownHosts(config.PLCURL, config.httpClient, config.wellKnownHosts)
+	base := newBaseResolverWithWellKnownHosts(config.PLCURL, config.httpClient, config.wellKnownHosts, config.didWebHosts)
 
 	// Wrap with caching using PostgreSQL
 	cache := NewPostgresCache(db, config.CacheTTL)

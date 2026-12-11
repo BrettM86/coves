@@ -327,7 +327,7 @@ func newPostFixture(t *testing.T) *postFixture {
 		communities.NewPDSAccountProvisioner(instanceDomain, pdsServer.URL(), append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(testkit.PDSAdminPassword()))...),
 		testkit.PasswordAuthFactory(pds.NewFromAccessToken, pds.PrivateHostOptions(true)...),
 		nil, nil,
-		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db))...,
+		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db), communityrolefixture.ServerRecordLogin())...,
 	)
 
 	authorRepos := newAuthorRepoRegistry(pdsServer)

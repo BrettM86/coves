@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -755,4 +756,65 @@ func assertPDSHandleRefusalIsABadRequest(t *testing.T, answerCreateSession func(
 			t.Errorf("the message leaks internal wrap text %q: %q", internal, errResp.Message)
 		}
 	}
+}
+
+// A create that could not write its hosting record is retryable: 503
+// PDSUnavailable, even when the cause underneath is the server account's
+// refused login rather than anything the caller's credentials did.
+func TestCreateHandler_HostingRecordUnavailableIsRetryable(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "hosting record unavailable",
+			err:  fmt.Errorf("community create: %w", communities.ErrHostingRecordUnavailable),
+		},
+		{
+			name: "hosting record unavailable because the server login was refused",
+			err: fmt.Errorf("%w: %w", communities.ErrHostingRecordUnavailable,
+				fmt.Errorf("createSession: %w", pds.ErrUnauthorized)),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service := &mockCommunityService{
+				createFunc: func(context.Context, communities.CreateCommunityRequest) (*communities.Community, error) {
+					return nil, test.err
+				},
+			}
+			ctx := context.WithValue(context.Background(), middleware.UserDIDKey, "did:plc:author")
+
+			rec := serveCreate(t, ctx, service, map[string]any{"name": "gardening", "visibility": "public"})
+
+			assertXRPCError(t, rec, http.StatusServiceUnavailable, "PDSUnavailable")
+		})
+	}
+}
+
+// A create that fails at the hosting-record step logs the cause at ERROR: the
+// 503 answer carries no detail, so the log is the only place an operator can
+// see why. Not parallel: it replaces slog.Default.
+func TestCreateHandler_HostingRecordUnavailableLogsTheCause(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	service := &mockCommunityService{
+		createFunc: func(context.Context, communities.CreateCommunityRequest) (*communities.Community, error) {
+			return nil, fmt.Errorf("%w: server account login: %w", communities.ErrHostingRecordUnavailable,
+				fmt.Errorf("createSession: %w", pds.ErrUnauthorized))
+		},
+	}
+	ctx := context.WithValue(context.Background(), middleware.UserDIDKey, "did:plc:author")
+
+	rec := serveCreate(t, ctx, service, map[string]any{"name": "gardening", "visibility": "public"})
+
+	assertXRPCError(t, rec, http.StatusServiceUnavailable, "PDSUnavailable")
+	output := logged.String()
+	assert.Contains(t, output, "level=ERROR", "the hosting-record failure was not logged at ERROR")
+	assert.Contains(t, output, "server account login: createSession", "the log does not carry the cause")
 }

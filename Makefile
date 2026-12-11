@@ -1,4 +1,4 @@
-.PHONY: help dev-up dev-up-otel dev-down dev-logs dev-status dev-reset test test-integration test-e2e test-e2e-dev test-live test-db-prepare test-audit ssrf-audit ci ci-clean clean mobile-full-setup
+.PHONY: help dev-up dev-up-otel dev-server-account dev-down dev-logs dev-status dev-reset test test-integration test-e2e test-e2e-dev test-live test-db-prepare test-audit ssrf-audit ci ci-clean clean mobile-full-setup
 
 # Default target - show help
 .DEFAULT_GOAL := help
@@ -32,7 +32,8 @@ help: ## Show this help message
 
 dev-up: ## Start PDS + PostgreSQL + Jetstream + PLC Directory for local development
 	@echo "$(GREEN)Starting Coves development stack...$(RESET)"
-	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile jetstream --profile plc up -d postgres postgres-plc plc-directory pds jetstream
+	@mkdir -p data/dev-server-did
+	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile jetstream --profile plc up -d postgres postgres-plc plc-directory server-did-tls-cert server-did-front pds jetstream
 	@echo ""
 	@echo "$(GREEN)✓ Development stack started!$(RESET)"
 	@echo ""
@@ -43,6 +44,7 @@ dev-up: ## Start PDS + PostgreSQL + Jetstream + PLC Directory for local developm
 	@echo "  - Jetstream:         ws://localhost:6008/subscribe  $(CYAN)(Read-Forward)$(RESET)"
 	@echo "  - Jetstream Metrics: http://localhost:6009/metrics"
 	@echo "  - PLC Directory:     http://localhost:3002  $(CYAN)(Local DID registry)$(RESET)"
+	@echo "  - Server DID doc:    http://127.0.0.1:3003/.well-known/did.json  $(CYAN)(did:web:dev-server.coves.dev)$(RESET)"
 	@echo ""
 	@echo "$(CYAN)Next steps:$(RESET)"
 	@echo "  1. Run: make run  (starts AppView)"
@@ -54,7 +56,8 @@ dev-up: ## Start PDS + PostgreSQL + Jetstream + PLC Directory for local developm
 
 dev-up-otel: ## Start dev stack + Jaeger for OpenTelemetry tracing
 	@echo "$(GREEN)Starting Coves development stack with OpenTelemetry...$(RESET)"
-	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile jetstream --profile plc --profile observability up -d postgres postgres-plc plc-directory pds jetstream jaeger
+	@mkdir -p data/dev-server-did
+	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile jetstream --profile plc --profile observability up -d postgres postgres-plc plc-directory server-did-tls-cert server-did-front pds jetstream jaeger
 	@echo ""
 	@echo "$(GREEN)✓ Development stack with tracing started!$(RESET)"
 	@echo ""
@@ -71,6 +74,10 @@ dev-up-otel: ## Start dev stack + Jaeger for OpenTelemetry tracing
 	@echo "  export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317"
 	@echo "  export OTEL_EXPORTER_OTLP_INSECURE=true"
 	@echo "  make run"
+
+dev-server-account: ## Create (or confirm) the dev server account under did:web:dev-server.coves.dev; writes .env.dev.server-account
+	@mkdir -p data/dev-server-did
+	@set -a; [ ! -f .env.dev.server-account ] || . ./.env.dev.server-account; set +a; go run ./cmd/dev-server-account
 
 dev-down: ## Stop all development services (including Jaeger if running)
 	@echo "$(YELLOW)Stopping Coves development stack...$(RESET)"

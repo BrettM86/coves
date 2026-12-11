@@ -118,6 +118,18 @@ type renameDeps struct {
 	Out   func(format string, args ...any)
 }
 
+// holderCheckCommunities is the community repository with GetDIDByHandle
+// counting unhosted communities: an unhosted community still holds its handle,
+// so no other community may be renamed onto it.
+type holderCheckCommunities struct {
+	communities.Repository
+	holders communities.NameHolderLookup
+}
+
+func (c holderCheckCommunities) GetDIDByHandle(ctx context.Context, handle string) (string, error) {
+	return c.holders.GetDIDByHandleIncludingUnhosted(ctx, handle)
+}
+
 type renameOptions struct {
 	InstanceDomain string
 	// AdminPDSURL is the PDS the admin route (admin.updateAccountHandle) may
@@ -660,9 +672,15 @@ func run() error {
 		return fmt.Errorf("pinging the database: %w", err)
 	}
 
+	communityRepo := postgres.NewCommunityRepository(db, cipher)
+	holders, ok := communityRepo.(communities.NameHolderLookup)
+	if !ok {
+		return fmt.Errorf("the community repository cannot look up unhosted communities")
+	}
+
 	deps := renameDeps{
 		Hosted:      postgres.NewHostedCommunityQuery(db),
-		Communities: postgres.NewCommunityRepository(db, cipher),
+		Communities: holderCheckCommunities{Repository: communityRepo, holders: holders},
 		Users:       postgres.NewUserRepository(db),
 		// Dev community PDS URLs are loopback addresses the SSRF guard
 		// refuses; the gate helper opens them only in dev.

@@ -135,6 +135,14 @@ func (r *listTestRepo) GetDIDByNameAndOrigin(context.Context, string, string) (s
 	return "", communities.ErrCommunityNotFound
 }
 
+func (r *listTestRepo) GetDIDByHandleIncludingUnhosted(context.Context, string) (string, error) {
+	return "", communities.ErrCommunityNotFound
+}
+
+func (r *listTestRepo) GetDIDByNameAndOriginIncludingUnhosted(context.Context, string, string) (string, error) {
+	return "", communities.ErrCommunityNotFound
+}
+
 func (r *listTestRepo) Update(ctx context.Context, community *communities.Community) (*communities.Community, error) {
 	return nil, nil
 }

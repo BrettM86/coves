@@ -203,6 +203,7 @@ func (a *application) registerFeedConsumers() ([]feedConsumer, error) {
 			jetstream.WithCommunityIdentityRefreshFailureTTL(a.cfg.Identity.NegativeCacheTTL),
 			jetstream.WithCommunityIdentityRefreshLock(identityRefreshLock),
 			jetstream.WithCommunityRoster(postgresRepo.NewCommunityRoleRepository(a.db)),
+			jetstream.WithCommunityHostingRecords(postgresRepo.NewCommunityHostingRecordRepository(a.db)),
 		},
 		jetstream.PrivateHostOptions(a.allowPrivateHosts())...)
 	// Sends each committed nsfw flag change alert before the event is

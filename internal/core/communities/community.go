@@ -63,9 +63,14 @@ func LookupByHandle(ctx context.Context, repo Repository, handle string) (*Commu
 // LookupDIDByHandle is LookupByHandle's key-only counterpart: the same
 // bare/prefixed fallback, answered without loading the community.
 func LookupDIDByHandle(ctx context.Context, repo Repository, handle string) (string, error) {
+	return lookupDIDByHandleWith(ctx, repo.GetDIDByHandle, handle)
+}
+
+// lookupDIDByHandleWith is LookupDIDByHandle over getDIDByHandle.
+func lookupDIDByHandleWith(ctx context.Context, getDIDByHandle func(context.Context, string) (string, error), handle string) (string, error) {
 	handle = strings.ToLower(handle)
 
-	did, err := repo.GetDIDByHandle(ctx, handle)
+	did, err := getDIDByHandle(ctx, handle)
 	if err == nil {
 		return did, nil
 	}
@@ -77,7 +82,7 @@ func LookupDIDByHandle(ctx context.Context, repo Repository, handle string) (str
 	if !ok {
 		return "", err
 	}
-	otherDID, otherErr := repo.GetDIDByHandle(ctx, alternate)
+	otherDID, otherErr := getDIDByHandle(ctx, alternate)
 	if otherErr != nil {
 		if IsNotFound(otherErr) {
 			// Report the miss against the handle the caller actually asked for.
@@ -107,11 +112,22 @@ func alternateCommunityHandle(handle string) (string, bool) {
 	return bare, true
 }
 
+// NameHolderLookup answers which community holds a name or handle, counting
+// unhosted communities: the hosted reads (GetDIDByNameAndOrigin,
+// GetDIDByHandle) skip them, but an unhosted community keeps its name.
+type NameHolderLookup interface {
+	GetDIDByNameAndOriginIncludingUnhosted(ctx context.Context, name, origin string) (string, error)
+	GetDIDByHandleIncludingUnhosted(ctx context.Context, handle string) (string, error)
+}
+
 // LocalNameTaken reports whether a community on this instance already holds
 // name: by its (name, origin) pair, by the bare handle {name}.{instanceDomain},
 // or by the legacy c-{name}.{instanceDomain} handle. Community creation uses it
 // to keep one community per name, and hosted sign-up uses it so a new user
 // cannot take the bare handle a legacy community's name points at.
+//
+// An unhosted community still holds its name, so repo must also be a
+// NameHolderLookup; a repo that is not one is an error, never read as free.
 func LocalNameTaken(ctx context.Context, repo Repository, name, instanceDomain string) (bool, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	instanceDomain = strings.ToLower(strings.TrimSpace(instanceDomain))
@@ -119,7 +135,14 @@ func LocalNameTaken(ctx context.Context, repo Repository, name, instanceDomain s
 		return false, nil
 	}
 
-	_, err := repo.GetDIDByNameAndOrigin(ctx, name, instanceDomain)
+	holders, ok := repo.(NameHolderLookup)
+	if !ok {
+		return false, fmt.Errorf("checking community name %q: the community repository cannot look up unhosted communities", name)
+	}
+	getDIDByNameAndOrigin := holders.GetDIDByNameAndOriginIncludingUnhosted
+	getDIDByHandle := holders.GetDIDByHandleIncludingUnhosted
+
+	_, err := getDIDByNameAndOrigin(ctx, name, instanceDomain)
 	switch {
 	case err == nil, IsAmbiguous(err):
 		return true, nil
@@ -129,7 +152,7 @@ func LocalNameTaken(ctx context.Context, repo Repository, name, instanceDomain s
 
 	// Rows indexed before the origin column existed carry no origin, so the
 	// handle is the only record of the name.
-	_, err = LookupDIDByHandle(ctx, repo, name+"."+instanceDomain)
+	_, err = lookupDIDByHandleWith(ctx, getDIDByHandle, name+"."+instanceDomain)
 	switch {
 	case err == nil:
 		return true, nil

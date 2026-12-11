@@ -148,7 +148,12 @@ func buildCommunityService(t *testing.T, db *sql.DB, pdsServer *testkit.PDS, opt
 		communities.NewPDSAccountProvisioner(instanceDomain, wiring.provisionerPDSURL, append(communities.PrivateHostOptions(true), communities.WithPDSAdminPassword(testkit.PDSAdminPassword()))...),
 		testkit.PasswordAuthFactory(pds.NewFromAccessToken, pds.PrivateHostOptions(true)...),
 		blobService, pipeline,
-		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db))...,
+		append(communities.PrivateHostOptions(true), communityrolefixture.Authorization(db),
+			// The hosting record goes to an in-memory server repo: these tests
+			// are about the community's own account and records.
+			communities.WithServerRecordLogin(func(context.Context) (communities.HostingRecordClient, error) {
+				return &fakeHostingRecordClient{}, nil
+			}))...,
 	)
 	return service, repo
 }

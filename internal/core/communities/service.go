@@ -66,6 +66,10 @@ type communityService struct {
 	// (WithCreationLimits). The zero value enforces no limits.
 	creationLimits CreationLimits
 
+	// serverRecordLogin opens the server account's repo, where the hosting
+	// record is written (WithServerRecordLogin). Nil fails every create.
+	serverRecordLogin ServerRecordLogin
+
 	// OAuth client for user PDS authentication (DPoP-based)
 	oauthClient      *oauthclient.OAuthClient
 	pdsClientFactory PDSClientFactory // Optional, for testing. If nil, uses OAuth.
@@ -158,6 +162,7 @@ func NewCommunityService(
 
 		creationLimits:         cfg.creationLimits,
 		creationLimitExemption: cfg.creationLimitExemption,
+		serverRecordLogin:      cfg.serverRecordLogin,
 	}
 }
 
@@ -193,6 +198,7 @@ func NewCommunityServiceWithPDSFactory(
 
 		creationLimits:         cfg.creationLimits,
 		creationLimitExemption: cfg.creationLimitExemption,
+		serverRecordLogin:      cfg.serverRecordLogin,
 	}
 }
 
@@ -273,6 +279,13 @@ func (s *communityService) CreateCommunity(ctx context.Context, req CreateCommun
 	// Validate the atProto handle
 	if validateErr := s.ValidateHandle(pdsAccount.Handle); validateErr != nil {
 		return nil, fmt.Errorf("generated atProto handle is invalid: %w", validateErr)
+	}
+
+	// The server's hosting record for this community precedes the profile, so
+	// no community exists without one. A failure fails the create before the
+	// profile; the provisioning account stays, so the retry resumes it.
+	if err := s.writeCreateHostingRecord(ctx, pdsAccount.DID); err != nil {
+		return nil, err
 	}
 
 	// Build community profile record.

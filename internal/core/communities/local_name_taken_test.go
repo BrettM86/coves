@@ -93,6 +93,15 @@ func TestLocalNameTaken(t *testing.T) {
 		assert.False(t, taken)
 	})
 
+	t.Run("a repository that cannot count unhosted communities is an error, never read as free", func(t *testing.T) {
+		t.Parallel()
+		repo := struct{ communities.Repository }{newFakeCommunityRepo()}
+
+		taken, err := communities.LocalNameTaken(ctx, repo, "gardening", "coves.example")
+		require.Error(t, err)
+		assert.False(t, taken)
+	})
+
 	t.Run("two communities sharing the (name, origin) pair hold the name", func(t *testing.T) {
 		t.Parallel()
 		repo := newFakeCommunityRepo()
@@ -113,6 +122,10 @@ type handleLookupFailingRepo struct {
 }
 
 func (r *handleLookupFailingRepo) GetDIDByHandle(context.Context, string) (string, error) {
+	return "", r.err
+}
+
+func (r *handleLookupFailingRepo) GetDIDByHandleIncludingUnhosted(context.Context, string) (string, error) {
 	return "", r.err
 }
 

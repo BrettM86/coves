@@ -214,6 +214,16 @@ func (r *fakeCommunityRepo) GetDIDByNameAndOrigin(ctx context.Context, name, ori
 	return community.DID, nil
 }
 
+// The fake keeps no unhosted communities, so the lookups that count them are
+// its ordinary lookups.
+func (r *fakeCommunityRepo) GetDIDByHandleIncludingUnhosted(ctx context.Context, handle string) (string, error) {
+	return r.GetDIDByHandle(ctx, handle)
+}
+
+func (r *fakeCommunityRepo) GetDIDByNameAndOriginIncludingUnhosted(ctx context.Context, name, origin string) (string, error) {
+	return r.GetDIDByNameAndOrigin(ctx, name, origin)
+}
+
 func (f *fakeCommunityRepo) Update(_ context.Context, community *communities.Community) (*communities.Community, error) {
 	f.record("Update", community.DID)
 	if f.err != nil {

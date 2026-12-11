@@ -54,6 +54,10 @@ type pdsClientConfig struct {
 	// WithCreationLimitExemption). Only the service constructors read them.
 	creationLimitExemption InstanceAdminChecker
 	creationLimits         CreationLimits
+
+	// serverRecordLogin opens the server account's repo for the hosting
+	// record (WithServerRecordLogin). Only the service constructors read it.
+	serverRecordLogin ServerRecordLogin
 }
 
 // PDSClientOption configures the HTTP client this package's xrpc calls go

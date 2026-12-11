@@ -422,6 +422,54 @@ func TestWellKnownHosts_RequiresThePrivateHostHatch(t *testing.T) {
 	})
 }
 
+// TestDIDWebHosts_RequiresThePrivateHostHatch is the same gate for
+// WithDIDWebHosts, which redirects did:web document fetches to an operator-named
+// host exactly as WithWellKnownHosts redirects handle verification, and so needs
+// the same declaration. Both cached and uncached constructors, because each
+// takes a hand-built Config that never passes through DefaultConfig's check.
+func TestDIDWebHosts_RequiresThePrivateHostHatch(t *testing.T) {
+	t.Parallel()
+
+	hosts := map[string]string{"coves.social": "127.0.0.1:1"}
+
+	t.Run("through DefaultConfig", func(t *testing.T) {
+		t.Parallel()
+		assert.Panics(t, func() { DefaultConfig(WithDIDWebHosts(hosts)) },
+			"a resolver was built that redirects did:web resolution to an operator-named host, with "+
+				"nobody having declared it points at their own machine. Production reaches this "+
+				"constructor through PrivateHostOptions(false), which returns NO options")
+	})
+
+	t.Run("through NewResolver", func(t *testing.T) {
+		t.Parallel()
+		assert.Panics(t, func() {
+			config := Config{PLCURL: "http://plc.invalid:3002"}
+			WithDIDWebHosts(hosts)(&config)
+			NewResolver(nil, config)
+		}, "the option was applied to a hand-built Config, which never passes through DefaultConfig's "+
+			"check — NewResolver must make the same refusal or the gate has a way around it")
+	})
+
+	t.Run("through NewUncachedResolver", func(t *testing.T) {
+		t.Parallel()
+		assert.Panics(t, func() {
+			config := Config{PLCURL: "http://plc.invalid:3002"}
+			WithDIDWebHosts(hosts)(&config)
+			NewUncachedResolver(config)
+		}, "the option was applied to a hand-built Config, which never passes through DefaultConfig's "+
+			"check — NewUncachedResolver must make the same refusal or the gate has a way around it")
+	})
+
+	t.Run("together with the hatch it is accepted", func(t *testing.T) {
+		t.Parallel()
+		assert.NotPanics(t, func() {
+			config := DefaultConfig(WithPrivateHostsAllowed(), WithDIDWebHosts(hosts))
+			NewResolver(nil, config)
+			NewUncachedResolver(config)
+		}, "the legitimate combination must build through both constructors, or the gate has swallowed the feature")
+	})
+}
+
 // TestWellKnownHosts_SkipsDNSForMappedSuffixes is the hermeticity requirement,
 // and it is not merely an optimisation.
 //

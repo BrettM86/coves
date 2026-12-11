@@ -166,6 +166,7 @@ func run() error {
 	}
 	startRoleRecordDeleteSweepJob(backgroundCtx, &backgroundWG, app.roleRecordDeleteQueue, roleRecordDeleteSweepInterval)
 	startCommunityIntentSweepJob(backgroundCtx, &backgroundWG, app.communityActionService, communityIntentSweepInterval)
+	startCommunityHostingRecordJob(backgroundCtx, &backgroundWG, app.communityHostingRecordSync)
 
 	// Nil when the driver is disabled, and passed as a typed nil would be a
 	// non-nil interface — so the guard is here rather than inside the job.
