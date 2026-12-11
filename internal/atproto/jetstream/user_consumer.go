@@ -653,14 +653,25 @@ func classifyFreshProfileResolveError(did, step string, err error) error {
 	return fmt.Errorf("%w: %s %s: %w", ErrUnresolvedReference, step, did, err)
 }
 
-// handleUnderPDSRegistrableDomain reports whether handle and the PDS host share
-// a registrable domain (eTLD+1), the same comparison verifyHostedByClaim makes.
+// handleUnderPDSRegistrableDomain reports whether handle sits in the PDS host's
+// zone: the same registrable domain (eTLD+1) for a dotted host, or under the
+// host itself for a one-label host (a local test bridge such as http://tidepool,
+// which has no registrable domain under the public suffix list). It checks the
+// zone only: callers must first gate pdsURL with BridgeTrust.TrustsPDS.
 func handleUnderPDSRegistrableDomain(handle, pdsURL string) bool {
 	parsed, err := url.Parse(pdsURL)
 	if err != nil || parsed.Hostname() == "" {
 		return false
 	}
-	pdsDomain := extractDomainFromHandle(strings.ToLower(parsed.Hostname()))
+	pdsHost := strings.ToLower(parsed.Hostname())
+	if !strings.Contains(pdsHost, ".") {
+		if strings.Contains(pdsHost, ":") { // IPv6 literal: no zone
+			return false
+		}
+		label, ok := strings.CutSuffix(strings.ToLower(handle), "."+pdsHost)
+		return ok && label != "" && !strings.HasPrefix(label, ".") && !strings.HasSuffix(label, ".")
+	}
+	pdsDomain := extractDomainFromHandle(pdsHost)
 	handleDomain := extractDomainFromHandle(strings.ToLower(handle))
 	return pdsDomain != "" && handleDomain == pdsDomain
 }

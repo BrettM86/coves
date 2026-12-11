@@ -179,6 +179,18 @@ func TestHandleUnderPDSRegistrableDomain(t *testing.T) {
 		{"sibling under the same public suffix", "alice.other.io", "https://tdpl.io", false},
 		{"unparseable PDS URL", "alice.tdpl.io", "://", false},
 		{"empty handle", "", "https://tdpl.io", false},
+		// A one-label bridge host (Tidepool's e2e stack runs the bridge at
+		// http://tidepool) has no public-suffix registrable domain; the host
+		// itself is the zone, so only handles under it match.
+		{"handle under a one-label bridge host", "selfhosted.lemmy.tidepool", "http://tidepool", true},
+		{"handle under a one-label bridge host with a port", "alice.ap.tidepool", "http://tidepool:8080", true},
+		{"the one-label host itself is not a handle under it", "tidepool", "http://tidepool", false},
+		{"handle outside a one-label bridge host", "alice.lemmy.other", "http://tidepool", false},
+		{"one-label host used as a label of another domain", "alice.tidepool.evil.example", "http://tidepool", false},
+		{"one-label host as a suffix of another label", "alice.nottidepool", "http://tidepool", false},
+		{"empty label before a one-label host", ".tidepool", "http://tidepool", false},
+		{"empty inner label before a one-label host", "alice..tidepool", "http://tidepool", false},
+		{"IPv6 literal PDS host has no zone", "alice.::1", "http://[::1]:8080", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := handleUnderPDSRegistrableDomain(tc.handle, tc.pdsURL); got != tc.want {
