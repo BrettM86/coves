@@ -2,8 +2,12 @@
 
 ## Layering
 
-Data flows client → PDS → Jetstream → AppView → PostgreSQL. The AppView only
-indexes; it never writes CAR files or touches PDS internals.
+Clients talk to the AppView over XRPC with a sealed session token. On writes,
+the AppView forwards authenticated requests to the user's or community's PDS via
+PDS APIs (`com.atproto.repo.*`); external clients and bridges can also write
+records directly to a PDS. Jetstream streams commits back to the AppView, which
+indexes them into PostgreSQL. The AppView never writes CAR files or touches PDS
+internals.
 
 Each domain has one package under `internal/core/<domain>` holding its models,
 service and repository interfaces. Handlers in `internal/api/handlers/<domain>`
@@ -20,33 +24,38 @@ not generated Go types; see [LEXICON_PUBLISHING.md](LEXICON_PUBLISHING.md).
 |---|---|
 | `main.go` | `run()` orchestration, serve loop, graceful shutdown |
 | `wiring.go` | Builds repositories, services and middleware in dependency order |
-| `*_wiring.go` | CDN purge, image proxy and moderation admin wiring |
+| `*_wiring.go` | Subsystem wiring (CDN purge, classifier, community actions/writes/signals, image proxy, labels, moderation, role deletes) |
 | `routes.go` | Router construction and route registration |
 | `consumers.go` | Jetstream consumers, feed topology, dead letter redriver |
-| `database.go` | Migrations, the application pool, the session coordination pool |
+| `database.go` | Migrations, the application pool, and the three advisory-lock pools |
 | `httpserver.go` | HTTP listener with every timeout set |
 | `jobs.go`, `*_job.go` | Background ticker jobs |
 | `health.go` | Liveness and consumer health handlers |
-| `pds.go` | Instance PDS login at startup |
+| `feed_records.go` | Instance PDS login at startup to sync built-in feed generator records |
 
-`database.go` opens two pools. The application pool carries a
+`database.go` opens four pools. The application pool carries a
 `statement_timeout`; migrations run on their own connection without it,
-because an index build or backfill may legitimately run long. The session
-coordination pool is small and dedicated: each authenticated PDS write holds
-one of its connections under a per-session advisory lock for the whole PDS
-round trip, so slow PDS writes cannot starve feed queries. Before goose runs,
-startup re-encrypts any legacy database-held credentials with the application
-cipher (see [CREDENTIAL_ENCRYPTION.md](CREDENTIAL_ENCRYPTION.md)).
+because an index build or backfill may legitimately run long. Three small
+dedicated pools isolate advisory-lock waiters from the application pool so they
+cannot starve feed queries or the writes that release the locks: session
+coordination (per-session advisory locks held across PDS round trips), community
+actions (roster and account locks), and identity refresh locks (per-DID locks
+for handle refreshes). Before goose runs, startup re-encrypts any legacy
+database-held credentials with the application cipher (see
+[CREDENTIAL_ENCRYPTION.md](CREDENTIAL_ENCRYPTION.md)).
 
-Background jobs go through `runTicker` in `jobs.go`: OAuth cleanup, bridged
-vote poll, acceptance queue, aggregator token refresh, Discover Hot cleanup,
-moderation idempotency sweep, CDN purge sweep, blocked-media purge and
-notification retention. It runs one cycle immediately at startup, gives each
-cycle a context deadline equal to its interval, and recovers panics per cycle,
-so a panicking cycle loses a tick instead of killing the job. The deadline is
-cooperative: `runGuarded` calls the work synchronously, so a callback that
-ignores its context blocks later cycles and shutdown. Every job and its
-dependencies must honour the context. Use it for any new job.
+Background jobs go through `runTicker` (or `runTickerWithTimeout` when a cycle
+can outlast its interval) in `jobs.go`: OAuth cleanup, bridged vote poll,
+acceptance queue, aggregator token refresh, account status recheck, Discover Hot
+cleanup, seen-posts retention, moderation idempotency sweep, CDN purge sweep,
+blocked-media purge, notification retention, content classification and
+maintenance/alert sweeps, and community intent/record/signal/role-delete sweeps.
+Each job runs one cycle immediately at startup, gives each cycle a context
+deadline, and recovers panics per cycle, so a panicking cycle loses a tick
+instead of killing the job. The deadline is cooperative: `runGuarded` calls the
+work synchronously, so a callback that ignores its context blocks later cycles
+and shutdown. Every job and its dependencies must honour the context. Use it for
+any new job.
 
 `/health` and `/xrpc/_health` are pure liveness checks and the container
 healthcheck target, so a Jetstream outage does not restart-loop the AppView.

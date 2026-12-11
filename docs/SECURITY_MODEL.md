@@ -24,11 +24,11 @@ The callback claims the binding once, atomically, before it exchanges the code o
 
 Failures redirect to `/login?error=<code>&redirect=<saved path>`. An invalid, expired or unrelated binding is `invalid_request`; storage and configuration failures are `server_error`. Error codes are clamped to a known set. Unrelated callbacks use `/` as the retry destination and do not clear another pending login's cookie.
 
-Mobile uses `/oauth/mobile/login`. Its redirect URIs are matched exactly against `BuildAllowedRedirectURIs`, and a rejected mobile callback cannot fall back to creating a web session. Keep the local browser origin on `127.0.0.1`: mixing it with `localhost` splits the host-only cookies.
+Mobile uses `/oauth/mobile/login` with a PKCE-style one-time-code exchange redeemed at `POST /oauth/mobile/token` (legacy token-in-URL delivery remains only when no challenge is sent). Its redirect URIs are matched exactly against `BuildAllowedRedirectURIs`, and a rejected mobile callback cannot fall back to creating a web session. Keep the local browser origin on `127.0.0.1`: mixing it with `localhost` splits the host-only cookies.
 
 ## Write path
 
-Every route that writes as a user sits behind `RequireAuth`. The unauthenticated POST routes are deliberate: `social.coves.actor.signup`, `social.coves.actor.createAccount`, `social.coves.aggregator.register`, `/oauth/logout` and `/oauth/refresh`. The web `POST /delete-account` form runs behind `OptionalAuth` and deletes only with a live server-side session, the CSRF token bound to that session and an `Origin` header matching the public URL (a missing `Origin` is refused); without a live session it clears the cookie and redirects. `internal/api/routes/registration_test.go` enforces the auth kind and rate budget of each route in both directions, and `caddy_allowlist_test.go` pins the Caddy `@appview` allowlist against the router. A new non-XRPC route must join that allowlist.
+Every route that writes as a user sits behind `RequireAuth`. The unauthenticated POST routes are deliberate: `social.coves.actor.signup`, `social.coves.actor.createAccount`, `social.coves.actor.requestSignupEmailCode`, `social.coves.aggregator.register`, `/oauth/logout`, `/oauth/refresh` and `/oauth/mobile/token`. The web `POST /delete-account` form runs behind `OptionalAuth` and deletes only with a live server-side session, the CSRF token bound to that session and an `Origin` header matching the public URL (a missing `Origin` is refused); without a live session it clears the cookie and redirects. `internal/api/routes/registration_test.go` enforces the auth kind and rate budget of each route in both directions, and `caddy_allowlist_test.go` pins the Caddy `@appview` allowlist against the router. A new non-XRPC route must join that allowlist.
 
 The acting DID always comes from the request context. Handlers reject a body that carries `authorDid`, `createdByDid` or `hostedByDid`. The `repo` in every PDS write is the session DID. Update and delete authorize the URI authority against the session DID before any fetch.
 
@@ -98,9 +98,9 @@ The federation boundary follows. An instance that hosts communities needs per-ha
 
 ## Accepted risks
 
-- The AppView holds `PDS_ADMIN_PASSWORD` so it can mint invite codes.
+- The AppView holds `PDS_ADMIN_PASSWORD` so it can mint invite codes and create communities on PDS-reserved or >18-character handles on the derived PDS image.
 - The frontend trusts `X-Real-IP` from any peer (`ADDRESS_HEADER=x-real-ip`). Caddy overwrites the header with `{remote_host}` on every route to the frontend and the AppView, and the frontend publishes no port, so the trust boundary is membership of `coves-prod-network`. That is accepted, not enforced. See [PRODUCTION_DEPLOY.md](PRODUCTION_DEPLOY.md).
 - The rate limiter keys on `X-Real-IP` for the same reason.
-- The chi `Logger` in `cmd/server/routes.go` logs full request URIs, including the OAuth `code` and `state` and the sealed token on `/app/oauth/callback?token=…`. Treat AppView logs as secret until those query strings are dropped (backlog `2026-09-04-oauth-tokens-and-codes-in-access-logs`).
+- The chi `Logger` in `cmd/server/routes.go` logs full request URIs, including OAuth `code` and `state` query strings on `/oauth/callback`. Treat AppView logs as secret until those query strings are dropped (backlog `2026-09-04-oauth-tokens-and-codes-in-access-logs`).
 - `/oauth/refresh` has no absolute session lifetime: a mobile session that never logs out can reseal its token indefinitely. Logout (Bearer or cookie) deletes the row and revokes its tokens (backlog `2026-09-04-mobile-session-unrevocable-refresh-forever`, criterion 2).
 - `static/.well-known/did.json` must keep `id` and `alsoKnownAs`, or every local community fails the `hostedBy` check.

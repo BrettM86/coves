@@ -20,9 +20,10 @@ git worktree add ../coves-my-change -b my-change main
 cd ../coves-my-change
 ```
 
-For local services, you'll also need Docker, the `docker-compose` command, and
-`goose` for migrations. See [LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md)
-for the local stack.
+For local services, you'll also need Docker and the `docker-compose` command
+(install `goose` too if you are creating new SQL migrations; applying migrations
+uses `cmd/migrate`). See [LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md) for
+the local stack and [ARCHITECTURE.md](docs/ARCHITECTURE.md) for package layout.
 
 ## Tests
 
@@ -37,7 +38,7 @@ behavior that needs the full running system.
 | `make lint` | Formatting checks and the pinned Go linter |
 | `make test-integration` | Integration tests using local services |
 | `make test-e2e` | Pipeline tests in an isolated Docker stack |
-| `make ci` | The required merge gate, including all three test tiers |
+| `make ci` | The required merge gate: lint, audits, and all three test tiers in an isolated stack |
 
 The integration target starts the test database and uses `.env.dev`. Some
 packages also need the local PDS started by `make dev-up`. Missing services and
@@ -56,11 +57,7 @@ for prerequisites and the separate, opt-in live tests.
 - Update schemas, tests, and documentation when changing an API.
 - Add new environment variables to [the test clear list](internal/config/testing.go).
 
-For lexicon changes, run:
-
-```sh
-go run ./cmd/validate-lexicon
-```
+For lexicon changes, run `make validate-lexicon` (or `go run ./cmd/validate-lexicon`).
 
 The [fixture guide](tests/lexicon-test-data/README.md) and
 [fixture harness](tests/lexicon_fixtures_test.go) explain how to add examples.

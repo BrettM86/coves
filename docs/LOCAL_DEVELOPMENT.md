@@ -21,7 +21,7 @@ The dev stack runs in Docker from `docker-compose.dev.yml` with settings from `.
 
 ## Running
 
-`make dev-up` starts Postgres, the PLC directory and its Postgres, the PDS and Jetstream. `make run` runs `make db-migrate` and then `scripts/dev-run.sh`, which sources `.env.dev` and runs `go run -tags dev ./cmd/server`. The server also applies migrations itself at startup.
+`make dev-up` starts Postgres, the PLC directory and its Postgres, Mailpit, the PDS and Jetstream. `make run` runs `make db-migrate` and then `scripts/dev-run.sh`, which sources `.env.dev` and runs `go run -tags dev,nodynamic ./cmd/server`. The server also applies migrations itself at startup.
 
 The `dev` build tag compiles in the localhost OAuth resolvers (`internal/atproto/oauth/dev_resolver.go`, `dev_auth_resolver.go`). Without it the server falls back to stubs and OAuth against the local HTTP PDS does not work. Do not start the dev AppView with plain `go run ./cmd/server`.
 
@@ -35,7 +35,7 @@ The AppView sends the sign-up form's 6-digit code (`social.coves.actor.requestSi
 
 ## Web frontend
 
-`make run-web` runs migrations, starts the frontend's Vite server from `../coves-frontend` (override with `COVES_FRONTEND_DIR`) on 5173, and runs the AppView on 8081 with `APPVIEW_PUBLIC_URL=http://127.0.0.1:8080`. Start the proxy separately with `make web-proxy` (or `web-proxy-bg`). `Caddyfile.dev` sends `/oauth/*`, `/xrpc/*`, `/oauth-client-metadata.json`, `/img/*` and `/api/me` to the AppView and everything else to Vite, so the browser sees one origin.
+`make run-web` runs migrations, starts the frontend's Vite server from `../coves-frontend` (override with `COVES_FRONTEND_DIR`) on 5173, and runs the AppView on 8081 with `APPVIEW_PUBLIC_URL=http://127.0.0.1:8080`. Start the proxy separately with `make web-proxy` (or `web-proxy-bg`). `Caddyfile.dev` sends `/oauth/*`, `/xrpc/*`, `/m/*`, `/oauth-client-metadata.json`, `/img/*` and `/api/me` to the AppView and everything else to Vite, so the browser sees one origin.
 
 Open the app at `http://127.0.0.1:8080`, not `localhost`. The PDS rejects `localhost` in an OAuth `redirect_uri` (RFC 8252), and the session and OAuth binding cookies are host-only, so mixing the two names splits them and login fails. The same rule applies to `make run`, where `APPVIEW_PUBLIC_URL` is `http://127.0.0.1:8081`.
 

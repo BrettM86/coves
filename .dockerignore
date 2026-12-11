@@ -15,7 +15,6 @@
 backups/
 cache/
 .claude/
-.beads/
 
 # Build outputs, including the ones the Makefile drops at the repo root.
 server

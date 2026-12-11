@@ -427,7 +427,7 @@ mobile-full-setup: mobile-setup ## Full mobile setup: setup ports
 	@echo "$(GREEN)═══════════════════════════════════════════════════════════$(RESET)"
 	@echo ""
 	@echo "$(CYAN)Run the Flutter app with:$(RESET)"
-	@echo "  $(YELLOW)cd /home/bretton/Code/coves-mobile$(RESET)"
+	@echo "  $(YELLOW)cd ../coves-mobile$(RESET)"
 	@echo "  $(YELLOW)flutter run --dart-define=ENVIRONMENT=local$(RESET)"
 	@echo ""
 

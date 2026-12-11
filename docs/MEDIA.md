@@ -67,7 +67,7 @@ Edge copies stored under the old `public, max-age=31536000, immutable` header ke
 
 With purge on, `IMAGE_PROXY_BASE_URL` and `IMAGE_PROXY_CDN_URL` must be served through the purged zone with the Host header unchanged. Nothing checks this at startup, and a shared cache the purge cannot reach keeps a removed image for up to a year.
 
-An illegal-content (every-owner) block can only name the owners whose copies are in this instance's disk cache. That cache expires entries after `IMAGE_PROXY_CACHE_TTL_DAYS` (default 30) and evicts least-recently-read first above `IMAGE_PROXY_CACHE_MAX_GB`, while the edge may keep a URL for a year. An owner whose copy left the disk cache, failed to write to it, or was cached through another AppView is not purged. Settle this before enabling purge in production; the planned fix, a durable blob reference index, is in [plans/IMAGE_UPLOADS.md](plans/IMAGE_UPLOADS.md).
+An illegal-content (every-owner) block purges owners found in this instance's disk cache and every distinct owner (active or inactive) recorded in the `blob_references` index (`ListBlobOwners`). The proxy also refuses to serve any `(ownerDID, cid)` pair without an active `blob_references` row (see [IMAGE_URL_CONTRACT.md](IMAGE_URL_CONTRACT.md)). An owner whose copy was cached through another AppView without being indexed here still cannot be named by this instance's purge.
 
 After enabling purge in production, check it by hand. Warm an image through the edge, remove its subject, and confirm the edge returns 404 for that URL. The same URL requested with an `Origin:` header must show only `public, max-age=86400`, and `http://img.coves.social/img/…` must redirect to https without serving the image.
 

@@ -19,9 +19,10 @@ Start with the [project README](../README.md) and [CONTRIBUTING.md](../CONTRIBUT
 - [COMMUNITIES.md](COMMUNITIES.md): community accounts, handles, and credentials.
 - [BRIDGED_IDENTITY.md](BRIDGED_IDENTITY.md): identity-event handle refresh, the per-DID lock, the handle sweep, origin fields, and `name@host` lookup for bridged accounts.
 - [AGGREGATORS.md](AGGREGATORS.md): how aggregators register, get authorized, and post.
-- [MODERATION.md](MODERATION.md): server-admin removal, NSFW labels, and the modlog.
-- [NOTIFICATIONS.md](NOTIFICATIONS.md): in-app notifications, upvote groups, seen state, and retention.
-- [MEDIA.md](MEDIA.md): the image proxy, CSAM scanning, caching, and purges.
+- [MODERATION.md](MODERATION.md): community and server-admin moderation, NSFW labels, appeals, classification, and the modlog.
+- [NOTIFICATIONS.md](NOTIFICATIONS.md): in-app notifications, upvote groups, moderation outcomes, seen state, and retention.
+- [MEDIA.md](MEDIA.md): the image proxy, CSAM scanning, caching, default avatars, and purges.
+- [IMAGE_URL_CONTRACT.md](IMAGE_URL_CONTRACT.md): proxy URL shapes, presets, reference gating, and federation delivery stability.
 
 ## Security
 
@@ -34,6 +35,7 @@ Start with the [project README](../README.md) and [CONTRIBUTING.md](../CONTRIBUT
 
 - [PRODUCTION_DEPLOY.md](PRODUCTION_DEPLOY.md): Compose projects, Caddy routing, and the frontend deploy.
 - [PRODUCTION_BACKUPS.md](PRODUCTION_BACKUPS.md): backup timers and restore.
+- [PRODUCTION_HOST_MAINTENANCE.md](PRODUCTION_HOST_MAINTENANCE.md): unattended upgrades, monthly Docker upgrades, and host reboots.
 - Aggregators: [Kagi News](../aggregators/kagi-news/README.md), [Bluesky Topics](../aggregators/bluesky-topics/README.md), [account and API-key setup](../scripts/aggregator-setup/README.md).
 
 ## Plans

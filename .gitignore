@@ -67,14 +67,16 @@ Thumbs.db
 /PRD.md
 /CLAUDE.md
 
+# Local-only security audits and production capacity reports (contain findings / host details)
+docs/SECURITY_REVIEW_*.md
+docs/PRODUCTION_CAPACITY_*.md
+
 # Per-machine Claude Code agent memory (local review-agent state, not shared config)
 .claude/agent-memory/
 
 # Per-machine Codex configuration and runtime state
 .codex/
 
-# Beads issue tracker (local runtime state)
-.beads/
 scripts/.env.lexicon
 
 # Artifacts from `make ci`: the raw go test -json stream, the machine-readable
