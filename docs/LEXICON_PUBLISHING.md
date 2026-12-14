@@ -271,6 +271,11 @@ community hosting record `community/hosting.json`, which the server writes into
 its own repo, one per hosted community, keyed by the community DID
 (`docs/PRD_COMMUNITY_HOSTING_RECORD.md`).
 
+Also held back, under the same test, until its publish is decided: the
+community bridged stats record `community/bridgedStats.json`, which a bridge writes into a
+bridged community's repo, key `self` (Tidepool's `docs/PRD_COMMUNITY_STATS.md`,
+not yet committed in Tidepool).
+
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.
 `community/rules.json` shares the

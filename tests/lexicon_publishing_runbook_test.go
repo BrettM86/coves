@@ -146,6 +146,7 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 		"community/appealContentLabel.json",
 		"community/denyAppeal.json",
 		"community/hosting.json",
+		"community/bridgedStats.json",
 		"actor/checkHandleAvailability.json",
 		"actor/requestEmailVerification.json",
 		"actor/confirmEmailVerification.json",

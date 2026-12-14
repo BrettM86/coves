@@ -122,6 +122,19 @@ var invalidFixtureExpectedErrors = map[string]string{
 	"hosting-invalid-missing-community.json": "required field missing: community",
 	"hosting-invalid-missing-createdAt.json": "required field missing: createdAt",
 	"hosting-invalid-community-not-did.json": "DID syntax didn't validate via regex",
+	// Community bridged stats record (social.coves.community.bridgedStats).
+	"bridgedStats-invalid-missing-subscribers.json":        "required field missing: subscribers",
+	"bridgedStats-invalid-missing-asOf.json":               "required field missing: asOf",
+	"bridgedStats-invalid-asOf-not-datetime.json":          "Datetime could not be parsed, even leniently",
+	"bridgedStats-invalid-subscribers-negative.json":       "integer val outside specified range: -1",
+	"bridgedStats-invalid-subscribers-not-integer.json":    "expected an integer",
+	"bridgedStats-invalid-subscribers-too-large.json":      "integer val outside specified range: 100000001",
+	"bridgedStats-invalid-posts-negative.json":             "integer val outside specified range: -1",
+	"bridgedStats-invalid-posts-too-large.json":            "integer val outside specified range: 100000001",
+	"bridgedStats-invalid-comments-negative.json":          "integer val outside specified range: -1",
+	"bridgedStats-invalid-comments-too-large.json":         "integer val outside specified range: 100000001",
+	"bridgedStats-invalid-activeUsersMonth-negative.json":  "integer val outside specified range: -1",
+	"bridgedStats-invalid-activeUsersMonth-too-large.json": "integer val outside specified range: 100000001",
 	// Community roster procedures (resignModerator and removeModerator).
 	"remove-moderator-input-invalid-missing-subject.json":   "required field missing: subject",
 	"resign-moderator-input-invalid-missing-community.json": "required field missing: community",
@@ -459,6 +472,14 @@ func TestLexiconRecordShapes(t *testing.T) {
 
 		requireStrongRefSubject(t, record)
 		requireDatetimeCreatedAt(t, record)
+	})
+
+	t.Run("social.coves.community.bridgedStats", func(t *testing.T) {
+		record := resolveRecordSchema(t, catalog, "social.coves.community.bridgedStats")
+
+		assert.Equal(t, "literal:self", record.Key, "a community has one stats record")
+		assert.ElementsMatch(t, []string{"subscribers", "asOf"}, record.Record.Required,
+			"stats required fields")
 	})
 
 	t.Run("social.coves.community.removal", func(t *testing.T) {
