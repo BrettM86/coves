@@ -51,14 +51,20 @@ The authoritative reference is `coves-frontend/docs/ENVIRONMENT.md`. These value
 
 Deploy with Compose directly from `/opt/coves`. Compose reads `/opt/coves/.env` (not in the repository) for `${VAR}` interpolation, and a value there overrides the `${VAR:-default}` defaults in the compose file. After bumping a pin in the compose file, check that `.env` does not still set the variable, or the bump does nothing. The server identity variables were renamed: `SERVER_HANDLE`, `SERVER_REPO_PASSWORD`, `SERVER_DID`, `SERVER_DOMAIN` and `SERVER_ATPROTO_PUBLIC_KEY` replace `PDS_INSTANCE_HANDLE`, `PDS_INSTANCE_PASSWORD`, `INSTANCE_DID`, `INSTANCE_DOMAIN` and `INSTANCE_ATPROTO_PUBLIC_KEY`. The old names still work as a deprecated fallback. An old name set alone logs a warning naming it and its replacement; an old name set to the same value as its replacement is silent; an old name with a different value logs a warning and is ignored. The `INSTANCE_*` and `PDS_INSTANCE_*` lines in `docker-compose.prod.yml` exist only so a rollback to a pre-rename image still works, and can be dropped once that rollback is no longer needed. Do not shell-source `.env`: some values (for example `OTEL_EXPORTER_OTLP_HEADERS`) are unquoted and contain spaces, which Compose accepts and bash does not.
 
-To deploy the AppView, tag the image with the commit so `docker ps` shows what is running (`.env` sets `VERSION=latest`, and an exported value beats it):
+To deploy the AppView, run the deploy script from the checkout after pulling:
 
 ```sh
 cd /opt/coves
-export VERSION=$(git rev-parse --short HEAD)
-docker compose -f docker-compose.prod.yml build appview
-docker compose -f docker-compose.prod.yml up -d --no-deps appview
+./scripts/deploy-appview.sh
 ```
+
+It builds `coves/appview:<short commit>`, records `VERSION=<short commit>` in `/opt/coves/.env`, recreates only the `appview` container with `--no-deps`, and waits for it to report healthy on that image. The image line in `docker-compose.prod.yml` is `coves/appview:${VERSION:?}` with no default, and `.env` is where Compose finds the value, so every later Compose command in this project (an `up` after an env edit, a Caddy recreate) resolves to the image that is deployed. Do not export `VERSION` by hand and do not keep a `coves/appview:latest` tag on the host: a floating fallback tag lets a bare `up` start an old image against the live database.
+
+The first run of the script on a host replaces an existing `VERSION=latest` line; after it, remove the floating tag with `docker image rm coves/appview:latest` (the guard accepts any non-empty value, `latest` included, so the tag must not exist).
+
+To go back to an image that is still on the host, run `./scripts/deploy-appview.sh --rollback <tag>`; it records that tag in `.env` the same way.
+
+The AppView also refuses to start when the database has an applied migration newer than any migration in its image. A rollback across a migration therefore needs `DATABASE_SCHEMA_ACCEPT_NEWER=<database schema version>` in `.env` (the refusal in `docker logs coves-prod-appview` names the number). Only that exact number is accepted. Remove the line once the image and the database match again. Only use it when the newer migrations are additive and carry no removal, erasure, moderation or visibility state, because the older code ignores what they added. Images built before this check existed (before 2026-12-14) start against any schema without refusing and ignore the variable, so establish compatibility yourself before rolling back to one of those.
 
 Until the Caddy `rate_limit` block (below, under PDS email) has shipped, a `git pull` that brings it in must be followed by its Caddy rebuild and recreate in the same session, even for an AppView-only deploy.
 
@@ -159,11 +165,10 @@ The deploy that bumps the image proxy's `renderVersion` to `r3` serves WebP (unl
 
 ```sh
 cd /opt/coves
-export VERSION=$(git rev-parse --short HEAD)
-docker compose -f docker-compose.prod.yml build appview
+VERSION=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml build appview   # pre-build only, to keep the stop window short
 docker compose -f docker-compose.prod.yml stop appview
 docker run --rm -v coves-prod-imageproxy-cache:/cache alpine find /cache -mindepth 1 -delete
-docker compose -f docker-compose.prod.yml up -d --no-deps appview
+./scripts/deploy-appview.sh   # the build is cached; records VERSION in .env and starts the new image
 ```
 
 Then run Purge Everything on the `coves.social` zone in Cloudflare; only `img.coves.social` is proxied, so this drops only cached images (see [MEDIA.md](MEDIA.md#edge-purge)). Images are served with `public, max-age=86400` (and `s-maxage=31536000` on purgeable URLs when CDN purge is configured), so without the purge edges keep the old renders for up to a day, or a year for those URLs. Browsers holding an `r2` ETag fetch the new render on their next revalidation.
@@ -275,7 +280,7 @@ The classifier policy (the questions and their wording) is private. Production k
 
 1. Copy the policy JSON to `/opt/coves-private/classifier-policy/policy.json`. The directory must be traversable and the file readable by UID 1000, the AppView container user (for example `chown -R 1000:1000 /opt/coves-private/classifier-policy`, directory `0750`, file `0640`).
 2. Give any changed wording a new `version`. Results record the version they were scored under, and the stale-evaluation sweep moves waiting jobs to the new one.
-3. Restart the AppView in place with `docker compose -f docker-compose.prod.yml restart appview`. Restart, not `up`: `up` without `VERSION` exported would recreate the container from the `latest` image. The directory mount shows the replaced file to the running container, so no recreate is needed.
+3. Restart the AppView in place with `docker compose -f docker-compose.prod.yml restart appview`. The directory mount shows the replaced file to the running container, so no recreate is needed.
 
 Install the file before deploying a build that mounts it. The private source copy is kept outside the public repository.
 

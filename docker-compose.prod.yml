@@ -68,9 +68,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    # Export VERSION=$(git rev-parse --short HEAD) before building so the image
-    # tag on the box says exactly which commit is running (docs/PRODUCTION_DEPLOY.md).
-    image: coves/appview:${VERSION:-latest}
+    # VERSION is the commit the image was built from. scripts/deploy-appview.sh
+    # records it in .env on every deploy, so any Compose command resolves to the
+    # deployed image. There is no default on purpose: a floating fallback tag
+    # lets a bare `up` start an old image against the live database
+    # (docs/PRODUCTION_DEPLOY.md).
+    image: coves/appview:${VERSION:?VERSION is not set. It must name the deployed AppView image tag - see docs/PRODUCTION_DEPLOY.md}
     container_name: coves-prod-appview
     logging: *journald-logging
     restart: unless-stopped
@@ -79,6 +82,10 @@ services:
     environment:
       # Database
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      # Rollback escape hatch: lets an image older than the database schema
+      # start, only when it equals the database's schema version exactly
+      # (docs/PRODUCTION_DEPLOY.md). Normally unset.
+      DATABASE_SCHEMA_ACCEPT_NEWER: ${DATABASE_SCHEMA_ACCEPT_NEWER:-}
 
       # Server identity. The INSTANCE_* lines (here and the #atproto key below)
       # are deprecated duplicates of the SERVER_* lines, kept so a rollback to a

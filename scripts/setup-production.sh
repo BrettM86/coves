@@ -60,6 +60,12 @@ fi
 # If you need host-accessible logs, uncomment and run as root:
 # mkdir -p /var/log/caddy && chown 1000:1000 /var/log/caddy
 
+# docker-compose.prod.yml names the AppView image coves/appview:${VERSION} with
+# no default, and Compose interpolates the whole file for every command, so the
+# tag must be set before the first one. It is always this checkout's commit.
+VERSION="$(git rev-parse --short HEAD)" || error "Cannot read the git commit to tag the AppView image with"
+export VERSION
+
 # Pull the digest-pinned external images (see docker-compose.prod.yml)
 log "Pulling Docker images..."
 docker compose -f docker-compose.prod.yml pull postgres
@@ -71,7 +77,6 @@ docker compose -f docker-compose.prod.yml pull postgres
 # up to 63 characters, admin updateAccountHandle takes 63, everything else is
 # stock apart from the 24-character handle cap; see the Dockerfile header)
 log "Building AppView, Caddy and PDS..."
-export VERSION="${VERSION:-$(git rev-parse --short HEAD 2>/dev/null || echo latest)}"
 docker compose -f docker-compose.prod.yml build appview caddy pds
 
 # Start services
@@ -105,6 +110,10 @@ log "  2. Run ./scripts/generate-did-keys.sh to create DID keys"
 log "  3. Test health endpoints:"
 log "     curl https://coves.social/xrpc/_health"
 log "     curl https://coves.me/xrpc/_health"
+log ""
+log "The AppView runs as coves/appview:$VERSION. Compose reads VERSION from"
+log "$PROJECT_DIR/.env, so that file must contain VERSION=$VERSION before any"
+log "other docker compose command. ./scripts/deploy-appview.sh keeps it current."
 log ""
 log "Useful commands:"
 log "  View logs:     docker compose -f docker-compose.prod.yml logs -f"

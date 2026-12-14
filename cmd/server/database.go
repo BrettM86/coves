@@ -192,7 +192,9 @@ func openIdentityRefreshLockDatabase(ctx context.Context, cfg config.DatabaseCon
 }
 
 // runMigrations applies pending migrations on a short-lived connection that
-// carries no statement timeout. Before goose runs, legacy credentials are
+// carries no statement timeout. It first refuses a database whose schema is
+// newer than this binary (checkDatabaseSchemaNotNewer), before any write.
+// Before goose runs, legacy credentials are
 // resealed with the application cipher because migration 046 refuses to drop
 // their database-held key while any remain. On a fresh database the legacy key
 // table does not exist yet, so the pass is a no-op. Migrations are embedded in the
@@ -226,6 +228,17 @@ func runMigrations(
 		return fmt.Errorf("pinging database for migrations: %w", err)
 	}
 
+	if err := goose.SetDialect("postgres"); err != nil {
+		return fmt.Errorf("setting goose dialect: %w", err)
+	}
+	goose.SetBaseFS(migrations.FS)
+
+	// Refuse before any write: the legacy credential pass and goose both
+	// assume this binary's schema, which is wrong for a newer database.
+	if err := checkDatabaseSchemaNotNewer(ctx, db, cfg.AcceptNewerSchema); err != nil {
+		return err
+	}
+
 	report, err := postgresRepo.ReencryptLegacyCredentials(ctx, db, cipher, keyIsEphemeral)
 	if err != nil {
 		return fmt.Errorf("re-encrypting legacy database credentials: %w", err)
@@ -237,11 +250,6 @@ func runMigrations(
 		)
 	}
 
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("setting goose dialect: %w", err)
-	}
-	goose.SetBaseFS(migrations.FS)
-
 	// "." is the root of the embedded filesystem, which contains only the
 	// migration files themselves.
 	if err := goose.UpContext(ctx, db, "."); err != nil {
@@ -249,5 +257,37 @@ func runMigrations(
 	}
 
 	slog.Info("database migrations applied")
+	return nil
+}
+
+// checkDatabaseSchemaNotNewer returns an error wrapping ErrDatabaseSchemaNewer
+// when the database's highest applied migration is newer than every migration
+// embedded in this binary, unless acceptNewerOverride names that exact
+// database version, in which case it logs a warning and returns nil. goose's
+// base filesystem must already be set to migrations.FS.
+func checkDatabaseSchemaNotNewer(ctx context.Context, db *sql.DB, acceptNewerOverride string) error {
+	databaseVersion, err := highestAppliedDatabaseSchemaVersion(ctx, db)
+	if err != nil {
+		return err
+	}
+	goMigrationVersions, err := registeredGoMigrationVersions()
+	if err != nil {
+		return err
+	}
+	embeddedVersion, err := highestEmbeddedMigrationVersion(migrations.FS, goMigrationVersions)
+	if err != nil {
+		return err
+	}
+
+	overrideAccepted, err := decideDatabaseSchemaCompatibility(databaseVersion, embeddedVersion, acceptNewerOverride)
+	if err != nil {
+		return err
+	}
+	if overrideAccepted {
+		slog.Warn("database schema is newer than this binary; starting because DATABASE_SCHEMA_ACCEPT_NEWER matches the database version",
+			"database_schema_version", databaseVersion,
+			"binary_schema_version", embeddedVersion,
+		)
+	}
 	return nil
 }

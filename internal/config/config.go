@@ -347,6 +347,11 @@ type DatabaseConfig struct {
 	// query is actually cancelled instead of merely being abandoned while it
 	// continues to hold a connection and a backend process. Zero disables it.
 	StatementTimeout time.Duration
+
+	// AcceptNewerSchema is DATABASE_SCHEMA_ACCEPT_NEWER with surrounding
+	// whitespace trimmed and otherwise unparsed; the server compares it with
+	// the database's schema version at startup.
+	AcceptNewerSchema string
 }
 
 // ServerConfig holds the HTTP listener settings.
@@ -986,6 +991,7 @@ func (c *Config) loadDatabase() error {
 		ConnMaxLifetime:                 connMaxLifetime,
 		ConnMaxIdleTime:                 connMaxIdleTime,
 		StatementTimeout:                statementTimeout,
+		AcceptNewerSchema:               lookup("DATABASE_SCHEMA_ACCEPT_NEWER"),
 	}
 	return nil
 }
