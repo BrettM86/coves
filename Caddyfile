@@ -110,6 +110,8 @@ coves.social {
     # Serve .well-known files for DID verification
     handle /.well-known/* {
         header Access-Control-Allow-Origin "*"
+        # The file has no extension; Apple expects it as JSON.
+        header /.well-known/apple-app-site-association Content-Type application/json
         root * /srv
         file_server
     }

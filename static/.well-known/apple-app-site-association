@@ -1,10 +1,23 @@
 {
   "applinks": {
-    "apps": [],
     "details": [
       {
-        "appID": "TEAM_ID.social.coves",
-        "paths": ["/app/oauth/callback"]
+        "appIDs": ["Z4N56CL767.social.coves"],
+        "components": [
+          { "/": "/c/*/settings", "exclude": true },
+          { "/": "/c/*/settings/*", "exclude": true },
+          { "/": "/c/*/rss", "exclude": true },
+          { "/": "/profile/settings", "exclude": true },
+          { "/": "/profile/settings/*", "exclude": true },
+          { "/": "/profile/blocks", "exclude": true },
+          { "/": "/profile/blocks/*", "exclude": true },
+          { "/": "/profile/media", "exclude": true },
+          { "/": "/profile/*/rss", "exclude": true },
+          { "/": "/u/*/rss", "exclude": true },
+          { "/": "/c/*" },
+          { "/": "/profile/*" },
+          { "/": "/u/*" }
+        ]
       }
     ]
   }
