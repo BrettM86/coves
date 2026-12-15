@@ -1318,6 +1318,14 @@ func (s *communityService) SearchCommunities(ctx context.Context, req SearchComm
 		return nil, 0, NewValidationError("query", "search query is required")
 	}
 
+	switch req.Sort {
+	case "":
+		req.Sort = SearchSortRelevance
+	case SearchSortRelevance, SearchSortPopular:
+	default:
+		return nil, 0, NewValidationError("sort", "must be relevance or popular")
+	}
+
 	// Set defaults
 	if req.Limit <= 0 || req.Limit > 100 {
 		req.Limit = 50

@@ -173,3 +173,35 @@ func TestCommunityRemovalHidesPostsFromDiscoverHot(t *testing.T) {
 	assert.Contains(t, afterRestore, seeded.removedPostURI, "a fresh snapshot after restore serves the post again")
 	assert.Contains(t, afterRestore, seeded.livePostURI)
 }
+
+// TestCommunitySearchSortsExcludeRemovedAndUnhosted: a removed community and
+// an unhosted one that match the query and hold the highest subscriber counts
+// (so popular would put them first) are neither results nor counted, under
+// either sort.
+func TestCommunitySearchSortsExcludeRemovedAndUnhosted(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+	ctx := t.Context()
+	didOf := map[string]string{}
+	for _, name := range []string{"birdsremoved", "birdsunhosted", "birdslivea", "birdsliveb"} {
+		did, err := fixtures.Community(ctx, db, name, "owner"+name)
+		require.NoError(t, err)
+		didOf[name] = did
+	}
+	for name, subscribers := range map[string]int{"birdsremoved": 9000, "birdsunhosted": 8000, "birdslivea": 10, "birdsliveb": 20} {
+		_, err := db.ExecContext(ctx, `UPDATE communities SET subscriber_count = $1 WHERE did = $2`, subscribers, didOf[name])
+		require.NoError(t, err)
+	}
+	_, err := db.ExecContext(ctx, `UPDATE communities SET unhosted_at = NOW() WHERE did = $1`, didOf["birdsunhosted"])
+	require.NoError(t, err)
+	communityremovalfixture.New(db).Remove(t, didOf["birdsremoved"])
+
+	repository := postgres.NewCommunityRepository(db, credentialciphertest.Fixed(), postgres.WithAccountRestrictionAuthority(fixtures.InstanceDID()))
+	for _, sort := range []string{"relevance", "popular"} {
+		results, total, err := repository.Search(ctx, communities.SearchCommunitiesRequest{Query: "birds", Sort: sort, Limit: 10})
+		require.NoError(t, err, "sort %q", sort)
+		assert.Equal(t, []string{didOf["birdsliveb"], didOf["birdslivea"]}, communityDIDs(results),
+			"sort %q: only the live communities are results", sort)
+		assert.Equal(t, 2, total, "sort %q: the total counts only the live communities", sort)
+	}
+}

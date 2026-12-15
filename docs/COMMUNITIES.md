@@ -58,6 +58,12 @@ A subscription is a `social.coves.community.subscription` record in the user's r
 
 A `social.coves.community.block` record in the user's repo hides that community from the viewer's aggregate feeds only. The exact surfaces are in [FEEDS.md](FEEDS.md).
 
+## Search
+
+`social.coves.community.search` is written to the access log by path alone, without its query string, because search text is personal data; an unclassified search error is logged by its Go type, not its text.
+
+`sort` is optional: `relevance` (the default) or `popular`; any other value is 400 `InvalidRequest`. `relevance` ranks matches in four tiers (exact name or display name, then a name or display name that starts with the query, then one that contains it, then a description-only match) and orders inside each tier by `subscriber_count` descending, then trigram similarity, then `member_count` descending, then `id`. `popular` orders every match by `subscriber_count` descending, then `member_count` descending, then `id`. `subscriber_count` counts Coves subscriptions only. Matching, the visibility filter, the exclusions and `total` are the same under both sorts. The `cursor` is an offset and is valid only for the same `q` and `sort`.
+
 ## Creation
 
 `COMMUNITY_CREATION` decides who may call `community.create`: `anyone` lets any signed-in account create a community, and `instance-admins` limits it to the instance admins in `MODERATION_ADMINS`. Unset or empty means `instance-admins`, and any other value fails config validation at startup. Under `instance-admins` a caller who is not an admin gets 403 `CommunityCreationRestricted` before the AppView contacts the PDS. The setting gates creation only: ownership transfer and admin owner assignment do not read it. Production sets it explicitly in `/opt/coves/.env`; the CI and dev env files set `anyone`. `community.suggestion.updateStatus` is limited to the same `MODERATION_ADMINS` list (it used to read the old `COMMUNITY_CREATORS` list). The handler rejects a client-supplied `createdByDid` or `hostedByDid`; the service derives both from the session and the instance configuration. When `PDS_ADMIN_PASSWORD` is set, the AppView mints a single-use invite before creating the community's PDS account, so creation works on an invite-required PDS.

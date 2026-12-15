@@ -167,6 +167,8 @@ var invalidFixtureExpectedErrors = map[string]string{
 	"generator-invalid-scopes-wrong-type.json":                            "expected a string",
 	"get-feed-output-invalid-feed-context-not-string.json":                "expected a string",
 	"get-feed-skeleton-output-invalid-missing-post.json":                  "required field missing: post",
+	"search-comments-output-invalid-missing-post.json":                    "required field missing: post",
+	"search-actors-output-invalid-missing-did.json":                       "required field missing: did",
 	"get-comment-skeleton-output-invalid-missing-parent.json":             "required field missing: parent",
 	"describe-feed-generator-output-invalid-missing-did.json":             "required field missing: did",
 	"get-feed-generators-output-invalid-generator-view-missing-kind.json": "required field missing: kind",

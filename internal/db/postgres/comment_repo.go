@@ -986,13 +986,17 @@ func (r *postgresCommentRepo) buildCommentCursor(comment *comments.Comment, sort
 // root was classified against that other community, so for everyone but its
 // author it is not served under the root. A chain that does not resolve is
 // left to the comment's recorded pending hide reason.
+//
+// The chain is walked once per comment: OFFSET 0 keeps the resolved subquery
+// from being pulled up, which would inline the walk at each of its two
+// references to chain_community and run it twice.
 func commentServedUnderDeclaredRootPredicate(viewerParam int) string {
 	return fmt.Sprintf(`($%d = c.commenter_did OR (
 				SELECT resolved.chain_community IS NULL
 					OR resolved.chain_community IS NOT DISTINCT FROM (
 						SELECT root_post.community_did FROM posts root_post WHERE root_post.uri = c.root_uri
 					)
-				FROM (SELECT %s AS chain_community) resolved
+				FROM (SELECT %s AS chain_community OFFSET 0) resolved
 			))`, viewerParam, commentChainCommunitySQL("c"))
 }
 

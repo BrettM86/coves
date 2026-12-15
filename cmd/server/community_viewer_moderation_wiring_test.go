@@ -92,6 +92,12 @@ func (oneLiveCommentService) GetActorLikes(context.Context, *comments.GetActorLi
 	return &comments.ActorLikesResponse{Feed: []*comments.LikedItem{{Post: communityPostView()}}}, nil
 }
 
+// SearchComments serves the live comment on communityPostView on
+// feed.searchComments.
+func (oneLiveCommentService) SearchComments(context.Context, comments.SearchCommentsRequest) (*comments.SearchCommentsResponse, error) {
+	return &comments.SearchCommentsResponse{Comments: []*comments.CommentSearchResult{{Comment: oneLiveComment(), Post: communityPostView()}}}, nil
+}
+
 // communityPostFeeds serves communityPostView on post search and on every
 // getFeed request, so getFeed and its aliases all serve it.
 type communityPostFeeds struct{}
@@ -213,6 +219,14 @@ func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
 		{
 			name: "feed.searchPosts", path: "/xrpc/social.coves.feed.searchPosts?q=community",
 			item: []any{"feed", 0, "post", "viewer", "communityModeration"}, want: postActions,
+		},
+		{
+			name: "feed.searchComments post", path: "/xrpc/social.coves.feed.searchComments?q=live",
+			item: []any{"comments", 0, "post", "viewer", "communityModeration"}, want: postActions,
+		},
+		{
+			name: "feed.searchComments comment", path: "/xrpc/social.coves.feed.searchComments?q=live",
+			item: []any{"comments", 0, "comment", "viewer", "communityModeration"}, want: postActions,
 		},
 		{
 			name: "feed.getTimeline", path: "/xrpc/social.coves.feed.getTimeline",

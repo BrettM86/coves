@@ -4,7 +4,9 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -717,4 +719,224 @@ func TestCommunityRepo_UpdateHandleKeepsTheLegacyOrigin(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, got.Origin)
 	})
+}
+
+// sortFixture is a community seeded for the search sort tests, with the
+// subscriber and member counts the sort keys read.
+type sortFixture struct {
+	name, description    string
+	subscribers, members int
+}
+
+// seedSortFixtures creates the fixtures in order (so ids ascend in slice
+// order) and sets their counts directly on the test clone. It returns the
+// repository, the clone and each created community's id by name.
+func seedSortFixtures(t *testing.T, fixtures []sortFixture) (communities.Repository, *sql.DB, map[string]int) {
+	t.Helper()
+	ctx := context.Background()
+	db := testkit.DB(t)
+	repo := NewCommunityRepository(db, credentialciphertest.Fixed())
+	ids := make(map[string]int, len(fixtures))
+	for _, f := range fixtures {
+		created, err := repo.Create(ctx, &communities.Community{
+			DID: "did:plc:sort-" + f.name, Handle: "c-" + f.name + ".coves.social",
+			Name: f.name, Description: f.description,
+			OwnerDID: "did:web:coves.social", CreatedByDID: "did:plc:searchcreator",
+			HostedByDID: "did:web:coves.social", Visibility: "public",
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		})
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx,
+			`UPDATE communities SET subscriber_count = $1, member_count = $2 WHERE did = $3`,
+			f.subscribers, f.members, created.DID)
+		require.NoError(t, err)
+		ids[f.name] = created.ID
+	}
+	return repo, db, ids
+}
+
+// searchSimilarity is the relevance score Search orders by, computed by
+// Postgres for one community, so a test can prove its similarity premise.
+func searchSimilarity(t *testing.T, db *sql.DB, name, query string) float64 {
+	t.Helper()
+	var score float64
+	require.NoError(t, db.QueryRowContext(context.Background(),
+		`SELECT GREATEST(similarity(name, $2), similarity(COALESCE(display_name, ''), $2))
+			+ similarity(COALESCE(description, ''), $2)
+		 FROM communities WHERE name = $1`, name, query).Scan(&score))
+	return score
+}
+
+// TestCommunityRepo_SearchRelevanceOrdersWithinATier: inside one match tier
+// the default (relevance) sort orders by subscriber_count, then similarity,
+// then member_count. Every fixture's name contains "chess" mid-string, so all
+// are in the same tier.
+func TestCommunityRepo_SearchRelevanceOrdersWithinATier(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("more subscribers beat closer similarity", func(t *testing.T) {
+		t.Parallel()
+		repo, db, _ := seedSortFixtures(t, []sortFixture{
+			{name: "xchessq", subscribers: 0},
+			{name: "longnamedchessclubforall", subscribers: 100},
+		})
+		require.Greater(t, searchSimilarity(t, db, "xchessq", "chess"),
+			searchSimilarity(t, db, "longnamedchessclubforall", "chess"), "premise: xchessq is the closer match")
+
+		results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"longnamedchessclubforall", "xchessq"}, communityNames(results))
+	})
+
+	t.Run("equal subscribers fall back to similarity before members", func(t *testing.T) {
+		t.Parallel()
+		repo, db, _ := seedSortFixtures(t, []sortFixture{
+			{name: "longnamedchessclubforall", subscribers: 50, members: 90},
+			{name: "xchessq", subscribers: 50, members: 1},
+		})
+		require.Greater(t, searchSimilarity(t, db, "xchessq", "chess"),
+			searchSimilarity(t, db, "longnamedchessclubforall", "chess"), "premise: xchessq is the closer match")
+
+		results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"xchessq", "longnamedchessclubforall"}, communityNames(results))
+	})
+
+	t.Run("equal similarity and subscribers fall back to members, not id", func(t *testing.T) {
+		t.Parallel()
+		// ychessq is created second (higher id) with more members, so id
+		// order alone would put it last.
+		repo, db, ids := seedSortFixtures(t, []sortFixture{
+			{name: "xchessq", subscribers: 50, members: 1},
+			{name: "ychessq", subscribers: 50, members: 9},
+		})
+		require.Equal(t, searchSimilarity(t, db, "xchessq", "chess"),
+			searchSimilarity(t, db, "ychessq", "chess"), "premise: equal similarity")
+		require.Less(t, ids["xchessq"], ids["ychessq"], "premise: ychessq has the higher id")
+
+		results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ychessq", "xchessq"}, communityNames(results))
+	})
+}
+
+// tierFixtures is one community per match tier for "chess", with subscriber
+// counts that rise as the tier falls.
+var tierFixtures = []sortFixture{
+	{name: "chess", subscribers: 0},
+	{name: "chessclub", subscribers: 1000},
+	{name: "speedchess", subscribers: 2000},
+	{name: "boardgames", description: "we play chess", subscribers: 5000},
+}
+
+// TestCommunityRepo_SearchRelevanceKeepsTierPrecedence: under relevance, and
+// with no sort, tier still beats popularity.
+func TestCommunityRepo_SearchRelevanceKeepsTierPrecedence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo, _, _ := seedSortFixtures(t, tierFixtures)
+
+	for _, sort := range []string{"relevance", ""} {
+		results, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Sort: sort, Limit: 10})
+		require.NoError(t, err, "sort %q", sort)
+		assert.Equal(t, []string{"chess", "chessclub", "speedchess", "boardgames"}, communityNames(results), "sort %q", sort)
+		assert.Equal(t, 4, total, "sort %q", sort)
+	}
+}
+
+// TestCommunityRepo_SearchPopular: popular ignores the match tiers and orders
+// every match by subscriber_count, then member_count, then id.
+func TestCommunityRepo_SearchPopular(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("subscribers outrank the match tier", func(t *testing.T) {
+		t.Parallel()
+		repo, _, _ := seedSortFixtures(t, tierFixtures)
+
+		results, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Sort: "popular", Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"boardgames", "speedchess", "chessclub", "chess"}, communityNames(results))
+		assert.Equal(t, 4, total)
+	})
+
+	t.Run("equal subscribers order by members, then by id", func(t *testing.T) {
+		t.Parallel()
+		// chess is an exact match (the top relevance tier) with the fewest
+		// members; xchessq and ychessq tie on members, and ychessq has the
+		// higher id.
+		repo, _, ids := seedSortFixtures(t, []sortFixture{
+			{name: "chess", subscribers: 10, members: 1},
+			{name: "xchessq", subscribers: 10, members: 5},
+			{name: "ychessq", subscribers: 10, members: 5},
+		})
+		require.Less(t, ids["xchessq"], ids["ychessq"], "premise: xchessq has the lower id")
+
+		results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Sort: "popular", Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"xchessq", "ychessq", "chess"}, communityNames(results))
+	})
+
+	t.Run("equal subscribers and members order by id, not similarity", func(t *testing.T) {
+		t.Parallel()
+		// longnamedchessclubforall is created first (lower id) and is the
+		// weaker match, so a similarity tiebreak would put it last.
+		repo, db, ids := seedSortFixtures(t, []sortFixture{
+			{name: "longnamedchessclubforall", subscribers: 10, members: 5},
+			{name: "xchessq", subscribers: 10, members: 5},
+		})
+		require.Less(t, searchSimilarity(t, db, "longnamedchessclubforall", "chess"),
+			searchSimilarity(t, db, "xchessq", "chess"), "premise: longnamedchessclubforall is the weaker match")
+		require.Less(t, ids["longnamedchessclubforall"], ids["xchessq"], "premise: longnamedchessclubforall has the lower id")
+
+		results, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Sort: "popular", Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"longnamedchessclubforall", "xchessq"}, communityNames(results))
+	})
+}
+
+// TestCommunityRepo_SearchPagesTiedMatchesByID: three matches tied on every
+// sort key but id page through one at a time in id order under each sort,
+// with no repeat and no gap.
+func TestCommunityRepo_SearchPagesTiedMatchesByID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo, db, ids := seedSortFixtures(t, []sortFixture{
+		{name: "xchessq", subscribers: 7, members: 3},
+		{name: "ychessq", subscribers: 7, members: 3},
+		{name: "zchessq", subscribers: 7, members: 3},
+	})
+	similarity := searchSimilarity(t, db, "xchessq", "chess")
+	require.Equal(t, similarity, searchSimilarity(t, db, "ychessq", "chess"), "premise: equal similarity")
+	require.Equal(t, similarity, searchSimilarity(t, db, "zchessq", "chess"), "premise: equal similarity")
+
+	wantIDs := []int{ids["xchessq"], ids["ychessq"], ids["zchessq"]}
+	slices.Sort(wantIDs)
+
+	communityIDs := func(list []*communities.Community) []int {
+		out := make([]int, 0, len(list))
+		for _, c := range list {
+			out = append(out, c.ID)
+		}
+		return out
+	}
+
+	for _, sort := range []string{"relevance", "popular"} {
+		t.Run(sort, func(t *testing.T) {
+			whole, total, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Sort: sort, Limit: 10})
+			require.NoError(t, err)
+			assert.Equal(t, 3, total)
+			assert.Equal(t, wantIDs, communityIDs(whole), "the single page is in id order")
+
+			var paged []int
+			for offset := 0; offset < 3; offset++ {
+				page, _, err := repo.Search(ctx, communities.SearchCommunitiesRequest{Query: "chess", Sort: sort, Limit: 1, Offset: offset})
+				require.NoError(t, err)
+				require.Len(t, page, 1, "offset %d", offset)
+				paged = append(paged, page[0].ID)
+			}
+			assert.Equal(t, wantIDs, paged, "limit-1 pages concatenate to the id order with no repeat or gap")
+		})
+	}
 }

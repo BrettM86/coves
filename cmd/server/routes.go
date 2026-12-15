@@ -45,6 +45,7 @@ func newRouter(otelMiddleware func(http.Handler) http.Handler) chi.Router {
 	r := chi.NewRouter()
 
 	r.Use(chiMiddleware.RequestID)
+	r.Use(omitQueryFromAccessLog)
 	r.Use(chiMiddleware.Logger)
 	r.Use(chiMiddleware.Recoverer)
 	// Backstop body cap for every route, present and future. Handlers layer
@@ -170,10 +171,13 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	communityViewerOption := routes.WithCommunityViewerModeration(communityViewer)
 	routes.RegisterCommunityFeedRoutes(r, app.feedService, app.voteService,
 		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
+	routes.RegisterCommentSearchRoute(r, app.commentService, app.voteService,
+		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
 	routes.RegisterFeedRoutes(r, app.feedGeneratorService, app.feedRegistry, app.communityService, app.voteService,
 		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
 	routes.RegisterFeedGeneratorRoutes(r, app.feedRegistry)
 	routes.RegisterSendInteractionsRoute(r, app.feedRegistry, postgresRepo.NewFeedSeenRepository(app.db), app.authMiddleware)
+	routes.RegisterActorSearchRoutes(r, app.actorSearchService, app.authMiddleware)
 	routes.RegisterActorRoutes(r, app.postService, app.userService, app.voteService,
 		app.blueskyService, app.commentService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
 

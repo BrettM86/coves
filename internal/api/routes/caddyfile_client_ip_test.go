@@ -28,9 +28,12 @@ var cloudflareRanges20261128 = []string{
 // Ordered header_up lines of every site block other than img.coves.social,
 // copied from the Caddyfile at 8a693dce. The global options block is keyed "".
 var baseHeaderUpLines = map[string][]string{
-	"":                           nil,
-	"*.coves.social":             nil,
-	"(tidepool_no_public_admin)": nil,
+	"":                             nil,
+	"*.coves.social":               nil,
+	"(tidepool_no_public_admin)":   nil,
+	"(search_query_log_redaction)": nil,
+	"http://coves.social, http://img.coves.social, http://tdpl.io, http://pds.coves.me, http://coves.me": nil,
+	"http://*.coves.social": nil,
 	"coves.social": {
 		"header_up X-Real-IP {remote_host}",
 		"header_up X-Real-IP {remote_host}",

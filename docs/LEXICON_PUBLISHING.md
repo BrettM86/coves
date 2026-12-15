@@ -52,6 +52,9 @@ Edit the commands with that test in mind.
   `community.searchPosts`. `feed.*` is the read-many namespace (output
   `{feed, cursor}`, mirrors `app.bsky.feed.searchPosts`); `community.post.*`
   is single-post CRUD, and `community.search` returns communities.
+  Comment search is `feed.searchComments` beside it; its output is
+  `{comments, cursor}`, each `#commentResult` pairing the comment with its
+  thread's root post, the shape `actor.getLikes#likedComment` uses.
 - Embed `alt` text is optional, permanently. It matches live bridge content
   and clients.
 - The bio is `description` everywhere: the profile record,
@@ -147,8 +150,9 @@ Accepted 2026-11-15, output-loosening (owner-approved):
 ## Published and held back
 
 Published: `richtext.*`, `embed.*`, `actor.*` except
-`actor/getViewerAuthority.json` (and `actor/getLikes.json`, pending its first
-publish), `actor/checkHandleAvailability.json`,
+`actor/getViewerAuthority.json` (and `actor/getLikes.json`,
+`actor/searchActors.json` and `actor/searchActorsTypeahead.json`, pending their
+first publish), `actor/checkHandleAvailability.json`,
 `actor/requestEmailVerification.json`, `actor/confirmEmailVerification.json`, `actor/getFirstSignIn.json` and
 `actor/dismissFirstSignIn.json`, `feed.*`, `aggregator.*`, and
 `community.*` (including `post.*` and `comment.*`) except the held-back files
@@ -198,6 +202,10 @@ republish ran on 2026-12-06, together with the moderation notification reasons
 and fields (`communityBanned`, `communityUnbanned`, `contentRemoved`,
 `contentRestored`, `banReason`, `banExpiresAt`) and the updated
 `community/removal.json` reason description.
+
+Additive change, not yet published: `community/search.json` gained the
+optional `sort` parameter (`relevance`, the default, or `popular`). It needs
+republishing.
 
 Additive change, published: `community/removal.json`,
 `moderation/ban.json` and `community/moderator.json` gained the optional
@@ -359,6 +367,8 @@ goat lex publish --update \
   internal/atproto/lexicon/social/coves/actor/getProfile.json \
   internal/atproto/lexicon/social/coves/actor/importBlueskyProfile.json \
   internal/atproto/lexicon/social/coves/actor/profile.json \
+  internal/atproto/lexicon/social/coves/actor/searchActors.json \
+  internal/atproto/lexicon/social/coves/actor/searchActorsTypeahead.json \
   internal/atproto/lexicon/social/coves/actor/signup.json \
   internal/atproto/lexicon/social/coves/actor/updateProfile.json \
   internal/atproto/lexicon/social/coves/feed/defs.json \
@@ -370,6 +380,7 @@ goat lex publish --update \
   internal/atproto/lexicon/social/coves/feed/getFeedGenerators.json \
   internal/atproto/lexicon/social/coves/feed/getFeedSkeleton.json \
   internal/atproto/lexicon/social/coves/feed/getTimeline.json \
+  internal/atproto/lexicon/social/coves/feed/searchComments.json \
   internal/atproto/lexicon/social/coves/feed/searchPosts.json \
   internal/atproto/lexicon/social/coves/feed/sendInteractions.json \
   internal/atproto/lexicon/social/coves/feed/vote.json \

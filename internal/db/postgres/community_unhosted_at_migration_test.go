@@ -22,6 +22,10 @@ func TestMigration121LeavesExistingCommunitiesHosted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
+	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
+
+	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
+	require.EqualValues(t, 122, testkit.MigrateDownOne(t, db, 122), "122 (comments search_vector) must be rolled back first")
 	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121),
 		"121 (communities unhosted_at) must be rolled back to seed rows at version 120")
 

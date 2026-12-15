@@ -63,6 +63,10 @@ func (m *mockCommentService) GetCommentViewsByURIs(ctx context.Context, uris []s
 	return nil, nil, nil
 }
 
+func (m *mockCommentService) SearchComments(ctx context.Context, req comments.SearchCommentsRequest) (*comments.SearchCommentsResponse, error) {
+	return nil, nil
+}
+
 // mockUserServiceForComments implements users.UserService for testing getComments
 type mockUserServiceForComments struct {
 	resolveHandleToDIDFunc func(ctx context.Context, handle string) (string, error)

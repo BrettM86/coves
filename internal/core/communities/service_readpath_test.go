@@ -174,7 +174,7 @@ func TestService_LimitClamping(t *testing.T) {
 				call, err := repo.onlyCallTo("Search")
 				require.NoError(t, err)
 				assert.Equal(t, communities.SearchCommunitiesRequest{
-					Query: "garden", Visibility: "unlisted", Limit: tc.want, Offset: 3,
+					Query: "garden", Visibility: "unlisted", Limit: tc.want, Offset: 3, Sort: "relevance",
 				}, call.args[0],
 					"the clamp must rewrite the limit and nothing else. Asserted as the whole request "+
 						"rather than field by field: a dropped offset silently re-serves page one "+

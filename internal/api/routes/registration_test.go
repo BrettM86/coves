@@ -351,6 +351,13 @@ var declaredRoutes = []declaredRoute{
 	// communityFeed.* name, and carries its own 30/min limiter: full-text search
 	// is the most expensive read on the box.
 	{http.MethodGet, "/xrpc/social.coves.feed.searchPosts", authOptional, 30, false},
+	// searchComments (RegisterCommentSearchRoute) is the second full-text
+	// search and carries its own 30/min commentSearch limiter.
+	{http.MethodGet, "/xrpc/social.coves.feed.searchComments", authOptional, 30, false},
+	// People search (RegisterActorSearchRoutes): searchActors shares the
+	// full-text search budget; typeahead runs per keystroke, so it gets 60.
+	{http.MethodGet, "/xrpc/social.coves.actor.searchActors", authOptional, 30, false},
+	{http.MethodGet, "/xrpc/social.coves.actor.searchActorsTypeahead", authOptional, 60, false},
 	// getTimeline is the one feed that is NOT public: it is the personalised
 	// fan-out over the caller's subscriptions, so an anonymous caller has no
 	// timeline to serve. The pipeline tier reaches it only through a signed-in
@@ -549,6 +556,8 @@ var theRouter = sync.OnceValue(func() builtRouter {
 	RegisterCommunityStateRoute(mux, middleware.NewInstanceAdminMiddleware(unsealer, nil, nil, nil), &moderation.CommunityStateService{})
 	RegisterCommunitySuggestionRoutes(mux, nil, auth, nil)
 	RegisterCommunityFeedRoutes(mux, nil, nil, nil, auth, moderation.NewAllowlistAuthority(nil), "did:plc:testinstance")
+	RegisterCommentSearchRoute(mux, nil, nil, nil, auth, moderation.NewAllowlistAuthority(nil), "did:plc:testinstance")
+	RegisterActorSearchRoutes(mux, nil, auth)
 	// getTimeline, getDiscover and getCommunity are aliases of getFeed,
 	// registered by RegisterFeedRoutes.
 	feedRegistry := feedgen.NewRegistry("did:plc:testinstance")

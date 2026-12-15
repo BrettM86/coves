@@ -160,7 +160,7 @@ func nestedBackfillSnapshot(t *testing.T, db *sql.DB, table, predicate string, a
 // 066 add, so a snapshot taken at one schema version compares with one taken
 // at another. Those columns are unset on the rows these tests seed.
 var laterMigrationColumns = map[string]string{
-	"comments":           ` - 'hide_reason' - 'coves_index_order' - 'coves_index_time'`,
+	"comments":           ` - 'hide_reason' - 'coves_index_order' - 'coves_index_time' - 'search_vector'`,
 	"moderation_actions": ` - 'expires_at' - 'subject_kind' - 'admin_acting' - 'role_record_key' - 'role_record_cid' - 'role' - 'classification_result_id' - 'classification_model_id' - 'classification_policy_version'`,
 }
 
@@ -229,6 +229,10 @@ func TestNestedBlobReferencesBackfill065_InsertOnlyDownAndRerun(t *testing.T) {
 			assert.Equal(t, before, nestedBackfillSnapshot(t, db, table, ""), "%s changed on Down or rerun", table)
 		}
 	}
+	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
+
+	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
+	require.EqualValues(t, 122, testkit.MigrateDownOne(t, db, 122), "122 (comments search_vector) must be rolled back first")
 	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
 	require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120), "120 (community hosting records) must be rolled back first")
 	require.EqualValues(t, 119, testkit.MigrateDownOne(t, db, 119), "119 (community label appeals) must be rolled back first")

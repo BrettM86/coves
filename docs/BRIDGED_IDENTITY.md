@@ -65,6 +65,17 @@ No field marks an account as bridged; a client can only tell from the presence o
 
 There is no fallback that builds `<label>.<host>.ap.tdpl.io` from the address. Until Tidepool writes the origin fields, `name@host` returns 404 for every bridged user.
 
+## People search
+
+`social.coves.actor.searchActors` (paged, `limit` 1–50, default 25) and `searchActorsTypeahead` (no cursor, `limit` 1–100, default 10) search only this AppView's `users` table. Nothing on the search path resolves handles, queries PLC or calls another service. Both routes use `OptionalAuth` and have per-client limiters, `actorSearch` at 30 a minute and `actorSearchTypeahead` at 60 a minute.
+
+- Normalization (`users.NormalizeActorSearchQuery`, applied once in the service): trim, remove bidi control characters, trim again, drop one leading `@`, lower-case. An empty result is 400 `InvalidRequest`. The repository matches the normalized query as given.
+- Matching: an account matches when its handle, display name or `origin_username` starts with the query. A query of 3 or more runes also matches as a substring of the handle's first label (the part before the first dot), `display_name` or `origin_username`, so a fragment of a bridge host's domain does not match every bridged handle. A query of 1 or 2 runes matches by prefix only. A `name@host` query also matches a bridged account whose `origin_username` is `name` and whose `origin` starts with `host`, both compared case-insensitively. `%`, `_` and `\` are matched literally.
+- Ranking: tier 1 is an exact match: the full handle, the handle's first label, `origin_username` or `name@host`. Tier 2 is a prefix match and tier 3 a substring match. Within a tier, native accounts (no `origin`: NULL or empty) come before bridged ones, then results sort by the highest trigram similarity of the three fields, then by handle and DID in byte order. The `searchActors` cursor is signed with the cursor secret. It carries that whole key and is bound to the normalized query. A cursor used with another query is 400 `InvalidCursor`.
+- Exclusions, applied before ranking and `LIMIT`: accounts under an in-force instance ban or an `account_status_restrictions` row, except when the account is the viewer; DIDs with a `deleted_accounts` row; DIDs with a `communities` row, whether active, removed or unhosted. Bridged accounts, aggregators and every `index_source` are included, and blocks in either direction hide nobody.
+- Results are `actor.defs#profileView`: `did`, `handle`, `displayName`, `avatar` (the `avatar_small` image URL), the four origin fields, and `aggregator`.
+- Storage: migration 124 adds trigram GIN indexes on the handle's first label (`idx_users_handle_first_label_trgm`, on `split_part(handle, '.', 1)`), `display_name` and `origin_username`, which serve the substring tier. It also adds `lower(column) text_pattern_ops` btrees on the same three columns, which serve the prefix and exact matches.
+
 ## Lexicon changes
 
 All schema changes are additive and optional, except one. The `actor` parameter on `actor.getProfile`, `getPosts` and `getComments` dropped `format: at-identifier` for a plain string with `maxLength: 2048`. This is an input-loosening exception recorded under "Accepted evolution-rule exceptions" in `docs/LEXICON_PUBLISHING.md`. No lexicon file was added. None of these changes is published yet; publishing follows `docs/LEXICON_PUBLISHING.md`.

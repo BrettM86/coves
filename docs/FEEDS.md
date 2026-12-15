@@ -88,6 +88,7 @@ Community `visibility` (public, unlisted, private) is not consulted on any read 
 
 - `aggregateSurface` (Discover, Timeline, searchPosts without `community`): author blocks and community blocks apply.
 - `explicitSurface` (the community feed, searchPosts with `community`): author blocks only.
+- searchComments: blocks of the commenter and of the root post's author always apply; a block of the root post's community applies unless `community` is given. It is the one comment read that applies community blocks.
 
 A community block is an aggregate-feed mute. This is a product decision that matches Reddit and Lemmy: the community's own feed, post permalinks and comment threads stay reachable. Comment queries filter author blocks with their own clauses on `commenter_did` and ignore community blocks. An authenticated `community.get` returns `viewer.blocked` so clients can draw the block toggle.
 
@@ -131,9 +132,13 @@ Sorts are `relevance` (default), `new` and `top`; `hot` is rejected. `timeframe`
 
 A search cursor is a signed `search::<scope hash>::<position>` envelope. The scope hash covers `q`, the resolved community DID, the sort, and the timeframe when the sort is `top`. Replaying a cursor with any of those changed returns `InvalidCursor`. A relevance position carries the `float4` rank, which round-trips exactly through text because lib/pq sets `extra_float_digits`, so the filter compares with `= $n::real`.
 
+`social.coves.feed.searchComments` searches comments the same way and returns `{comments: [{comment, post}], cursor}`, each comment with its thread's root post. The index is `comments.search_vector` (`english`, content cut to 100,000 characters), migration 122, with a partial GIN index built concurrently in migration 123. `websearch_to_tsquery`, the `querytree` guard, `ts_rank_cd(..., 1)` and the `relevance`/`new`/`top` sorts match searchPosts; there is no `timeframe`. One query (`internal/db/postgres/comment_search_repo.go`) applies every rule before `LIMIT`, so hidden comments never shorten a page: the comment is not deleted, under no active removal and has no `hide_reason` (the commenter included), its commenter is not account-restricted for the viewer, it is served under its declared root, and its root post passes `visiblePostsJoin` for the viewer and is not deleted. The comment's community and the `community` filter are the root post's `community_did`. The cursor is signed and bound to `q`, the sort and the resolved community DID; it carries the full key tuple of the sort, and a relevance rank is compared as `::real`. A comment that becomes invisible between ranking and hydration is dropped from its page and the cursor still advances.
+
+Search text is personal data, so the search endpoints are written to the access log by path alone, without their query string, and an unclassified search error is logged by its Go type, not its text.
+
 ## Rate limits
 
-A global limiter allows 100 requests per minute per client IP on every route. Timeline, Discover and the community feed have no route limiter of their own. searchPosts adds a named `postSearch` limiter of 30 per minute per IP, registered in `internal/api/routes/communityFeed.go`. sendInteractions adds a named `sendInteractions` limiter of 30 per minute per viewer DID, registered in `internal/api/routes/feed.go` after `RequireAuth`; the budget follows the DID across IPs. Discover Hot also has its own build budget, below.
+A global limiter allows 100 requests per minute per client IP on every route. Timeline, Discover and the community feed have no route limiter of their own. searchPosts adds a named `postSearch` limiter of 30 per minute per IP, registered in `internal/api/routes/communityFeed.go`. searchComments adds a named `commentSearch` limiter of 30 per minute per IP, registered in `internal/api/routes/comment_search.go`. sendInteractions adds a named `sendInteractions` limiter of 30 per minute per viewer DID, registered in `internal/api/routes/feed.go` after `RequireAuth`; the budget follows the DID across IPs. Discover Hot also has its own build budget, below.
 
 ## Discover Hot
 

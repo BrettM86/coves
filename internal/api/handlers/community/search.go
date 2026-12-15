@@ -25,7 +25,7 @@ func NewSearchHandler(service communities.Service, repo communities.Repository) 
 }
 
 // HandleSearch searches communities by name, display name or description
-// GET /xrpc/social.coves.community.search?q={query}&limit={n}&cursor={offset}
+// GET /xrpc/social.coves.community.search?q={query}&sort={relevance|popular}&limit={n}&cursor={offset}
 func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -78,12 +78,15 @@ func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		Limit:      limit,
 		Offset:     offset,
 		Visibility: query.Get("visibility"),
+		Sort:       query.Get("sort"),
 	}
 
 	// Search communities in AppView DB
 	results, total, err := h.service.SearchCommunities(r.Context(), req)
 	if err != nil {
-		handleServiceError(w, err)
+		// Search errors can quote the query, so their text stays out of the logs.
+		// An unknown sort is a validation error, mapped to 400 InvalidRequest.
+		errorMapper.WriteWithoutErrorText(w, err)
 		return
 	}
 

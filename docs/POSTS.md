@@ -150,9 +150,9 @@ The engine takes no lease. The queue driver, firehose redelivery and the fast pa
 
 ### 6.2 Visibility
 
-Every posts display query joins through one predicate, `visiblePostsPredicate` in internal/db/postgres/post_visibility.go, bound via `visiblePostsJoin` (feeds, Discover, timeline, search, `post.get`, profiles, comment thread headers) or `visiblePostCountSubquery`. It is a shared JOIN, not a SQL view, because feed queries carry computed rank columns and the author self-view is parameterized by viewer.
+Every posts display query joins through one predicate, `visiblePostsPredicate` in internal/db/postgres/post_visibility.go, bound via `visiblePostsJoin` (feeds, Discover, timeline, search, comment search's root posts, `post.get`, profiles, comment thread headers) or `visiblePostCountSubquery`. It is a shared JOIN, not a SQL view, because feed queries carry computed rank columns and the author self-view is parameterized by viewer.
 
-Piecemeal predicates miss surfaces, so no posts read path queries `posts` for display without the predicate. That covers feeds, Discover, timeline, `post.get`, `getComments` post hydration, actor surfaces (`actor.getPosts`, comment community filters), search, community post counts and user statistics. Counts must not include non-accepted rows. Moderation views deliberately see pending and removed posts. Authors see their own posts with per-community status.
+Piecemeal predicates miss surfaces, so no posts read path queries `posts` for display without the predicate. That covers feeds, Discover, timeline, `post.get`, `getComments` post hydration, actor surfaces (`actor.getPosts`, comment community filters), search, comment search (a comment is returned only while its root post passes the predicate for the viewer), community post counts and user statistics. Counts must not include non-accepted rows. Moderation views deliberately see pending and removed posts. Authors see their own posts with per-community status.
 
 The join key is `a.community_did = p.community_did AND a.post_uri = p.uri`. Both halves matter: joining on URI alone would let one community's acceptance publish another community's pending post.
 

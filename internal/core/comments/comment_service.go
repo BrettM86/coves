@@ -75,6 +75,10 @@ type Service interface {
 	// order: liked posts and, by req.Filter, liked comments each with its
 	// thread's root post.
 	GetActorLikes(ctx context.Context, req *GetActorLikesRequest) (*ActorLikesResponse, error)
+
+	// SearchComments returns one page of comments matching req.Query, each
+	// with its thread's root post (social.coves.feed.searchComments).
+	SearchComments(ctx context.Context, req SearchCommentsRequest) (*SearchCommentsResponse, error)
 }
 
 // GetCommentsRequest defines the parameters for fetching comments
@@ -218,6 +222,8 @@ type commentService struct {
 	instanceDID       string                        // This instance's moderation authority, named on restricted-account placeholders.
 	feedRegistry      *feedgen.Registry             // Comment generators getComments resolves feed/sort against.
 	blockChecker      posts.BlockChecker            // GetActorLikes drops posts by authors the viewer blocked; required for a signed-in viewer.
+	searchRepo        SearchRepository              // SearchComments ranks matching comments; required for SearchComments.
+	communityResolver CommunityResolver             // SearchComments resolves its community filter; required when one is given.
 }
 
 // NewCommentService creates a new comment service instance
@@ -1808,15 +1814,15 @@ func (s *commentService) GetActorLikes(ctx context.Context, req *GetActorLikesRe
 
 // servablePostViews returns the views of the posts at uris for viewerDID,
 // keyed by URI, leaving out posts with no view and, for a signed-in viewer,
-// posts whose author viewerDID has blocked. GetActorLikes ensures a block
-// checker is installed before calling it with a viewer.
+// posts whose author viewerDID has blocked. GetActorLikes and SearchComments
+// ensure a block checker is installed before calling it with a viewer.
 func (s *commentService) servablePostViews(ctx context.Context, uris []string, viewerDID string) (map[string]*posts.PostView, error) {
 	if len(uris) == 0 {
 		return map[string]*posts.PostView{}, nil
 	}
 	views, err := s.postRepo.GetViewsByURIs(ctx, uris, viewerDID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to hydrate liked posts: %w", err)
+		return nil, fmt.Errorf("failed to hydrate posts: %w", err)
 	}
 	if viewerDID == "" {
 		return views, nil
@@ -1839,7 +1845,7 @@ func (s *commentService) servablePostViews(ctx context.Context, uris []string, v
 	}
 	blocked, err := s.blockChecker.AreBlocked(ctx, viewerDID, authorDIDs)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check viewer blocks on liked post authors: %w", err)
+		return nil, fmt.Errorf("failed to check viewer blocks on post authors: %w", err)
 	}
 	servable := make(map[string]*posts.PostView, len(views))
 	for uri, view := range views {

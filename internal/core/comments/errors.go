@@ -52,6 +52,10 @@ var (
 	// ErrInvalidCursor indicates a malformed or sort-mismatched pagination cursor
 	ErrInvalidCursor = errors.New("invalid pagination cursor")
 
+	// ErrCommunityNotFound indicates a searchComments community filter that
+	// does not resolve to a community.
+	ErrCommunityNotFound = errors.New("community not found")
+
 	// ErrInvalidPostURI indicates a getComments post that is missing or not a
 	// valid AT-URI
 	ErrInvalidPostURI = errors.New("post must be a valid AT-URI")

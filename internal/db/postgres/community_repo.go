@@ -1101,11 +1101,31 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 		return nil, 0, fmt.Errorf("failed to count search results: %w", err)
 	}
 
-	// Ranking, most significant first: exact name or display name, then a name
-	// or display name that starts with the query, then one that contains it
-	// (a description-only match ranks below all of those), then trigram
-	// similarity, then size (subscriber_count is the maintained counter). id
-	// last keeps OFFSET pages stable.
+	// After the WHERE args: limit, offset, the post-count authority, then the
+	// raw query (similarity and exact match) and, under relevance only, the
+	// escaped prefix pattern. Popular never reads the prefix pattern, and an
+	// unused parameter has no type Postgres can infer, so it is not passed.
+	limitArg, offsetArg, queryArg, prefixArg := argCount, argCount+1, argCount+3, argCount+4
+	args = append(args, req.Limit, req.Offset, r.authorityDID, req.Query)
+
+	// The ORDER BY is one of two fixed clauses, never built from input.
+	// relevance, most significant first: exact name or display name, then a
+	// name or display name that starts with the query, then one that contains
+	// it (a description-only match ranks below all of those); inside a tier,
+	// subscriber_count (the maintained counter), then trigram similarity, then
+	// member_count. popular: subscriber_count, then member_count, for every
+	// match. id last keeps OFFSET pages stable under both.
+	var orderBy string
+	if req.Sort == communities.SearchSortPopular {
+		orderBy = "subscriber_count DESC, member_count DESC, id ASC"
+	} else {
+		orderBy = fmt.Sprintf(`(lower(name) = lower($%[1]d) OR lower(COALESCE(display_name, '')) = lower($%[1]d)) DESC,
+			(name ILIKE $%[2]d OR COALESCE(display_name, '') ILIKE $%[2]d) DESC,
+			(name ILIKE $1 OR COALESCE(display_name, '') ILIKE $1) DESC,
+			subscriber_count DESC, relevance DESC, member_count DESC, id ASC`, queryArg, prefixArg)
+		args = append(args, escaped+"%")
+	}
+
 	query := fmt.Sprintf(`
 		SELECT id, did, handle, name, display_name, description, description_facets,
 			avatar_cid, banner_cid, owner_did, created_by_did, hosted_by_did,
@@ -1118,17 +1138,9 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 				+ similarity(COALESCE(description, ''), $%[2]d) AS relevance
 		FROM communities
 		%[1]s
-		ORDER BY
-			(lower(name) = lower($%[2]d) OR lower(COALESCE(display_name, '')) = lower($%[2]d)) DESC,
-			(name ILIKE $%[3]d OR COALESCE(display_name, '') ILIKE $%[3]d) DESC,
-			(name ILIKE $1 OR COALESCE(display_name, '') ILIKE $1) DESC,
-			relevance DESC, subscriber_count DESC, member_count DESC, id ASC
+		ORDER BY %[3]s
 		LIMIT $%[4]d OFFSET $%[5]d`,
-		whereClause, argCount+3, argCount+4, argCount, argCount+1)
-
-	// After the WHERE args: limit, offset, the post-count authority, then the
-	// raw query (similarity and exact match) and the escaped prefix pattern.
-	args = append(args, req.Limit, req.Offset, r.authorityDID, req.Query, escaped+"%")
+		whereClause, queryArg, orderBy, limitArg, offsetArg)
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {

@@ -3,14 +3,18 @@ package xrpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"Coves/internal/atproto/pds"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/users"
 
 	coreerrors "Coves/internal/core/errors"
+
+	"github.com/lib/pq"
 )
 
 // Mapping is the XRPC error response a Go error resolves to.
@@ -297,6 +301,38 @@ func (m *Mapper) Resolve(err error) (Mapping, bool) {
 
 // Write resolves err and writes the response, logging anything unmapped.
 func (m *Mapper) Write(w http.ResponseWriter, err error) {
+	m.write(w, err, func(err error) {
+		slog.Error("unmapped handler error", "domain", m.domain, "error", err)
+	})
+}
+
+// WriteWithoutErrorText is Write for handlers whose errors can carry personal
+// data, such as the text a person searched for. It answers exactly as Write
+// does, but logs an unmapped error by the Go types of its unwrap chain and,
+// for a Postgres error, its SQLSTATE. The error text, and the driver error's
+// Message, Detail and Where, are left out on purpose: they can echo the query.
+func (m *Mapper) WriteWithoutErrorText(w http.ResponseWriter, err error) {
+	m.write(w, err, func(err error) {
+		attrs := []any{"domain", m.domain, "error_types", errorTypeChain(err)}
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) {
+			attrs = append(attrs, "sqlstate", string(pqErr.Code))
+		}
+		slog.Error("unmapped handler error", attrs...)
+	})
+}
+
+// errorTypeChain names the type of each error in err's errors.Unwrap chain,
+// outermost first, for example "*fmt.wrapError > *pq.Error".
+func errorTypeChain(err error) string {
+	var types []string
+	for ; err != nil; err = errors.Unwrap(err) {
+		types = append(types, fmt.Sprintf("%T", err))
+	}
+	return strings.Join(types, " > ")
+}
+
+func (m *Mapper) write(w http.ResponseWriter, err error, logUnmapped func(error)) {
 	if err == nil {
 		// A handler reached its error path without an error. Answering 500 is
 		// wrong but at least terminates the request; a silent return would
@@ -308,7 +344,7 @@ func (m *Mapper) Write(w http.ResponseWriter, err error) {
 
 	mapping, matched := m.Resolve(err)
 	if !matched {
-		slog.Error("unmapped handler error", "domain", m.domain, "error", err)
+		logUnmapped(err)
 	}
 	WriteError(w, mapping.Status, mapping.Code, mapping.Message)
 }

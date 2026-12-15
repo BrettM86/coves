@@ -1,0 +1,9 @@
+{
+  "$type": "social.coves.actor.searchActors#output",
+  "actors": [
+    {
+      "handle": "alice.coves.social",
+      "displayName": "Alice Smith"
+    }
+  ]
+}

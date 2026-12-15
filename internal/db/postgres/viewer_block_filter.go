@@ -16,6 +16,11 @@ import "fmt"
 // comment_repo.go's three author-block clauses intentionally do not use this
 // helper: community blocks do not apply to comment queries, and those clauses
 // compare c.commenter_did rather than p.author_did.
+// Comment search (comment_search_repo.go) is the exception: it is an
+// aggregate read across communities, so it applies this helper to the root
+// post (its author, and its community unless the search names one) and adds
+// its own clause for c.commenter_did.
+//
 // feedSurface says what kind of read a query is, because the two block kinds
 // apply to different surfaces. A named kind rather than a bool so the product
 // decision is legible at every call site: `viewerBlockFilters(n, aggregateSurface)`

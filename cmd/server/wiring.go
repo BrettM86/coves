@@ -137,6 +137,8 @@ type application struct {
 	// route options).
 	userRepo      users.UserRepository
 	communityRepo communities.Repository
+	// actorSearchService serves people search; it reads only the users table.
+	actorSearchService users.ActorSearchService
 	// postRepo is held as the CONCRETE repository rather than posts.Repository:
 	// the comment service's PostReader requires the admission-aware
 	// VisibleHeaderView as well, and storing the narrower interface here would
@@ -586,6 +588,8 @@ func (a *application) buildRepositories() {
 	// hidden from every other viewer on these read paths.
 	accountRestriction := postgresRepo.WithAccountRestrictionAuthority(a.cfg.Instance.DID)
 	a.userRepo = postgresRepo.NewUserRepository(a.db)
+	a.actorSearchService = users.NewActorSearchService(
+		postgresRepo.NewUserSearchRepository(a.db, a.cfg.CursorSecret, accountRestriction))
 	// The instance domain marks a community whose origin is this instance as
 	// native in its nsfw flag events.
 	communityOptions := []postgresRepo.AccountRestrictionOption{
@@ -1095,6 +1099,12 @@ func (a *application) buildServices(ctx context.Context) error {
 		comments.WithLexiconValidator(lexiconValidator),
 		comments.WithFeedRegistry(feedRegistry),
 		comments.WithBlockChecker(a.userBlockRepo),
+		// searchComments ranks with the same cursor secret and account
+		// restriction as searchPosts, and resolves its community filter as
+		// searchPosts does.
+		comments.WithCommentSearch(
+			postgresRepo.NewCommentSearchRepository(a.db, a.cfg.CursorSecret, accountRestriction),
+			a.communityService),
 	)
 
 	slog.Info("domain services initialized")

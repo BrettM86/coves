@@ -1,9 +1,13 @@
 package communityFeed
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,6 +194,48 @@ func TestSearchPosts_MapsServiceErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSearchPosts_UnmappedServiceErrorKeepsTheQueryOutOfLogs pins that an
+// unclassified service failure, whose text can echo the search query, answers
+// 500 without the query in the body or in any log line, while the failure is
+// still logged at ERROR. It captures the process-wide slog and log output, so
+// it must stay serial.
+func TestSearchPosts_UnmappedServiceErrorKeepsTheQueryOutOfLogs(t *testing.T) {
+	const marker = "zq7marker10"
+	logs := captureHandlerLogs(t)
+
+	svc := &fakeCommunityFeedService{searchErr: fmt.Errorf("search %s failed", marker)}
+	rec := runSearchPosts(t, svc, http.MethodGet, "q="+marker, "")
+
+	assertSearchPostsError(t, rec, http.StatusInternalServerError, "InternalServerError")
+	if strings.Contains(rec.Body.String(), marker) {
+		t.Errorf("the 500 response contains the query: %s", rec.Body.String())
+	}
+	if strings.Contains(logs.String(), marker) {
+		t.Errorf("handler logs contain the query. Logs:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "ERROR") {
+		t.Errorf("no ERROR-level record was written for the failed search. Logs:\n%s", logs.String())
+	}
+}
+
+// captureHandlerLogs sends slog (at debug level) and the log package to one
+// buffer for the rest of the test, restoring both afterwards.
+func captureHandlerLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	originalSlog := slog.Default()
+	originalWriter := log.Writer()
+	originalFlags := log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	log.SetOutput(&buf)
+	t.Cleanup(func() {
+		slog.SetDefault(originalSlog)
+		log.SetOutput(originalWriter)
+		log.SetFlags(originalFlags)
+	})
+	return &buf
 }
 
 func TestSearchPosts_WritesTheFeed(t *testing.T) {

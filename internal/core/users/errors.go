@@ -50,6 +50,10 @@ var (
 
 	// ErrEmailAlreadyRegistered means a verified address already has an account.
 	ErrEmailAlreadyRegistered = errors.New("email already registered")
+
+	// ErrInvalidCursor means a people-search cursor is malformed, tampered
+	// with, or was minted for another query.
+	ErrInvalidCursor = errors.New("invalid cursor")
 )
 
 // AccountSetupIncompleteError means the PDS account exists but the AppView

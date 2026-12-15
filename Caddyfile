@@ -73,6 +73,68 @@
     }
 }
 
+# Access logging for every site. Search queries are personal data, so the five
+# search XRPC paths log without their query string (the whole query, so cursor
+# and any future parameter go too). The path set mirrors
+# cmd/server/access_log_redaction.go; keep the two in step. The /api/proxy/
+# copies are the same five searches as the web client sends them: the browser
+# makes every XRPC call through the frontend's same-origin proxy, which Caddy
+# logs before handing it to the frontend. The regexp runs on Caddy's cleaned,
+# decoded path, case-insensitively, and also takes a trailing slash (so %2F)
+# and a ;param suffix, which would otherwise route the same search past an
+# exact path list. Both matchers are needed: each request must pick exactly
+# one of the two loggers. The search logger also drops the query from a
+# Location header, which the plain-HTTP redirect copies from the request.
+# Both loggers drop the query from the Referer header: with
+# strict-origin-when-cross-origin, every same-origin request from a page whose
+# URL holds a search (/explore/communities?q=, /search?q=) carries that URL.
+(search_query_log_redaction) {
+    @search_paths path_regexp ^(?i)/(api/proxy/)?xrpc/social\.coves\.(community\.search|feed\.search(posts|comments)|actor\.searchactors(typeahead)?)(/|;.*)*$
+    @other_paths not path_regexp ^(?i)/(api/proxy/)?xrpc/social\.coves\.(community\.search|feed\.search(posts|comments)|actor\.searchactors(typeahead)?)(/|;.*)*$
+    log_name @search_paths search
+    log_name @other_paths access
+
+    log access {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>headers>Referer regexp \?.*$ ""
+            }
+        }
+    }
+
+    log search {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp \?.*$ ""
+                request>headers>Referer regexp \?.*$ ""
+                resp_headers>Location regexp \?.*$ ""
+            }
+        }
+    }
+}
+
+# Plain HTTP. Caddy's automatic HTTP->HTTPS redirect server copies the HTTPS
+# server's logger map but runs none of its routes, so log_name never picks a
+# logger there and each request went to both loggers, the access line with
+# the full query. These blocks run the same matchers and send the same
+# redirect Caddy generates (308 to https://{host}{uri}). Caddy answers ACME
+# HTTP-01 challenges in the server itself, before any route, so certificate
+# issuance on :80 is unchanged. scripts/caddy-edge-test.sh checks both.
+http://coves.social, http://img.coves.social, http://tdpl.io, http://pds.coves.me, http://coves.me {
+    import search_query_log_redaction
+    redir https://{host}{uri} 308
+}
+
+# Community subdomains redirect the same way and, as over HTTPS, are not
+# access-logged.
+http://*.coves.social {
+    redir https://{host}{uri} 308
+}
+
 # AppView Domain (root)
 coves.social {
     # ── Tidepool's native-user AP surface (AP_USER_ORIGIN) ──────────────
@@ -337,10 +399,7 @@ coves.social {
     }
 
     # Logging (Docker captures stdout/stderr)
-    log {
-        output stdout
-        format json
-    }
+    import search_query_log_redaction
 
     # Security headers. HSTS and -Server are edge-only and unconditional. The
     # `?` prefix on the rest makes them set-if-absent: the SvelteKit frontend
@@ -408,10 +467,7 @@ img.coves.social {
         -Server
     }
 
-    log {
-        output stdout
-        format json
-    }
+    import search_query_log_redaction
 
     # Images are already compressed; this only benefits the plain-text error
     # bodies the proxy returns, which are explicitly no-store.
@@ -450,10 +506,7 @@ tdpl.io {
         header_up X-Real-IP {remote_host}
     }
 
-    log {
-        output stdout
-        format json
-    }
+    import search_query_log_redaction
 
     header {
         Strict-Transport-Security "max-age=31536000"
@@ -529,10 +582,7 @@ pds.coves.me, coves.me {
     }
 
     # Logging (Docker captures stdout/stderr)
-    log {
-        output stdout
-        format json
-    }
+    import search_query_log_redaction
 
     # Security headers
     header {

@@ -84,7 +84,8 @@ func (h *SearchPostsHandler) HandleSearchPosts(w http.ResponseWriter, r *http.Re
 
 	response, err := h.service.SearchPosts(r.Context(), req)
 	if err != nil {
-		handleServiceError(w, err)
+		// Search errors can quote the query, so their text stays out of the logs.
+		errorMapper.WriteWithoutErrorText(w, err)
 		return
 	}
 	if response.Feed == nil {

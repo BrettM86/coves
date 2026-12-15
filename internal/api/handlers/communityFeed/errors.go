@@ -20,8 +20,3 @@ var errorMapper = xrpc.NewMapper("communityFeed",
 func writeError(w http.ResponseWriter, statusCode int, errorType, message string) {
 	xrpc.WriteError(w, statusCode, errorType, message)
 }
-
-// handleServiceError maps service errors to HTTP responses.
-func handleServiceError(w http.ResponseWriter, err error) {
-	errorMapper.Write(w, err)
-}

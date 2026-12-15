@@ -1,0 +1,21 @@
+{
+  "$type": "social.coves.actor.searchActors#output",
+  "actors": [
+    {
+      "did": "did:plc:alice",
+      "handle": "alice.coves.social",
+      "displayName": "Alice Smith",
+      "avatar": "https://img.example.test/img/avatar_small/plain/did:plc:alice/bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"
+    },
+    {
+      "did": "did:plc:bridged",
+      "handle": "al-ice.lemmy.world.tdpl.io",
+      "origin": "lemmy.world",
+      "originUsername": "Al_Ice",
+      "originUrl": "https://lemmy.world/u/Al_Ice",
+      "originSoftware": "lemmy",
+      "aggregator": true
+    }
+  ],
+  "cursor": "next-page"
+}

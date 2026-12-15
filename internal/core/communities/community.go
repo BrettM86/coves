@@ -419,12 +419,20 @@ type ListCommunitiesRequest struct {
 	Offset        int    `json:"offset"`                  // Pagination offset
 }
 
+// Community search sorts. Relevance keeps the match tiers and orders by
+// subscribers inside each; popular orders every match by subscribers.
+const (
+	SearchSortRelevance = "relevance"
+	SearchSortPopular   = "popular"
+)
+
 // SearchCommunitiesRequest represents query parameters for searching communities
 type SearchCommunitiesRequest struct {
 	Query      string `json:"query"`
 	Visibility string `json:"visibility,omitempty"`
 	Limit      int    `json:"limit"`
 	Offset     int    `json:"offset"`
+	Sort       string `json:"sort,omitempty"` // SearchSortRelevance (default) or SearchSortPopular
 }
 
 // GetDisplayHandle returns the user-facing display format for a community handle
