@@ -23,6 +23,7 @@ var classificationNonTerminalSQL = fmt.Sprintf(`('%s', '%s', '%s')`,
 type ClassificationRepository struct {
 	db          *sql.DB
 	instanceDID string
+	trustsActor func(handle, pdsURL string) bool
 	ageLimits   classification.AgeLimits
 	now         func() time.Time
 }
@@ -378,6 +379,31 @@ func (r *ClassificationRepository) ClaimDue(ctx context.Context, evaluation clas
 	return jobs, nil
 }
 
+// WithScoreAlertBridgeTrust supplies the indexer's bridge identity check.
+func (r *ClassificationRepository) WithScoreAlertBridgeTrust(trustsActor func(handle, pdsURL string) bool) *ClassificationRepository {
+	r.trustsActor = trustsActor
+	return r
+}
+
+// Read scope with the subject so there is no additional lookup between the
+// final provider attempt and storage of a complete or partial result.
+const scoreAlertColumns = `
+            COALESCE(cm.hosted_by_did = $2 AND cm.unhosted_at IS NULL AND EXISTS (
+                SELECT 1 FROM community_hosting_records h
+                WHERE h.host_did = $2 AND h.community_did = cm.did), false),
+            COALESCE(cm.hosted_by_did <> $2 AND cm.hosted_by_did <> '' AND cm.unhosted_at IS NULL, false),
+            COALESCE(author.handle, ''), COALESCE(author.pds_url, '')`
+
+func (r *ClassificationRepository) scoreAlertScope(hosted, federated bool, handle, pdsURL string) classification.ScoreAlertScope {
+	if hosted {
+		return classification.ScoreAlertHosted
+	}
+	if federated && handle != "" && r.trustsActor != nil && !r.trustsActor(handle, pdsURL) {
+		return classification.ScoreAlertNativeAuthor
+	}
+	return classification.ScoreAlertGlobal
+}
+
 // classificationPostSubjectQuery reads a post and its visibility to an
 // anonymous viewer under the instance authority ($2). The hard hides are the
 // read path's own non-admission predicate (postNotHiddenSQL) plus deletion
@@ -389,9 +415,10 @@ func (r *ClassificationRepository) ClaimDue(ctx context.Context, evaluation clas
 // admission.
 var classificationPostSubjectQuery = fmt.Sprintf(`
 		SELECT p.cid, p.title, p.content, COALESCE(p.embed::text, ''), p.author_did, p.community_did,
-			COALESCE(cm.name, ''), %s
+			COALESCE(cm.name, ''), %s, `+scoreAlertColumns+`
 		FROM posts p%s
 		LEFT JOIN communities cm ON cm.did = p.community_did
+		LEFT JOIN users author ON author.did = p.author_did
 		WHERE p.uri = $1`, classificationPostVisibilitySQL, classificationPostAdmissionJoin)
 
 // classificationPostAdmissionJoin joins a post p to its admission row a, which
@@ -441,7 +468,7 @@ var classificationCommentSubjectQuery = func() string {
 	}
 	return fmt.Sprintf(`
 		SELECT c.cid, c.content, c.commenter_did, COALESCE(c.embed::text, ''), subject_posts.chain_community,
-			COALESCE((SELECT cm.name FROM communities cm WHERE cm.did = subject_posts.chain_community), ''),
+			COALESCE(cm.name, ''),
 			COALESCE((SELECT root_post.title FROM posts root_post WHERE root_post.uri = c.root_uri), ''),
 			CASE
 				WHEN c.deleted_at IS NOT NULL
@@ -464,12 +491,14 @@ var classificationCommentSubjectQuery = func() string {
 					CASE WHEN subject_posts.chain_community IS NOT DISTINCT FROM subject_posts.root_community
 						THEN '%[8]s' ELSE '%[6]s' END
 				ELSE '%[9]s'
-			END
+			END, `+scoreAlertColumns+`
 		FROM comments c
 		CROSS JOIN LATERAL (
 			SELECT %[10]s AS root_visibility, %[11]s AS chain_visibility, %[1]s AS chain_community,
 				(SELECT root_post.community_did FROM posts root_post WHERE root_post.uri = c.root_uri) AS root_community
 		) subject_posts
+		LEFT JOIN communities cm ON cm.did = subject_posts.chain_community
+		LEFT JOIN users author ON author.did = c.commenter_did
 		WHERE c.uri = $1`,
 		commentChainCommunitySQL("c"),
 		commentHideReasonAccountBan, commentHideReasonCommunityBan,
@@ -500,6 +529,8 @@ var classificationCommunitySubjectQuery = fmt.Sprintf(`
 // legacy community-repo record.
 func (r *ClassificationRepository) LoadPostSubject(ctx context.Context, subjectURI string) (classification.PostSubject, error) {
 	var (
+		hosted, federated       bool
+		handle, pdsURL          string
 		subject                 classification.PostSubject
 		title, body             sql.NullString
 		embedJSON               string
@@ -508,13 +539,15 @@ func (r *ClassificationRepository) LoadPostSubject(ctx context.Context, subjectU
 		visibility              string
 	)
 	err := r.db.QueryRowContext(ctx, classificationPostSubjectQuery, subjectURI, r.instanceDID).
-		Scan(&subject.CID, &title, &body, &embedJSON, &authorDID, &communityDID, &communityName, &visibility)
+		Scan(&subject.CID, &title, &body, &embedJSON, &authorDID, &communityDID, &communityName, &visibility,
+			&hosted, &federated, &handle, &pdsURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return classification.PostSubject{Visibility: classification.VisibilityMissing}, nil
 	}
 	if err != nil {
 		return classification.PostSubject{}, fmt.Errorf("loading classification post subject: %w", err)
 	}
+	subject.ScoreAlertScope = r.scoreAlertScope(hosted, federated, handle, pdsURL)
 	subject.Visibility = classification.SubjectVisibility(visibility)
 	subject.Fields = classification.PostFieldsFromRecord(nullStringPointer(title), nullStringPointer(body), embedJSON)
 	subject.Fields.CommunityName = communityName
@@ -531,19 +564,23 @@ func (r *ClassificationRepository) LoadPostSubject(ctx context.Context, subjectU
 // reaches and its visibility.
 func (r *ClassificationRepository) LoadCommentSubject(ctx context.Context, subjectURI string) (classification.CommentSubject, error) {
 	var (
+		hosted, federated       bool
+		handle, pdsURL          string
 		subject                 classification.CommentSubject
 		commenterDID, embedJSON string
 		communityDID            sql.NullString
 		visibility              string
 	)
 	err := r.db.QueryRowContext(ctx, classificationCommentSubjectQuery, subjectURI, r.instanceDID).
-		Scan(&subject.CID, &subject.Body, &commenterDID, &embedJSON, &communityDID, &subject.CommunityName, &subject.RootPostTitle, &visibility)
+		Scan(&subject.CID, &subject.Body, &commenterDID, &embedJSON, &communityDID, &subject.CommunityName, &subject.RootPostTitle, &visibility,
+			&hosted, &federated, &handle, &pdsURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return classification.CommentSubject{Visibility: classification.VisibilityMissing}, nil
 	}
 	if err != nil {
 		return classification.CommentSubject{}, fmt.Errorf("loading classification comment subject: %w", err)
 	}
+	subject.ScoreAlertScope = r.scoreAlertScope(hosted, federated, handle, pdsURL)
 	subject.Visibility = classification.SubjectVisibility(visibility)
 	subject.CommunityDID = communityDID.String
 	subject.ImageRefs, subject.ImagesSkipped = classification.CommentImages(commenterDID, embedJSON)

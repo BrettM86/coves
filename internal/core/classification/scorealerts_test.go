@@ -247,3 +247,20 @@ func TestScoreAlerts_TextScopedQuestionHasItsOwnThreshold(t *testing.T) {
 			CommunityDID: "did:plc:alertcommunity",
 		}, "https://coves.social"))
 }
+
+func TestScopedScoreAlerts(t *testing.T) {
+	policy, err := classification.LoadPolicy("")
+	require.NoError(t, err)
+	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.3,hate_harassment:0.6:hosted,fraud_scam:0.6:participant,commercial_spam:0.6:participant", policy)
+	require.NoError(t, err)
+	scores := map[string]float64{"sexual_minors": 0.3, "hate_harassment": 0.7, "fraud_scam": 0.61, "commercial_spam": 0.6}
+	assert.Equal(t, []string{"sexual_minors"}, classification.MetScoreAlertsForScope(scores, thresholds, classification.ScoreAlertGlobal))
+	assert.Equal(t, []string{"sexual_minors", "fraud_scam"}, classification.MetScoreAlertsForScope(scores, thresholds, classification.ScoreAlertNativeAuthor))
+	assert.Equal(t, []string{"sexual_minors", "hate_harassment", "fraud_scam"}, classification.MetScoreAlertsForScope(scores, thresholds, classification.ScoreAlertHosted))
+	_, err = classification.ParseScoreAlerts("fraud_scam:1", policy)
+	require.NoError(t, err)
+	for _, raw := range []string{"fraud_scam:1:hosted", "fraud_scam:1:participant", "fraud_scam:0.6:other", "fraud_scam:0.6:", "fraud_scam:0.6:participant:hosted"} {
+		_, err := classification.ParseScoreAlerts(raw, policy)
+		assert.Error(t, err, raw)
+	}
+}

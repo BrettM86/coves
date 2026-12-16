@@ -264,7 +264,7 @@ Set these in `/opt/coves/.env`; `docker-compose.prod.yml` forwards each one to t
 | `CLASSIFIER_ATTEMPT_LIMIT` | `5` | Attempts before a job is marked failed. |
 | `CLASSIFIER_RETRY_BASE_DELAY` | `1m` | First retry delay; each later retry doubles it. |
 | `CLASSIFIER_PENDING_DEFERRAL` | `10m` | First wait before re-checking a subject that is not yet visible (for example a post awaiting community acceptance); each later deferral of the same job doubles it, capped at 6 hours, and the count resets when the subject is accepted. |
-| `CLASSIFIER_SCORE_ALERTS` | `sexual_minors:0.3` | Score alerts: comma-separated `question:threshold` pairs, threshold in (0, 1]. |
+| `CLASSIFIER_SCORE_ALERTS` | `sexual_minors:0.3` | Comma-separated `question:threshold[:scope]` entries. Global thresholds are in (0, 1] and scoped thresholds in (0, 1). |
 | `CLASSIFIER_SCORE_ALERT_ATTEMPT_LIMIT` | `8` | Send attempts per score alert before it stays undelivered. |
 | `CLASSIFIER_SCORE_ALERT_RETRY_BASE_DELAY` | `1m` | First score alert retry delay; each later retry doubles it, capped at 6 hours. |
 | `CLASSIFIER_SCORE_ALERT_SWEEP_INTERVAL` | `5m` | How often failed score alerts are retried. |
@@ -339,7 +339,17 @@ Re-enqueueing a range revives a failed job that holds a partial result. When the
 
 ### Score alerts
 
-After a result is stored, each `CLASSIFIER_SCORE_ALERTS` pair whose question scores at or above the threshold sends one Telegram message: `Classifier score alert: result <id>, question <key>, subject <post|comment|community>`, then a `URI: <subject AT-URI or community DID>` line and an `Open: <link>` line pointing at the subject on the web app under `APPVIEW_PUBLIC_URL` (left out when no link can be built, such as a comment whose row is gone). Link previews are disabled, so Telegram never fetches the linked page. Question keys are those of the policy (the production policy file; the embedded default `internal/core/classification/policy/default.json` has the same keys): `sexual_explicit`, `sexual_suggestive`, `sexual_minors` (asked only in requests that carry an image, so a text-only result never raises a `sexual_minors` alert), `graphic_violence`, `hate_harassment`, `fraud_scam`, `commercial_spam`. Policy v5 removed `spam_scam`: a `CLASSIFIER_SCORE_ALERTS` value that still names it does not parse, and the AppView refuses to start, so replace it with `fraud_scam` or `commercial_spam` in `/opt/coves/.env` before deploying v5. A failed send is retried by the sweep; an alert that reaches `CLASSIFIER_SCORE_ALERT_ATTEMPT_LIMIT` stays undelivered and is counted in the metrics below.
+Each policy question can appear once in `CLASSIFIER_SCORE_ALERTS`. Choose the scope per question.
+
+| Entry | When Telegram receives an alert |
+|---|---|
+| `question:threshold` | A score at or above the threshold anywhere, including community profiles. |
+| `question:threshold:hosted` | A score strictly above the threshold on a post or comment by any author in an active community whose profile and indexed hosting record both identify this instance as host. |
+| `question:threshold:participant` | Everything covered by `hosted`, plus posts and comments above the threshold in federated communities by non-bridged ATProto authors, including aggregators and users with custom handles. |
+
+For example, `fraud_scam:0.7:participant,hate_harassment:0.8:hosted` covers fraud in both scopes and harassment in hosted communities. Check `TRUSTED_BRIDGE_PDS_HOSTS` before enabling participant alerts. The bridge check uses the stored verified handle and PDS URL. An unconfigured bridge can cause its users to count as native. Restore the previous setting before rolling back to a version that only accepts global entries.
+
+After a result is stored, each matching question sends one Telegram message: `Classifier score alert: result <id>, question <key>, subject <post|comment|community>`, then a `URI: <subject AT-URI or community DID>` line and an `Open: <link>` line pointing at the subject on the web app under `APPVIEW_PUBLIC_URL` (left out when no link can be built, such as a comment whose row is gone). Link previews are disabled, so Telegram never fetches the linked page. Question keys are those of the policy (the production policy file; the embedded default `internal/core/classification/policy/default.json` has the same keys): `sexual_explicit`, `sexual_suggestive`, `sexual_minors` (asked only in requests that carry an image, so a text-only result never raises a `sexual_minors` alert), `graphic_violence`, `hate_harassment`, `fraud_scam`, `commercial_spam`. Policy v5 removed `spam_scam`: a `CLASSIFIER_SCORE_ALERTS` value that still names it does not parse, and the AppView refuses to start, so replace it with `fraud_scam` or `commercial_spam` in `/opt/coves/.env` before deploying v5. A failed send is retried by the sweep; an alert that reaches `CLASSIFIER_SCORE_ALERT_ATTEMPT_LIMIT` stays undelivered and is counted in the metrics below.
 
 The URI and Open lines name the subject. To see the result's scores, or when an alert has no Open line, list results with `GET /xrpc/social.coves.moderation.listClassificationResults?question=<key>&minProbability=<threshold in parts per million>&subjectKind=<kind>` as an admin and pick the entry whose `id` is the alert's result ID; its `subjectUri` and `subject` name the content.
 

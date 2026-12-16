@@ -93,9 +93,10 @@ const (
 // PostSubject is the indexed post a job is about. CID and Fields are empty
 // when Visibility is VisibilityMissing.
 type PostSubject struct {
-	Visibility SubjectVisibility
-	CID        string
-	Fields     PostFields
+	ScoreAlertScope ScoreAlertScope
+	Visibility      SubjectVisibility
+	CID             string
+	Fields          PostFields
 	// ImageRefs are the post's images to classify; ImagesSkipped counts
 	// image slots that yield no ref.
 	ImageRefs     []ImageRef
@@ -109,12 +110,13 @@ type PostSubject struct {
 // unknown, and the classifier text then leaves its line out. CID and Body are
 // empty when Visibility is VisibilityMissing.
 type CommentSubject struct {
-	Visibility    SubjectVisibility
-	CID           string
-	CommunityDID  string
-	CommunityName string
-	RootPostTitle string
-	Body          string
+	ScoreAlertScope ScoreAlertScope
+	Visibility      SubjectVisibility
+	CID             string
+	CommunityDID    string
+	CommunityName   string
+	RootPostTitle   string
+	Body            string
 	// ImageRefs are the comment's images to classify; ImagesSkipped counts
 	// image slots that yield no ref.
 	ImageRefs     []ImageRef

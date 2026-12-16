@@ -596,6 +596,7 @@ func (a *application) buildRepositories() {
 		accountRestriction, postgresRepo.WithLocalInstanceDomain(a.cfg.Instance.Domain),
 	}
 	if a.classificationRepo != nil {
+		a.classificationRepo.WithScoreAlertBridgeTrust(a.bridgeTrust.TrustsActor)
 		communityOptions = append(communityOptions, postgresRepo.WithCommunityClassification(a.classificationEvaluation))
 	}
 	a.communityRepo = postgresRepo.NewCommunityRepository(a.db, a.credentialCipher, communityOptions...)

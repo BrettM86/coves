@@ -204,7 +204,7 @@ type ClassifierConfig struct {
 	RetryBaseDelay  time.Duration
 	PendingDeferral time.Duration
 	// ScoreAlerts is CLASSIFIER_SCORE_ALERTS, comma-separated
-	// question_key:threshold pairs; cmd/server parses it against the policy.
+	// question_key:threshold[:scope] entries parsed against the policy.
 	ScoreAlerts              string
 	ScoreAlertAttemptLimit   int
 	ScoreAlertRetryBaseDelay time.Duration

@@ -13,16 +13,26 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
-// ScoreAlertThreshold is one CLASSIFIER_SCORE_ALERTS entry: an alert is
-// raised when QuestionKey's probability is at least Threshold.
+// ScoreAlertScope describes which alerts a subject qualifies for.
+type ScoreAlertScope int
+
+const (
+	ScoreAlertGlobal       ScoreAlertScope = iota // only unscoped thresholds
+	ScoreAlertNativeAuthor                        // non-bridged user in a federated community
+	ScoreAlertHosted                              // any author in a community hosted here
+)
+
+// ScoreAlertThreshold is one CLASSIFIER_SCORE_ALERTS entry.
 type ScoreAlertThreshold struct {
 	QuestionKey string
 	Threshold   float64
+	scope       string
 }
 
 // ParseScoreAlerts parses CLASSIFIER_SCORE_ALERTS, comma-separated
-// key:threshold pairs, against the policy. Every key must be one of the
-// policy's question keys, appear once, and carry a threshold in (0, 1].
+// key:threshold entries with an optional :hosted or :participant suffix.
+// Every key must be one of the policy's question keys, appear once, and carry a threshold
+// in (0, 1] for global alerts or (0, 1) for scoped alerts.
 // Errors name the setting and the offending key as given.
 func ParseScoreAlerts(raw string, policy Policy) ([]ScoreAlertThreshold, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -47,23 +57,44 @@ func ParseScoreAlerts(raw string, policy Policy) ([]ScoreAlertThreshold, error) 
 		if seen[key] {
 			return nil, fmt.Errorf("CLASSIFIER_SCORE_ALERTS: %q is listed more than once", key)
 		}
+		value, scope, scoped := strings.Cut(value, ":")
+		if scoped && scope != "hosted" && scope != "participant" {
+			return nil, fmt.Errorf("CLASSIFIER_SCORE_ALERTS: invalid scope for %q", key)
+		}
 		threshold, err := strconv.ParseFloat(value, 64)
 		if err != nil || !(threshold > 0 && threshold <= 1) {
 			return nil, fmt.Errorf("CLASSIFIER_SCORE_ALERTS: %q threshold %q must be a number greater than 0 and at most 1", key, value)
 		}
+		if scoped && threshold == 1 {
+			return nil, fmt.Errorf("CLASSIFIER_SCORE_ALERTS: %q scoped threshold must be less than 1", key)
+		}
 		seen[key] = true
-		thresholds = append(thresholds, ScoreAlertThreshold{QuestionKey: key, Threshold: threshold})
+		thresholds = append(thresholds, ScoreAlertThreshold{QuestionKey: key, Threshold: threshold, scope: scope})
 	}
 	return thresholds, nil
 }
 
-// MetScoreAlerts returns the question keys whose probability meets their
-// threshold, in threshold order.
+// MetScoreAlerts returns the global alerts in threshold order.
 // A question with no probability never meets its threshold.
 func MetScoreAlerts(probabilities map[string]float64, thresholds []ScoreAlertThreshold) []string {
+	return MetScoreAlertsForScope(probabilities, thresholds, ScoreAlertGlobal)
+}
+
+// MetScoreAlertsForScope preserves inclusive global thresholds. Scoped
+// alerts require a score strictly above the configured cutoff.
+func MetScoreAlertsForScope(probabilities map[string]float64, thresholds []ScoreAlertThreshold, scope ScoreAlertScope) []string {
 	var met []string
 	for _, threshold := range thresholds {
-		if probability, ok := probabilities[threshold.QuestionKey]; ok && probability >= threshold.Threshold {
+		score, ok := probabilities[threshold.QuestionKey]
+		if !ok {
+			continue
+		}
+		eligible := scope == ScoreAlertHosted || (scope == ScoreAlertNativeAuthor && threshold.scope == "participant")
+		if threshold.scope == "" {
+			if score >= threshold.Threshold {
+				met = append(met, threshold.QuestionKey)
+			}
+		} else if eligible && score > threshold.Threshold {
 			met = append(met, threshold.QuestionKey)
 		}
 	}

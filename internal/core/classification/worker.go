@@ -299,11 +299,12 @@ func (e *requestFailedError) Unwrap() error { return e.err }
 // subject is a job's loaded subject: its visibility, current CID, text
 // content and images.
 type subject struct {
-	visibility    SubjectVisibility
-	cid           string
-	content       Content
-	imageRefs     []ImageRef
-	imagesSkipped int
+	scoreAlertScope ScoreAlertScope
+	visibility      SubjectVisibility
+	cid             string
+	content         Content
+	imageRefs       []ImageRef
+	imagesSkipped   int
 }
 
 // process takes one claimed job to its next state. The subject's images go
@@ -382,7 +383,7 @@ func (w *Worker) process(ctx context.Context, job ClaimedJob) error {
 	// run sends one batch and adds it to progress, reporting whether the job
 	// goes on to its next batch.
 	run := func(request batchRequest, textAnswered bool) (bool, error) {
-		batch, stored, err := w.classifyBatch(ctx, job, request, current.content, textAnswered)
+		batch, stored, err := w.classifyBatch(ctx, job, request, &current, textAnswered)
 		var failed *requestFailedError
 		if errors.As(err, &failed) {
 			return false, w.handleRequestFailure(ctx, job, current, progress, failed.modelID, failed.err)
@@ -553,7 +554,7 @@ func (w *Worker) closeSuperseded(ctx context.Context, job ClaimedJob) error {
 // with a nil error means the job is done with for this run: given back by the
 // cycle deadline, settled by the subject check, failed and recorded, or ended
 // while the request was in flight.
-func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, request batchRequest, content Content, answered bool) (BatchProgress, bool, error) {
+func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, request batchRequest, current *subject, answered bool) (BatchProgress, bool, error) {
 	index, refs := request.index, request.refs
 	if ctx.Err() != nil {
 		// The previous batch's request may have outlived the run; the claim
@@ -573,14 +574,14 @@ func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, request batc
 	}
 	if len(refs) > 0 {
 		// The fetches took time in which the subject may have changed.
-		current, err := w.loadSubject(ctx, &job)
+		refreshed, err := w.loadSubject(ctx, &job)
 		if err != nil {
 			return BatchProgress{}, false, err
 		}
-		if settled, err := w.settleUnclassifiable(ctx, job, current); settled {
+		if settled, err := w.settleUnclassifiable(ctx, job, refreshed); settled {
 			return BatchProgress{}, false, err
 		}
-		content = current.content
+		*current = refreshed
 	}
 	questions := request.questions
 	if len(images) == 0 {
@@ -642,6 +643,7 @@ func (w *Worker) classifyBatch(ctx context.Context, job ClaimedJob, request batc
 		return BatchProgress{}, false, errDailyCapReached
 	}
 
+	content := current.content
 	content.Images = images
 	if request.withoutText {
 		content.Text, content.TextTruncated = "", false
@@ -809,7 +811,7 @@ func (w *Worker) buildResult(current subject, progress []BatchProgress) Result {
 	if result.ImagesSent > 0 {
 		result.ModelID = w.cfg.Evaluation.ImageModelID
 	}
-	result.AlertQuestions = MetScoreAlerts(result.Probabilities, w.scoreAlertThresholds)
+	result.AlertQuestions = MetScoreAlertsForScope(result.Probabilities, w.scoreAlertThresholds, current.scoreAlertScope)
 	return result
 }
 
@@ -851,11 +853,12 @@ func (w *Worker) loadSubjectByKind(ctx context.Context, job *ClaimedJob) (subjec
 			return subject{}, err
 		}
 		return subject{
-			visibility:    post.Visibility,
-			cid:           post.CID,
-			content:       NewPostContent(post.Fields, w.cfg.TextCharLimit),
-			imageRefs:     post.ImageRefs,
-			imagesSkipped: post.ImagesSkipped,
+			scoreAlertScope: post.ScoreAlertScope,
+			visibility:      post.Visibility,
+			cid:             post.CID,
+			content:         NewPostContent(post.Fields, w.cfg.TextCharLimit),
+			imageRefs:       post.ImageRefs,
+			imagesSkipped:   post.ImagesSkipped,
 		}, nil
 	case SubjectKindComment:
 		comment, err := w.repo.LoadCommentSubject(ctx, job.SubjectURI)
@@ -864,8 +867,9 @@ func (w *Worker) loadSubjectByKind(ctx context.Context, job *ClaimedJob) (subjec
 		}
 		job.CommunityDID = comment.CommunityDID
 		return subject{
-			visibility: comment.Visibility,
-			cid:        comment.CID,
+			scoreAlertScope: comment.ScoreAlertScope,
+			visibility:      comment.Visibility,
+			cid:             comment.CID,
 			content: NewCommentContent(CommentFields{
 				CommunityName: comment.CommunityName,
 				PostTitle:     comment.RootPostTitle,

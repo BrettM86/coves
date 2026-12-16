@@ -583,3 +583,117 @@ func TestClassificationSexualMinorsIsAskedOnlyWithAnImage(t *testing.T) {
 	assert.Equal(t, f.resultID(t, imagePost), alerts[0].ResultID)
 	assert.Equal(t, "sexual_minors", alerts[0].QuestionKey)
 }
+
+func TestScoreAlertScope(t *testing.T) {
+	f := newClassificationFixture(t, nil)
+	ctx := t.Context()
+	author := f.author(t, "custom")
+	bridge := f.author(t, "bridge")
+	aggregator := f.author(t, "aggregator")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := f.db.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	exec("UPDATE users SET pds_url='https://pds.bridge.test' WHERE did=$1", bridge)
+	exec("INSERT INTO aggregators (did,display_name,record_uri,record_cid) VALUES ($1,'Test','at://aggregate','cid')", aggregator)
+	trustsActor := func(handle, pds string) bool { return handle == "bridge.test" && pds == "https://pds.bridge.test" }
+	f.repo.WithScoreAlertBridgeTrust(trustsActor)
+	root := f.visiblePost(t, f.community, bridge, "3lscoperoot01", "Root")
+	post := f.visiblePost(t, f.community, aggregator, "3lscopepost01", "Aggregator")
+	comment := seedClassificationComment(t, f.db, author, "3lscopereply1", root, root, "Reply")
+	bridgeComment := seedClassificationComment(t, f.db, bridge, "3lscopereply2", root, root, "Reply")
+	checkPost := func(uri string, want classification.ScoreAlertScope) {
+		t.Helper()
+		got, err := f.repo.LoadPostSubject(ctx, uri)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.ScoreAlertScope)
+	}
+	checkComment := func(uri string, want classification.ScoreAlertScope) {
+		t.Helper()
+		got, err := f.repo.LoadCommentSubject(ctx, uri)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.ScoreAlertScope)
+	}
+	exec("UPDATE communities SET hosted_by_did='did:web:external.test' WHERE did=$1", f.community)
+	checkComment(comment, classification.ScoreAlertNativeAuthor)
+	checkComment(bridgeComment, classification.ScoreAlertGlobal)
+	checkPost(root, classification.ScoreAlertGlobal)
+	checkPost(post, classification.ScoreAlertNativeAuthor)
+
+	exec("UPDATE communities SET hosted_by_did=$1 WHERE did=$2", classificationInstanceDID, f.community)
+	checkPost(post, classification.ScoreAlertGlobal)
+	exec("INSERT INTO community_hosting_records (host_did,community_did,record_uri) VALUES ($1,$2,$3)", classificationInstanceDID, f.community, "at://"+classificationInstanceDID+"/social.coves.community.hosting/"+f.community)
+	checkPost(post, classification.ScoreAlertHosted)
+	checkPost(root, classification.ScoreAlertHosted)
+	checkComment(bridgeComment, classification.ScoreAlertHosted)
+	exec("UPDATE communities SET unhosted_at=now() WHERE did=$1", f.community)
+	checkPost(post, classification.ScoreAlertGlobal)
+	checkComment(comment, classification.ScoreAlertGlobal)
+}
+
+func TestScopedScoreAlertPersistence(t *testing.T) {
+	policy, err := classification.LoadPolicy("")
+	require.NoError(t, err)
+	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.3,fraud_scam:0.6:participant,hate_harassment:0.6:hosted", policy)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		host string
+		want []string
+	}{
+		{"did:web:external.test", []string{"sexual_minors"}},
+		{classificationInstanceDID, []string{"fraud_scam", "hate_harassment", "sexual_minors"}},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			scores := scoreAlertProbabilities(0.4, 0.9)
+			scores["hate_harassment"] = 0.8
+			f := newClassificationFixture(t, cloudflaretest.Canned(scores, classificationCannedInputTokens))
+			pds := &classificationImagePDS{}
+			post := f.imagePost(t, pds, f.author(t, "bridge"), "3lclsalert0001", "Alert lighthouse gulls")
+			_, err := f.db.ExecContext(t.Context(), "UPDATE communities SET hosted_by_did=$1 WHERE did=$2", tc.host, f.community)
+			require.NoError(t, err)
+			_, err = f.db.ExecContext(t.Context(), "INSERT INTO community_hosting_records (host_did,community_did,record_uri) VALUES ($1,$2,$3)", tc.host, f.community, "at://"+tc.host+"/social.coves.community.hosting/"+f.community)
+			require.NoError(t, err)
+			f.enqueue(t, post, classificationT0)
+			f.repo.WithScoreAlertBridgeTrust(func(handle, _ string) bool { return handle == "bridge.test" })
+			worker := f.imageWorker(t, pds, nil, classification.WithScoreAlerts(thresholds, nil))
+			f.run(t, worker, classificationT0)
+			assert.Equal(t, "classified", f.job(t, post).Status)
+			var got []string
+			for _, alert := range f.scoreAlerts(t) {
+				got = append(got, alert.QuestionKey)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestScopedScoreAlertPartialResult(t *testing.T) {
+	policy, err := classification.LoadPolicy("")
+	require.NoError(t, err)
+	thresholds, err := classification.ParseScoreAlerts("sexual_minors:0.3,fraud_scam:0.6:participant,hate_harassment:0.6:hosted", policy)
+	require.NoError(t, err)
+	scores := scoreAlertProbabilities(0.4, 0.9)
+	scores["hate_harassment"] = 0.8
+	f := newClassificationFixture(t, answersInTurn([]map[string]float64{scores, nil, nil}, []int{101, 0, 0}))
+	f.repo.WithScoreAlertBridgeTrust(func(handle, _ string) bool { return handle == "bridge.test" })
+	pds := &classificationImagePDS{}
+	post := f.seedEightImagePost(t, pds, "custompartial", 421)
+	_, err = f.db.ExecContext(t.Context(), "UPDATE communities SET hosted_by_did='did:web:external.test' WHERE did=$1", f.community)
+	require.NoError(t, err)
+	f.enqueue(t, post, classificationT0)
+	worker := f.imageWorker(t, pds, func(cfg *classification.WorkerConfig) { cfg.AttemptLimit = 2 }, classification.WithScoreAlerts(thresholds, nil))
+	f.run(t, worker, classificationT0)
+	require.Equal(t, "retrying", f.job(t, post).Status)
+	f.run(t, worker, classificationT0.Add(time.Minute))
+	require.Len(t, f.sent(t), 3)
+	job := f.job(t, post)
+	assert.Equal(t, "failed", job.Status)
+	assert.Equal(t, 2, job.AttemptCount)
+	assert.True(t, f.partialResult(t, post).Partial)
+	var got []string
+	for _, alert := range f.scoreAlerts(t) {
+		got = append(got, alert.QuestionKey)
+	}
+	assert.Equal(t, []string{"fraud_scam", "sexual_minors"}, got)
+}
