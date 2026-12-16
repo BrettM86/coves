@@ -51,10 +51,19 @@
 # contracts write straight to the PDS to bypass the AppView's synchronous
 # indexing, but until now that record still lived on the ONE PDS the AppView
 # fronts, holds credentials for, and can read directly. A record on pds2 is one
-# the AppView has no session on and no configured address for: the only way it
-# can appear on a serving endpoint is the firehose, and the only way its blobs
+# the AppView has no session on and reads from no configured address: the only
+# way it can appear on a serving endpoint is the firehose, and the only way its blobs
 # can be fetched is by resolving its DID against the PLC and following the
 # service endpoint in the DID document.
+#
+# pds2's public hostname is pds2.test (its DID documents name
+# https://pds2.test), served through labeler-front's TLS listener with the test
+# CA. The only AppView setting that grants pds2 trust is
+# TRUSTED_BRIDGE_PDS_HOSTS in .env.ci, which makes pds2 a trusted bridge host:
+# its users index, its communities need no hosting record, and the bridged-vote
+# poller polls it. HANDLE_WELL_KNOWN_HOSTS in .env.ci routes `.pds2.test`
+# handle checks to localhost:3011. The AppView trusts the test CA through
+# SSL_CERT_DIR so its https://pds2.test calls verify.
 #
 # WHY JETSTREAM READS THE RELAY RATHER THAN A SECOND JETSTREAM READING PDS2
 #
@@ -108,9 +117,13 @@ services:
     # Every service joins this namespace and so reads this container's
     # /etc/hosts. coves.social is the instance's did:web host; mapping it to
     # loopback sends the PDS's https://coves.social requests to labeler-front.
-    # See labeler-front below.
+    # pds2.test is pds2's public hostname; mapping it to loopback sends the
+    # AppView's https://pds2.test and the relay's http/ws://pds2.test requests
+    # to labeler-front, which proxies them to pds2 on :3011. See labeler-front
+    # below.
     extra_hosts:
       - "coves.social:127.0.0.1"
+      - "pds2.test:127.0.0.1"
     networks:
       - ci
 
@@ -321,13 +334,21 @@ services:
   #
   # WHAT MAKES IT A DIFFERENT HOST
   #
-  #   * Its own port. @atproto/pds derives its public URL from PDS_HOSTNAME,
-  #     special-casing localhost to `http://localhost:${PDS_PORT}` (any other
-  #     hostname becomes https://, which nothing here can serve). So both
-  #     PDSes keep PDS_HOSTNAME=localhost and are distinguished by port — the
-  #     DID documents they write carry http://localhost:3001 and
-  #     http://localhost:3011 respectively, which is what every consumer, the
-  #     image proxy, and the relay key their host association on.
+  #   * Its own public hostname, pds2.test, and its own port, 3011.
+  #     @atproto/pds derives its public URL from PDS_HOSTNAME, special-casing
+  #     only localhost to `http://localhost:${PDS_PORT}`; any other hostname
+  #     becomes `https://<hostname>`. So the DID documents pds2 writes carry
+  #     https://pds2.test (pds1's carry http://localhost:3001), which is what
+  #     every consumer, the image proxy, the bridge trust list and the relay
+  #     key their host association on. A dotted hostname is what lets the
+  #     AppView trust it: TRUSTED_BRIDGE_PDS_HOSTS=https://pds2.test in .env.ci,
+  #     and a `c-<name>.pds2.test` handle shares the registrable domain
+  #     pds2.test with the endpoint (a `.localhost` handle would be refused by
+  #     indigo's handle syntax before any resolution). netns maps pds2.test to
+  #     loopback, and labeler-front serves it: https on 443 with a test-CA leaf
+  #     the AppView trusts (SSL_CERT_DIR), plain http and ws on 80 for the
+  #     relay's --crawl-insecure-ws. Tests and scripts still reach pds2
+  #     directly at http://localhost:3011 (PDS2_URL).
   #   * Its own volume, so its repos and blobs are physically elsewhere. A blob
   #     fetched from pds2 cannot be served by pds1 by accident.
   #   * Its own handle domain, `.pds2.test`. `.test` is RFC 6761 reserved and
@@ -344,7 +365,7 @@ services:
     image: coves/pds:0.4.5044-longhandles-4
     network_mode: "service:netns"
     environment:
-      PDS_HOSTNAME: localhost
+      PDS_HOSTNAME: pds2.test
       PDS_PORT: 3011
       PDS_DATA_DIRECTORY: /pds
       PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
@@ -502,6 +523,11 @@ services:
         condition: service_healthy
       pds2:
         condition: service_healthy
+      # The relay crawls pds2 as pds2.test (BigSky ties an account to the
+      # crawled host equal to its DID document's endpoint host), which
+      # labeler-front's port-80 listener proxies to pds2.
+      labeler-front:
+        condition: service_healthy
 
   # Latest compatible jetstream-legacy main SHA; current Jetstream v2 uses a
   # different configuration contract and is a separate migration.
@@ -623,7 +649,11 @@ services:
   # So this front, together with netns's extra_hosts entry and the PDS's
   # NODE_EXTRA_CA_CERTS:
   #   * serves https://coves.social with a certificate signed by a test CA that
-  #     labeler-tls-cert generates and only the PDS trusts;
+  #     labeler-tls-cert generates. Two services trust that CA and nothing else
+  #     does: the primary PDS (NODE_EXTRA_CA_CERTS) and the AppView
+  #     (SSL_CERT_DIR, for https://pds2.test; that trust is not scoped to a
+  #     hostname, so the AppView would also accept the coves.social
+  #     certificate);
   #   * serves /.well-known/did.json from the server-did-document volume and
   #     rewrites the serviceEndpoint "http://127.0.0.1:8081" to
   #     "https://coves.social";
@@ -639,10 +669,15 @@ services:
   #     which dials plain http. They get the unrewritten #atproto_labeler
   #     endpoint, http://127.0.0.1:8081, which they can reach directly.
   #
+  # It also fronts pds2's public hostname, pds2.test: https on 443 with the
+  # pds2.test certificate for the AppView, plain http and ws on 80 for the
+  # relay, both proxied to pds2 on :3011 (see the pds2.test server blocks).
+  #
   # Its healthcheck does not touch the AppView, which starts after the PDS.
 
-  # Writes the test CA and the coves.social leaf certificate into the
-  # labeler-tls volume. Skips the work when they are already there. Uses the
+  # Writes the test CA and the coves.social and pds2.test leaf certificates
+  # into the labeler-tls volume. A volume missing any of them (one kept from
+  # before pds2.test existed) is regenerated whole. Skips the work when they are already there. Uses the
   # postgres image the stack already pulls, which ships the openssl CLI.
   labeler-tls-cert:
     image: postgres:15
@@ -653,7 +688,8 @@ services:
       - |
         set -eu
         dir=/labeler-tls
-        if [ -s "$$dir/ca.crt" ] && [ -s "$$dir/coves.social.crt" ] && [ -s "$$dir/coves.social.key" ]; then
+        if [ -s "$$dir/ca.crt" ] && [ -s "$$dir/coves.social.crt" ] && [ -s "$$dir/coves.social.key" ] &&
+            [ -s "$$dir/pds2.test.crt" ] && [ -s "$$dir/pds2.test.key" ]; then
             echo "test certificates already present"
             exit 0
         fi
@@ -663,20 +699,24 @@ services:
             -addext "basicConstraints=critical,CA:TRUE" \
             -addext "keyUsage=critical,keyCertSign,cRLSign" \
             -keyout "$$work/ca.key" -out "$$work/ca.crt"
-        openssl req -newkey rsa:2048 -nodes -subj "/CN=coves.social" \
-            -keyout "$$work/coves.social.key" -out "$$work/coves.social.csr"
-        printf '%s\n' \
-            'basicConstraints=critical,CA:FALSE' \
-            'keyUsage=critical,digitalSignature,keyEncipherment' \
-            'extendedKeyUsage=serverAuth' \
-            'subjectAltName=DNS:coves.social' >"$$work/leaf.ext"
-        openssl x509 -req -days 825 -in "$$work/coves.social.csr" \
-            -CA "$$work/ca.crt" -CAkey "$$work/ca.key" -CAcreateserial \
-            -extfile "$$work/leaf.ext" -out "$$work/coves.social.crt"
-        openssl verify -CAfile "$$work/ca.crt" "$$work/coves.social.crt"
-        chmod 0644 "$$work/ca.crt" "$$work/coves.social.crt" "$$work/coves.social.key"
+        for name in coves.social pds2.test; do
+            openssl req -newkey rsa:2048 -nodes -subj "/CN=$$name" \
+                -keyout "$$work/$$name.key" -out "$$work/$$name.csr"
+            printf '%s\n' \
+                'basicConstraints=critical,CA:FALSE' \
+                'keyUsage=critical,digitalSignature,keyEncipherment' \
+                'extendedKeyUsage=serverAuth' \
+                "subjectAltName=DNS:$$name" >"$$work/$$name.ext"
+            openssl x509 -req -days 825 -in "$$work/$$name.csr" \
+                -CA "$$work/ca.crt" -CAkey "$$work/ca.key" -CAcreateserial \
+                -extfile "$$work/$$name.ext" -out "$$work/$$name.crt"
+            openssl verify -CAfile "$$work/ca.crt" "$$work/$$name.crt"
+            chmod 0644 "$$work/$$name.crt" "$$work/$$name.key"
+        done
+        chmod 0644 "$$work/ca.crt"
         # The CA goes last: its presence is what the check above treats as done.
-        mv "$$work/coves.social.key" "$$work/coves.social.crt" "$$dir/"
+        mv "$$work/coves.social.key" "$$work/coves.social.crt" \
+            "$$work/pds2.test.key" "$$work/pds2.test.crt" "$$dir/"
         mv "$$work/ca.crt" "$$dir/"
         rm -rf "$$work"
     volumes:
@@ -749,6 +789,63 @@ services:
                 return 404;
             }
         }
+
+        # pds2's public hostname (see pds2 above). https for the AppView, which
+        # trusts the test CA through SSL_CERT_DIR; plain http and ws for the
+        # relay's --crawl-insecure-ws. Both proxy to pds2 unchanged, with
+        # websocket upgrade headers and a long read timeout because the relay's
+        # subscribeRepos connection is a websocket that can sit idle.
+        server {
+            listen 127.0.0.1:443 ssl;
+            server_name pds2.test;
+            ssl_certificate /labeler-tls/pds2.test.crt;
+            ssl_certificate_key /labeler-tls/pds2.test.key;
+            client_max_body_size 0;
+
+            location = /_labeler_front_health {
+                default_type text/plain;
+                return 200 'ok';
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:3011;
+                proxy_http_version 1.1;
+                proxy_set_header Host $$host;
+                proxy_set_header Upgrade $$http_upgrade;
+                proxy_set_header Connection $$connection_upgrade;
+                proxy_read_timeout 1d;
+                proxy_send_timeout 1d;
+                proxy_buffering off;
+            }
+        }
+
+        server {
+            listen 127.0.0.1:80;
+            server_name pds2.test;
+            client_max_body_size 0;
+
+            location = /_labeler_front_health {
+                default_type text/plain;
+                return 200 'ok';
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:3011;
+                proxy_http_version 1.1;
+                proxy_set_header Host $$host;
+                proxy_set_header Upgrade $$http_upgrade;
+                proxy_set_header Connection $$connection_upgrade;
+                proxy_read_timeout 1d;
+                proxy_send_timeout 1d;
+                proxy_buffering off;
+            }
+        }
+        CONF
+        cat >/etc/nginx/conf.d/00-connection-upgrade.conf <<'CONF'
+        map $$http_upgrade $$connection_upgrade {
+            default upgrade;
+            ''      close;
+        }
         CONF
         exec nginx -g 'daemon off;'
     volumes:
@@ -757,12 +854,16 @@ services:
     healthcheck:
       # Verifies the certificate against the test CA and the coves.social
       # mapping in /etc/hosts, which is what the PDS relies on, and the
-      # plain-http listener the relay and DID_WEB_HOSTS rely on.
+      # plain-http listener the relay and DID_WEB_HOSTS rely on; then the same
+      # for pds2.test, which the AppView (https) and the relay (http) rely on.
+      # Answered by nginx itself, so it does not depend on pds2 being up.
       test:
         - CMD-SHELL
         - >-
           curl -fsS --cacert /labeler-tls/ca.crt https://coves.social/_labeler_front_health | grep -qx ok &&
-          curl -fsS http://coves.social/_labeler_front_health | grep -qx ok
+          curl -fsS http://coves.social/_labeler_front_health | grep -qx ok &&
+          curl -fsS --cacert /labeler-tls/ca.crt https://pds2.test/_labeler_front_health | grep -qx ok &&
+          curl -fsS http://pds2.test/_labeler_front_health | grep -qx ok
       interval: 2s
       timeout: 3s
       retries: 15
@@ -801,6 +902,13 @@ services:
       # record of what the server actually did.
       LOG_ENABLED: "true"
       LOG_LEVEL: info
+      # Adds the test CA (and the leaf certificates beside it) to the system
+      # roots Go's crypto/x509 loads, so the AppView's https://pds2.test calls
+      # verify labeler-front's pds2.test certificate. The AppView sets no
+      # custom RootCAs anywhere, so this reaches every HTTP client it builds.
+      SSL_CERT_DIR: /etc/ssl/certs:/labeler-tls
+    volumes:
+      - labeler-tls:/labeler-tls:ro
     healthcheck:
       # Overrides the image's own HEALTHCHECK, which probes port 8080.
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8081/xrpc/_health"]
@@ -814,10 +922,13 @@ services:
         condition: service_healthy
       # Not because the AppView connects to pds2 at boot — it has no
       # credentials there and never will — but because it resolves DIDs to it
-      # on demand (identity resolution, image-proxy blob fetches). A pds2 that
-      # is still starting turns those into 502s in a contract that has nothing
-      # to say about startup ordering.
+      # on demand (identity resolution, image-proxy blob fetches, the
+      # bridged-vote poller). A pds2 that is still starting turns those into
+      # 502s in a contract that has nothing to say about startup ordering.
       pds2:
+        condition: service_healthy
+      # https://pds2.test is served by labeler-front.
+      labeler-front:
         condition: service_healthy
       plc-directory:
         condition: service_healthy
@@ -927,7 +1038,8 @@ volumes:
   # the relay re-reads each repo from seq 0.
   relay-data:
   jetstream-data:
-  # The test CA and coves.social certificate for labeler-front. Removed with the
+  # The test CA and the coves.social and pds2.test certificates for
+  # labeler-front. Removed with the
   # other state volumes, so every stack generates its own.
   labeler-tls:
   # The did:web:coves.social document: written by the bootstrap (runner),

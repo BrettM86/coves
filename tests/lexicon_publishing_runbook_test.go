@@ -87,6 +87,44 @@ func lexiconPublishArguments(markdown string) []string {
 	return arguments
 }
 
+// stepPublishArguments returns the operands of the goat lex publish commands
+// under one top-level numbered step comment ("# 2. ...") of the runbook.
+func stepPublishArguments(markdown, step string) []string {
+	var arguments []string
+	for _, block := range shellBlocks(markdown) {
+		inStep := false
+		for _, command := range joinedShellLines(block) {
+			if marker := topLevelStepMarker(command); marker != "" {
+				inStep = marker == step
+				continue
+			}
+			fields := strings.Fields(command)
+			if !inStep || len(fields) < 3 || fields[0] != "goat" || fields[1] != "lex" || fields[2] != "publish" {
+				continue
+			}
+			for _, field := range fields[3:] {
+				if !strings.HasPrefix(field, "-") {
+					arguments = append(arguments, field)
+				}
+			}
+		}
+	}
+	return arguments
+}
+
+// topLevelStepMarker returns N for a "# N. ..." shell comment, else "".
+func topLevelStepMarker(command string) string {
+	rest, found := strings.CutPrefix(command, "# ")
+	if !found {
+		return ""
+	}
+	number, _, found := strings.Cut(rest, ". ")
+	if !found || number == "" || strings.Trim(number, "0123456789") != "" {
+		return ""
+	}
+	return number
+}
+
 // lexiconRelativePath normalizes a repository-relative publish operand to the
 // path vocabulary used by the reviewed holdback policy.
 func lexiconRelativePath(argument string) string {
@@ -269,6 +307,31 @@ func TestLexiconPublishingRunbookSafety(t *testing.T) {
 			"the runbook must state that banView is published as it stands so operators do not rewrite its existing wire shape")
 		assert.True(t, strings.Contains(lowerRunbook, "verb\u2013noun") || strings.Contains(lowerRunbook, "verb-noun"),
 			"the runbook must preserve the reviewed verb-noun endpoint naming decision")
+
+		// community/defs.json carries the unpublished bridgedStats view addition,
+		// so, like heldBackPaths, it must be absent from step 2's --update
+		// republish of the live namespaces while it is pending; a later one-time
+		// step publishes it, and the held-back section must say so in one
+		// paragraph naming both.
+		stepTwoArguments := stepPublishArguments(runbook, "2")
+		assert.NotEmpty(t, stepTwoArguments,
+			"the runbook must keep a step 2 publish command for the pending-update check to inspect")
+		for _, pendingPath := range []string{"community/defs.json"} {
+			assert.Equalf(t, -1, argumentIndex(stepTwoArguments, pendingPath),
+				"%s has a pending update and must not appear in step 2's publish command, which republishes every changed schema", pendingPath)
+		}
+		pendingBridgedStatsView := false
+		for _, paragraph := range strings.Split(markdownSection(runbook, "Published and held back"), "\n\n") {
+			lowerParagraph := strings.ToLower(paragraph)
+			if strings.Contains(paragraph, "community/defs.json") &&
+				strings.Contains(paragraph, "bridgedStats") &&
+				(strings.Contains(lowerParagraph, "not yet published") || strings.Contains(lowerParagraph, "pending")) {
+				pendingBridgedStatsView = true
+				break
+			}
+		}
+		assert.True(t, pendingBridgedStatsView,
+			"the Published and held back section must state, in one paragraph naming community/defs.json and bridgedStats, that the bridgedStats view change is not yet published (pending)")
 
 		for _, gate := range []string{
 			"goat lex lint",

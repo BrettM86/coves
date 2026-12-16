@@ -83,7 +83,7 @@ wait_for_relay_crawling() {
             -H "Authorization: Bearer $admin_key" \
             "http://localhost:2470/admin/subs/getUpstreamConns" 2>/dev/null || true)
         missing=""
-        for host in localhost:3001 localhost:3011; do
+        for host in localhost:3001 "${PDS2_HOSTNAME:-pds2.test}"; do
             [[ $conns == *"\"$host\""* ]] || missing+="${missing:+, }$(relay_host_label "$host")"
         done
         if [[ -z $missing ]]; then
@@ -100,12 +100,12 @@ wait_for_relay_crawling() {
     return 1
 }
 
-# relay_host_label turns a crawl target into something a reader can act on: the
-# ports differ by two characters and the roles do not.
+# relay_host_label turns a crawl target into something a reader can act on:
+# the addresses do not say which role each host plays.
 relay_host_label() {
     case $1 in
         localhost:3001) echo "the AppView's PDS ($1)" ;;
-        localhost:3011) echo "the federated PDS, pds2 ($1)" ;;
+        "${PDS2_HOSTNAME:-pds2.test}") echo "the federated PDS, pds2 ($1)" ;;
         *) echo "$1" ;;
     esac
 }

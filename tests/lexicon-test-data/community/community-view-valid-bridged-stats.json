@@ -1,0 +1,16 @@
+{
+  "$type": "social.coves.community.defs#communityView",
+  "did": "did:plc:gamingcommunity1",
+  "handle": "gaming.lemmy.world.ap.bridge.test",
+  "name": "gaming",
+  "origin": "lemmy.world",
+  "originUrl": "https://lemmy.world/c/gaming",
+  "originSoftware": "lemmy",
+  "bridgedStats": {
+    "subscribers": 1234,
+    "posts": 567,
+    "comments": 8910,
+    "activeUsersMonth": 42,
+    "asOf": "2026-12-14T08:09:10Z"
+  }
+}

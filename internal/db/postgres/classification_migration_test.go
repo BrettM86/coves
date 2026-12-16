@@ -21,6 +21,8 @@ func TestClassificationMigration095_DownDropsTablesAndUpRestoresThem(t *testing.
 	t.Parallel()
 	db := testkit.DB(t)
 
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
+
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -95,6 +97,8 @@ func TestClassificationMigration096_DownDropsBatchTableAndUpRestoresIt(t *testin
 		require.NoError(t, db.QueryRow(`SELECT to_regclass($1)`, table).Scan(&relation))
 		return relation.Valid
 	}
+
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
@@ -182,6 +186,8 @@ func TestClassificationMigration097_DownDropsVerdictTableAndUpRestoresIt(t *test
 		return relation.Valid
 	}
 
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
+
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -245,6 +251,8 @@ func TestClassificationMigration098_DownDropsScoreAlertTableAndUpRestoresIt(t *t
 		require.NoError(t, db.QueryRow(`SELECT to_regclass($1)`, table).Scan(&relation))
 		return relation.Valid
 	}
+
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
@@ -314,6 +322,8 @@ func TestClassificationMigration099_DownDropsDeferralCountAndUpRestoresIt(t *tes
 	}
 	require.True(t, columnExists(), "099's Up must add classification_jobs.deferral_count")
 
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
+
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -377,6 +387,8 @@ func TestClassificationMigration100_DownDropsPartialAndUpRestoresIt(t *testing.T
 		return exists
 	}
 	require.True(t, columnExists(), "100's Up must add classification_results.partial")
+
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 

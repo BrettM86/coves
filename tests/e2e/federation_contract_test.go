@@ -7,10 +7,15 @@
 // "honest direct-PDS-path testing, not federation (the record still lives on
 // the one PDS the stack fronts)". This file is the federation half §3.4a asks for
 // instead. Every record below is written into a repo hosted on pds2
-// (docker-compose.ci.yml), a host the AppView has no session on, no credentials
-// for, and no configuration naming. Everything it learns about those repos it
-// learns from the relay's firehose and from resolving their DIDs against the
-// shared PLC.
+// (docker-compose.ci.yml), a host the AppView has no session on and no
+// credentials for. pds2's public hostname is pds2.test, so its DID documents
+// name https://pds2.test. The only AppView setting that grants pds2 trust is
+// TRUSTED_BRIDGE_PDS_HOSTS=https://pds2.test; HANDLE_WELL_KNOWN_HOSTS routes
+// .pds2.test handle checks to it. The AppView reaches https://pds2.test over TLS
+// because it trusts the CI CA (SSL_CERT_DIR), and that CA trust is not scoped
+// to any hostname. Everything the AppView learns
+// about those repos it learns from the relay's firehose and from resolving
+// their DIDs against the shared PLC.
 //
 // These contracts live ALONGSIDE the direct-PDS ones rather than replacing
 // them, and they carry no ingestion markers of their own: the collections are
@@ -32,21 +37,20 @@
 //	         is local.
 //	vote     lives in the VOTER's repo → same shape as comments.
 //
-// # THE STRUCTURAL LIMIT: A FEDERATED IDENTITY CANNOT BECOME A USER
+// # pds2 IS A TRUSTED BRIDGE HOST
 //
-// Measured on this topology, not inferred. A repo on pds2 can carry comments
-// and votes that index perfectly well, because neither table has a foreign key
-// on its author (migrations 014 and 016 both removed/omitted one deliberately,
-// so out-of-order firehose delivery cannot fail a write). What that repo's
-// owner CANNOT do is become a row in `users`, and two independent things
-// The user consumer indexes profile events only for DIDs it has already seen,
-// with one exception: an identity whose resolved PDS host is in
-// TRUSTED_BRIDGE_PDS_HOSTS (user_consumer.go's handleProfileCommit). That list
-// is empty in .env.ci, so a pds2 profile is default-denied and silently
-// ignored. TestFederatedIdentityIsNotIndexed asserts this.
+// The AppView trusts pds2 as a bridge PDS (TRUSTED_BRIDGE_PDS_HOSTS). Two
+// things follow, each with its own contract below:
 //
-// So a federated comment is served with its author's handle rendered as the
-// DID, which is asserted below rather than worked around.
+//   - a pds2 identity that writes social.coves.actor.profile becomes a user
+//     (TestFederatedIdentityIsIndexed);
+//   - a pds2 community is admitted without a hosting record
+//     (TestTrustedHostCommunityIndexedWithoutHostingRecord).
+//
+// A pds2 identity that writes no profile is still not a user: comments and
+// votes index without one (no foreign key on their author, migrations 014 and
+// 016), and a comment by such an author is served with its handle rendered as
+// the DID, which TestCommentFederationIngestion asserts.
 //
 // # THE FEDERATED COMMUNITY PROFILES' handle FIELD IS INERT
 //
@@ -64,6 +68,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -87,11 +92,33 @@ import (
 //
 // Nothing tells the AppView the account exists — as in the local case, the
 // community consumer indexes repos it has never seen. The community is hosted
-// by THIS instance (hostedBy communityInstanceDID, vouched for by the hosting
-// record the server account writes first, writeHostingRecord); only its repo is
-// remote. What the file is about is that repo living on pds2, not a second
-// hosting instance. The profile record is the pipeline proof.
+// by THIS instance (hostedBy communityInstanceDID); only its repo is remote.
+// What the file is about is that repo living on pds2, not a second hosting
+// instance. The profile record is the pipeline proof.
+//
+// BridgeTrust admits a pds2 community with no hosting record (pds2 is in
+// TRUSTED_BRIDGE_PDS_HOSTS). The server account still writes one first
+// (writeHostingRecord), only to mirror the production instance-hosted shape and
+// keep the post, comment and vote contracts independent of that exemption.
 func federatedCommunity(t *testing.T, p *pipeline, remote *testkit.PDS, prefix, creatorDID string) provisionedCommunity {
+	t.Helper()
+
+	community := federatedCommunityRepo(t, remote, prefix)
+	writeHostingRecord(t, p, community.DID)
+	community.PutRecord(t, communityProfileCollection, "self",
+		federatedCommunityProfile(remote, community, creatorDID,
+			"remote "+community.Name, "a community whose repo lives on the PDS the AppView does not front"))
+
+	p.Await(t, "the federated community to be indexed from the firehose", func() (bool, error) {
+		_, err := p.Community(context.Background(), community.DID)
+		return testkit.PendingIfNotFound(err)
+	})
+	return community
+}
+
+// federatedCommunityRepo registers a community account on pds2 with handle
+// c-<name>.<pds2 handle domain> and writes nothing into it.
+func federatedCommunityRepo(t *testing.T, remote *testkit.PDS, prefix string) provisionedCommunity {
 	t.Helper()
 
 	name := testkit.UniqueIDWithPrefix(t, prefix)
@@ -104,26 +131,16 @@ func federatedCommunity(t *testing.T, p *pipeline, remote *testkit.PDS, prefix, 
 	account := remote.CreateAccount(t,
 		testkit.WithHandle(handle),
 		testkit.WithEmail(name+"@community.remote.test"))
-	community := provisionedCommunity{Account: account, Name: name}
-
-	writeHostingRecord(t, p, community.DID)
-	community.PutRecord(t, communityProfileCollection, "self",
-		federatedCommunityProfile(remote, community, creatorDID,
-			"remote "+name, "a community whose repo lives on the PDS the AppView does not front"))
-
-	p.Await(t, "the federated community to be indexed from the firehose", func() (bool, error) {
-		_, err := p.Community(context.Background(), community.DID)
-		return testkit.PendingIfNotFound(err)
-	})
-	return community
+	return provisionedCommunity{Account: account, Name: name}
 }
 
 // federatedCommunityProfile is communityProfile's remote twin: the same record
 // shape, with the handle on pds2's handle domain. hostedBy is this instance
 // (communityInstanceDID): the handle-domain half of verifyHostedByClaim does not
-// run in CI (SKIP_DID_WEB_VERIFICATION=true, see community_contract_test.go), and
-// the AppView indexes the community because the server account's hosting record
-// vouches for it.
+// run in CI (SKIP_DID_WEB_VERIFICATION=true, see community_contract_test.go).
+// The AppView admits a pds2 community through BridgeTrust, with or without a
+// hosting record: federatedCommunity writes one, and
+// TestTrustedHostCommunityIndexedWithoutHostingRecord does not.
 func federatedCommunityProfile(remote *testkit.PDS, c provisionedCommunity, creatorDID, displayName, description string) map[string]any {
 	return map[string]any{
 		"$type":       communityProfileCollection,
@@ -143,9 +160,9 @@ func federatedCommunityProfile(remote *testkit.PDS, c provisionedCommunity, crea
 //
 // Deliberately NOT pipeline.IndexedAccount's remote equivalent, because there
 // is no such thing: signup mints accounts on the PDS the AppView fronts, and
-// nothing else puts a DID in the index. This actor is, and stays, unknown to
-// the AppView — which is the condition the comment and vote contracts below
-// index records under.
+// nothing else puts a DID in the index. This actor stays unknown to the
+// AppView until it writes a profile, and the comment and vote contracts below
+// write none.
 func remoteActor(t *testing.T, remote *testkit.PDS, prefix string) *testkit.Account {
 	t.Helper()
 	label := testkit.UniqueIDWithPrefix(t, prefix)
@@ -299,8 +316,8 @@ func TestPostFederationIngestion(t *testing.T) {
 // rather than hides.
 //
 //	create → the remote comment is served as a node on the local post
-//	author → its handle is served as the DID, because the commenter is not and
-//	         cannot be a user (see the package doc)
+//	author → its handle is served as the DID, because the commenter writes no
+//	         profile and so is not a user (see the package doc)
 //	update → a content edit reaches the same URI in place
 //	delete → the comment becomes a placeholder, and STAYS one (Holds)
 //
@@ -346,17 +363,12 @@ func TestCommentFederationIngestion(t *testing.T) {
 	require.Equal(t, commenter.DID, created.Comment.Author.DID)
 
 	// THE DEGRADATION, asserted rather than tolerated silently. The comment
-	// indexes because `comments` has no foreign key on its author, and the view
-	// then has no user row to hydrate a handle from, so it falls back to the
-	// DID. A reader seeing a DID where a handle belongs is looking at exactly
-	// this: an author the AppView cannot index. If this ever starts serving a
-	// real handle, a federated identity has become indexable and the package
-	// doc's structural limit — the empty TRUSTED_BRIDGE_PDS_HOSTS — has changed.
+	// indexes because `comments` has no foreign key on its author. The
+	// commenter writes no profile, so it has no users row to hydrate a handle
+	// from, and the view falls back to the DID.
 	require.Equalf(t, commenter.DID, created.Comment.Author.Handle,
 		"the remote commenter's handle was served as %q rather than falling back to the DID. "+
-			"That means a pds2-hosted identity reached the users table, which the package doc "+
-			"says is impossible on this topology while TRUSTED_BRIDGE_PDS_HOSTS is empty in "+
-			".env.ci — re-read it before relaxing this",
+			"The commenter wrote no profile, so it should have no users row",
 		created.Comment.Author.Handle)
 
 	edited := "edited from the other PDS " + testkit.UniqueID(t)
@@ -453,8 +465,8 @@ func TestVoteFederationIngestion(t *testing.T) {
 // makes the AppView, at request time:
 //
 //  1. resolve the community's DID against the shared PLC,
-//  2. read the service endpoint out of the DID document — which is pds2, a host
-//     nothing in its configuration mentions,
+//  2. read the service endpoint out of the DID document — which is pds2
+//     (https://pds2.test),
 //  3. fetch com.atproto.sync.getBlob from there, and
 //  4. re-encode and serve the bytes.
 //
@@ -471,15 +483,11 @@ func TestFederationRemoteBlobFetch(t *testing.T) {
 	remote := testkit.NewFederatedPDS(t)
 	creator := p.IndexedAccount(t, "frb")
 
-	name := testkit.UniqueIDWithPrefix(t, "fb")
-	handle := "c-" + name + "." + remote.Endpoint.HandleDomain
-	account := remote.CreateAccount(t,
-		testkit.WithHandle(handle),
-		testkit.WithEmail(name+"@community.remote.test"))
-	community := provisionedCommunity{Account: account, Name: name}
+	community := federatedCommunityRepo(t, remote, "fb")
+	name := community.Name
 	requireRemoteHost(t, remote, community.DID)
 
-	avatar := account.UploadBlob(t, testkit.TestPNG(64, 64), "image/png")
+	avatar := community.UploadBlob(t, testkit.TestPNG(64, 64), "image/png")
 	requireBlobAbsentLocally(t, p, community.DID, avatar.CID())
 
 	profile := federatedCommunityProfile(remote, community, creator.DID,
@@ -546,65 +554,100 @@ func requireBlobAbsentLocally(t *testing.T, p *pipeline, did, cid string) {
 	}
 }
 
-// TestFederatedIdentityIsNotIndexed asserts the structural limit the package
-// doc describes, so that it is a measured fact rather than a comment.
+// TestFederatedAccountDIDNamesPDS2Host asserts that a pds2 account's DID
+// document, as the shared PLC serves it, names https://pds2.test as its
+// #atproto_pds endpoint. That is the host the AppView resolves and the value
+// TRUSTED_BRIDGE_PDS_HOSTS must match.
+func TestFederatedAccountDIDNamesPDS2Host(t *testing.T) {
+	remote := testkit.NewFederatedPDS(t)
+	actor := remoteActor(t, remote, "fdd")
+	requireRemoteHost(t, remote, actor.DID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), contractBudget)
+	defer cancel()
+	docURL := testkit.Endpoints().PLC.BaseURL + "/" + url.PathEscape(actor.DID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, docURL, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoErrorf(t, err, "GET %s", docURL)
+	defer resp.Body.Close()
+	require.Equalf(t, http.StatusOK, resp.StatusCode, "GET %s", docURL)
+
+	var document struct {
+		Service []struct {
+			ID              string `json:"id"`
+			Type            string `json:"type"`
+			ServiceEndpoint string `json:"serviceEndpoint"`
+		} `json:"service"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&document))
+
+	for _, service := range document.Service {
+		if !strings.HasSuffix(service.ID, "#atproto_pds") {
+			continue
+		}
+		require.Equal(t, "AtprotoPersonalDataServer", service.Type)
+		require.Equalf(t, "https://pds2.test", service.ServiceEndpoint,
+			"the DID document of %s names %q as its PDS", actor.DID, service.ServiceEndpoint)
+		return
+	}
+	t.Fatalf("the DID document of %s has no #atproto_pds service: %+v", actor.DID, document.Service)
+}
+
+// TestTrustedHostCommunityIndexedWithoutHostingRecord asserts that a community
+// whose repo is on pds2 is indexed from its profile alone, with no hosting
+// record, under its verified c-<name>.pds2.test handle.
 //
-// A pds2-hosted identity writes social.coves.actor.profile into its own repo.
-// The user consumer PROCESSES the event — proven below by a bound, not by
-// waiting and hoping — and deliberately does nothing with it, because the
-// identity's PDS is not in TRUSTED_BRIDGE_PDS_HOSTS. No user row appears, and
-// none appears later either (Holds).
+// Admission without a hosting record is only possible because BridgeTrust
+// trusts the resolved pds2 host (TRUSTED_BRIDGE_PDS_HOSTS). The control for the
+// untrusted primary PDS is TestCommunityIndexedOnlyOnceItsHostVouches.
 //
-// This is correct behaviour for the shipped configuration: the alternative is
-// indexing every profile on the network. It is worth a contract anyway, for
-// two reasons. It is the precondition every other test in this file depends on
-// — the comment contract's DID-shaped handle assertion is only meaningful while
-// this holds — and it pins the trust boundary that prevents unverified remote
-// profiles from being indexed or dead-lettered.
+// This test asserts only the served handle; no served view exposes pds_url, and
+// the e2e tier does not read AppView state from the database. The stored
+// pds_url = https://pds2.test is proven indirectly here (pds2 is the only
+// trusted host, and admission requires TrustsActor(handle, pdsURL)) and directly
+// by task 02's bridgedStats contract on a pds2 community.
+func TestTrustedHostCommunityIndexedWithoutHostingRecord(t *testing.T) {
+	p := newPipeline(t)
+	remote := testkit.NewFederatedPDS(t)
+	creator := p.IndexedAccount(t, "fhc")
+
+	community := federatedCommunityRepo(t, remote, "fh")
+	requireRemoteHost(t, remote, community.DID)
+	community.PutRecord(t, communityProfileCollection, "self",
+		federatedCommunityProfile(remote, community, creator.DID,
+			"trusted host "+community.Name, "no hosting record: its host is a trusted bridge"))
+
+	var served communityView
+	p.Await(t, "the pds2 community to be indexed without a hosting record", func() (bool, error) {
+		view, err := p.Community(context.Background(), community.DID)
+		if done, err := testkit.PendingIfNotFound(err); !done || err != nil {
+			return done, err
+		}
+		served = view
+		return true, nil
+	})
+	require.Equal(t, "c-"+community.Name+".pds2.test", served.Handle)
+}
+
+// TestFederatedIdentityIsIndexed asserts that a pds2 identity writing
+// social.coves.actor.profile becomes a user served under its pds2.test handle.
+// The user consumer indexes a profile from a DID it has not seen only when the
+// identity's resolved PDS host is in TRUSTED_BRIDGE_PDS_HOSTS
+// (user_consumer.go's handleProfileCommit).
 //
-// # HOW THE NEGATIVE IS BOUNDED
-//
-// "No user appeared" cannot be proven by waiting, so the profile is bounded by
-// a LATER EVENT IN THE SAME REPO THAT THE SAME SUBSCRIPTION CARRIES: a
-// deliberately malformed social.coves.actor.block, written into the remote
-// actor's own repo straight after the profile, and observed through the users
-// consumer's dead-letter counter moving by exactly one
-// (block_contract_test.go's measurement window, and the same handler that
-// window relies on — createUserBlock rejects a subject-less record as
-// ErrPermanentEvent). When that delta appears, the profile that preceded it in
-// the same repo's commit order has necessarily already been through the same
-// handler, so the notAUser() check below is a statement about a verdict the
-// consumer has reached rather than about one it has not got to yet.
-//
-// BOTH HALVES OF THE BOUND ARE LOAD-BEARING, and each rules out a way of
-// getting this wrong:
-//
-//   - SAME REPO, because per-repo commit order is the only ordering the path
-//     guarantees — and now less than ever, with a relay merging two PDS
-//     streams (see this file's TestPostFederationIngestion note).
-//   - SAME SUBSCRIPTION, because every consumer has its OWN websocket with its
-//     own collection filter: a later COMMENT in the same repo is delivered to
-//     comments@self and says nothing about where users@self has got to. Both
-//     collections here are the users consumer's.
-//
-// What was tried first and is NOT sufficient, recorded so it does not come
-// back: waiting for the users consumer's eventsProcessed counter to advance.
-// That consumer also handles kind=identity and kind=account, Jetstream ships
-// those regardless of wantedCollections, and the connector counts an event as
-// processed even when the handler ignores it — so the actor's OWN
-// account-creation events can advance the counter before the profile commit is
-// anywhere near the handler, and the bound silently measures nothing.
-//
-// The Holds stays as belt and braces: the bound proves the verdict was reached,
-// the Holds proves nothing arrives later to change it.
-func TestFederatedIdentityIsNotIndexed(t *testing.T) {
+// This test asserts only the served handle; no served view exposes pds_url, and
+// the e2e tier does not read AppView state from the database. Admission proves
+// the resolved PDS was pds2, the only trusted host, because TrustsActor checks
+// the resolved PDS URL before IndexUser stores it. This T2 contract does not
+// check the stored users.pds_url.
+func TestFederatedIdentityIsIndexed(t *testing.T) {
 	p := newPipeline(t)
 	remote := testkit.NewFederatedPDS(t)
 
 	actor := remoteActor(t, remote, "fid")
 	requireRemoteHost(t, remote, actor.DID)
-
-	before := p.counters(t, "users")
+	label := strings.SplitN(actor.Handle, ".", 2)[0]
 
 	actor.PutRecord(t, profileCollection, "self", map[string]any{
 		"$type":       profileCollection,
@@ -613,44 +656,14 @@ func TestFederatedIdentityIsNotIndexed(t *testing.T) {
 		"createdAt":   time.Now().UTC().Format(time.RFC3339),
 	})
 
-	// THE BOUND. Written second, into the same repo, and consumed by the same
-	// subscription as the profile — see the note above for why both matter.
-	actor.PutRecord(t, actorBlockCollection, testkit.TID(),
-		malformedBlockRecord(actorBlockCollection))
-
-	var window blockDelivery
-	p.Await(t, "the users consumer to dead-letter the malformed block that bounds the profile",
-		func() (bool, error) {
-			after, err := p.countersOrErr("users")
-			if err != nil {
-				return false, err
-			}
-			window = blockDelivery{before: before, after: after}
-			return after.DeadLettered > before.DeadLettered, nil
-		})
-	// Exactly one: the malformed block. A delta of two would mean the profile
-	// event ALSO failed on its way through — which is not the no-op this
-	// contract is about, and would make the bound's conclusion unsound rather
-	// than merely surprising.
-	window.requireRejected(t,
-		"a subject-less block written into a repo on the federated PDS, bounding the profile")
-
-	notAUser := func() (bool, error) {
-		_, err := p.Profile(context.Background(), actor.DID)
-		if err == nil {
-			return false, nil
+	var served ProfileView
+	p.Await(t, "the pds2 identity to be indexed as a user", func() (bool, error) {
+		view, err := p.Profile(context.Background(), actor.DID)
+		if done, err := testkit.PendingIfNotFound(err); !done || err != nil {
+			return done, err
 		}
-		if testkit.IsStatus(err, http.StatusNotFound) {
-			return true, nil
-		}
-		return false, err
-	}
-	ok, err := notAUser()
-	require.NoError(t, err)
-	require.Truef(t, ok,
-		"the AppView indexed a user for %s, an identity hosted on the federated PDS. Either "+
-			"TRUSTED_BRIDGE_PDS_HOSTS now names that host, or the user consumer's "+
-			"must-know-first policy changed; both move the boundary this file's package doc "+
-			"describes, and the comment contract's DID-handle assertion depends on it", actor.DID)
-	p.Holds(t, "the federated identity to STAY unindexed", notAUser)
+		served = view
+		return true, nil
+	})
+	require.Equal(t, label+".pds2.test", served.Handle)
 }

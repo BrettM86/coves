@@ -9,9 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// No CI tier sets TRUSTED_BRIDGE_PDS_HOSTS, so without this test the poller's
-// wiring branch is never executed anywhere: a nil poller, a typo in the host
-// list, or a constructor that panics on a nil DB would all ship unnoticed.
+// Only the T2 stack sets TRUSTED_BRIDGE_PDS_HOSTS (to pds2), so without this
+// test the poller's wiring branch is never executed below T2: a nil poller, a
+// typo in the host list, or a constructor that panics on a nil DB would ship
+// unnoticed by the unit tier.
 // NewBridgedVotesRepository(nil) wraps a nil DB without touching it and
 // NewPoller never dials, so no infrastructure is needed.
 func TestBuildBridgedVotePoller(t *testing.T) {

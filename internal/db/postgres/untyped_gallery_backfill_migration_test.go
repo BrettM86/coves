@@ -44,6 +44,7 @@ func untypedGalleryStoredEmbed(t *testing.T, db *sql.DB, table, uri string) stri
 
 func TestUntypedGalleryBackfill078_StampsTypeAndBackfillsReferences(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -239,6 +240,7 @@ func TestUntypedGalleryBackfill078_StampsTypeAndBackfillsReferences(t *testing.T
 	for _, table := range []string{"posts", "comments", "blob_references", "moderation_media_blocks"} {
 		snapshots[table] = nestedBackfillSnapshot(t, db, table, "")
 	}
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")

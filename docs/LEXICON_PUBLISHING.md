@@ -203,6 +203,16 @@ and fields (`communityBanned`, `communityUnbanned`, `contentRemoved`,
 `contentRestored`, `banReason`, `banExpiresAt`) and the updated
 `community/removal.json` reason description.
 
+Additive change, not yet published: `community/defs.json` gained the
+`bridgedStats` object def and the optional `bridgedStats` property on
+`communityView` and `communityViewDetailed`, the counts a community's home
+instance reports through its trusted bridge's
+`social.coves.community.bridgedStats` record. The change is pending, so
+`community/defs.json` is left out of step 2's `--update` command and only
+step 7 publishes it, once its publish is decided. Until then no other
+`community/defs.json` change can be published. Step 2, including the
+`community/search.json` republish below, runs without it.
+
 Additive change, not yet published: `community/search.json` gained the
 optional `sort` parameter (`relevance`, the default, or `popular`). It needs
 republishing.
@@ -326,7 +336,8 @@ adds `_lexicon.notification`. `--include-media` adds `_lexicon.media`.
 
 Step 0 runs on every publish. Steps 1 and 2 republish the live namespaces.
 Step 3 is the moderation release, step 4 the notifications release, step 5 the media release and
-step 6 the community roster release, each run once in the order given. Step 7 verifies. Every
+step 6 the community roster release, each run once in the order given. Step 7 is the pending
+`community/defs.json` update, run once after its publish is decided. Step 8 verifies. Every
 operand is an explicit file.
 
 ```sh
@@ -351,6 +362,8 @@ goat account login -u coves.social -p '<password>' --pds-host https://pds.coves.
 #    are not here: they reference moderation.defs (actor.defs#accountBanNotice
 #    uses moderation.defs#reasonType) and move to step 3d. community/post/get.json
 #    is deferred to step 3d too: its output union references post.defs#moderatedPost.
+#    community/defs.json is not here while its bridgedStats change is pending;
+#    step 7 publishes it.
 goat lex publish --update \
   internal/atproto/lexicon/social/coves/richtext/facet.json \
   internal/atproto/lexicon/social/coves/embed/external.json \
@@ -407,7 +420,6 @@ goat lex publish --update \
   internal/atproto/lexicon/social/coves/community/comment/getComments.json \
   internal/atproto/lexicon/social/coves/community/comment/update.json \
   internal/atproto/lexicon/social/coves/community/create.json \
-  internal/atproto/lexicon/social/coves/community/defs.json \
   internal/atproto/lexicon/social/coves/community/get.json \
   internal/atproto/lexicon/social/coves/community/getBlockedCommunities.json \
   internal/atproto/lexicon/social/coves/community/getCreationAllowance.json \
@@ -515,7 +527,7 @@ goat lex resolve social.coves.media.uploadImage
 #    carrying `subject`, `role`, `createdAt` and the optional `moderator`).
 #    moderation.getCommunityState needs the _lexicon.moderation DNS authority
 #    from step 3a first, so run this step after step 3a. The invitation
-#    schemas reference community.defs#invitationView, which step 2 publishes.
+#    schemas reference community.defs#invitationView, which is already live.
 goat lex publish \
   internal/atproto/lexicon/social/coves/community/moderator.json \
   internal/atproto/lexicon/social/coves/community/getModerators.json \
@@ -547,7 +559,13 @@ goat lex resolve social.coves.community.removePost
 goat lex resolve social.coves.community.removeComment
 goat lex resolve social.coves.community.banAccount
 
-# 7. Verify resolution end-to-end, and unpublish anything retired.
+# 7. Community bridgedStats view update (once, after its publish is decided).
+#    Carries the pending bridgedStats def and view properties in
+#    community/defs.json; afterwards community/defs.json returns to step 2.
+goat lex publish --update \
+  internal/atproto/lexicon/social/coves/community/defs.json
+
+# 8. Verify resolution end-to-end, and unpublish anything retired.
 goat lex check-dns internal/atproto/lexicon/social/coves
 goat lex status internal/atproto/lexicon/social/coves
 goat lex resolve social.coves.community.post

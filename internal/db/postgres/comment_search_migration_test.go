@@ -86,6 +86,8 @@ func TestCommentSearchMigration_ReplacesInvalidLeftoverAndRollsBack(t *testing.T
 	db := testkit.DB(t)
 	ctx := context.Background()
 
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
+
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "rolling back 123 (comments search_vector index)")
@@ -108,6 +110,8 @@ func TestCommentSearchMigration_ReplacesInvalidLeftoverAndRollsBack(t *testing.T
 
 	testkit.MigrateUp(t, db)
 	assertCommentSearchIndex(t, db, "after 123 Up over an invalid leftover")
+
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 

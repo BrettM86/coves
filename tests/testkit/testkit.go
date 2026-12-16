@@ -166,7 +166,11 @@ type EndpointSet struct {
 	Postgres PostgresEndpoint
 	PDS      PDSEndpoint
 	// PDS2 is the FEDERATED PDS: a second, independently addressed host that
-	// the AppView holds no credentials for and has no configuration naming.
+	// the AppView holds no credentials for. Its public hostname is pds2.test
+	// (its DID documents name https://pds2.test). The only AppView setting
+	// that grants it trust is TRUSTED_BRIDGE_PDS_HOSTS;
+	// HANDLE_WELL_KNOWN_HOSTS routes `.pds2.test` handle checks to it. BaseURL
+	// here is the direct http://localhost:3011 address tests write through.
 	// See docker-compose.ci.yml's header and
 	// tests/e2e/federation_contract_test.go.
 	//

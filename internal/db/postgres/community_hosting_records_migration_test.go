@@ -21,6 +21,7 @@ func TestMigration120SeedsHostingRecordsForCredentialedCommunities(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -57,7 +58,7 @@ func TestMigration120SeedsHostingRecordsForCredentialedCommunities(t *testing.T)
 	snapshot := func() map[string]string {
 		t.Helper()
 		rows, err := db.QueryContext(ctx, `
-			SELECT did, (to_jsonb(c) - 'unhosted_at')::text FROM communities c WHERE did = ANY($1::text[])`,
+			SELECT did, (to_jsonb(c) - 'unhosted_at' - 'bridged_subscriber_count' - 'bridged_post_count' - 'bridged_comment_count' - 'bridged_active_users_month' - 'bridged_stats_as_of')::text FROM communities c WHERE did = ANY($1::text[])`,
 			"{"+credentialedDID+","+nativeDID+","+bridgedDID+"}")
 		require.NoError(t, err)
 		defer func() { _ = rows.Close() }()

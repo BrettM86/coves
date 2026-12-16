@@ -250,6 +250,7 @@ func (r *postgresCommunityRepo) GetByDID(ctx context.Context, did string) (*comm
 			federated_from, federated_id, created_at, updated_at,
 			record_uri, record_cid, origin,
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
+			bridged_subscriber_count, bridged_post_count, bridged_comment_count, bridged_active_users_month, bridged_stats_as_of,
 			` + communityRemovedSQL("did", "$2") + ` AS removed
 		FROM communities
 		WHERE did = $1`
@@ -274,7 +275,9 @@ func (r *postgresCommunityRepo) GetByDID(ctx context.Context, did string) (*comm
 		&federatedFrom, &federatedID,
 		&community.CreatedAt, &community.UpdatedAt,
 		&recordURI, &recordCID, &origin,
-		&community.OriginURL, &community.OriginSoftware, &removed,
+		&community.OriginURL, &community.OriginSoftware,
+		&community.BridgedSubscriberCount, &community.BridgedPostCount, &community.BridgedCommentCount,
+		&community.BridgedActiveUsersMonth, &community.BridgedStatsAsOf, &removed,
 	)
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -323,6 +326,48 @@ func (r *postgresCommunityRepo) GetByDID(ctx context.Context, did string) (*comm
 	}
 
 	return community, nil
+}
+
+var _ communities.BridgedStatsRepository = (*postgresCommunityRepo)(nil)
+
+// SetBridgedStats implements communities.BridgedStatsRepository.
+func (r *postgresCommunityRepo) SetBridgedStats(ctx context.Context, did string, stats communities.BridgedStatsRecord) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE communities SET
+			bridged_subscriber_count = $2,
+			bridged_post_count = $3,
+			bridged_comment_count = $4,
+			bridged_active_users_month = $5,
+			bridged_stats_as_of = $6
+		WHERE did = $1`,
+		did, stats.Subscribers, stats.Posts, stats.Comments, stats.ActiveUsersMonth, stats.AsOf)
+	if err != nil {
+		return fmt.Errorf("failed to set bridged stats for community %s: %w", did, err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to read bridged stats update result for community %s: %w", did, err)
+	}
+	if updated == 0 {
+		return communities.ErrCommunityNotFound
+	}
+	return nil
+}
+
+// ClearBridgedStats implements communities.BridgedStatsRepository.
+func (r *postgresCommunityRepo) ClearBridgedStats(ctx context.Context, did string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE communities SET
+			bridged_subscriber_count = 0,
+			bridged_post_count = NULL,
+			bridged_comment_count = NULL,
+			bridged_active_users_month = NULL,
+			bridged_stats_as_of = NULL
+		WHERE did = $1`, did)
+	if err != nil {
+		return fmt.Errorf("failed to clear bridged stats for community %s: %w", did, err)
+	}
+	return nil
 }
 
 // ExistsByDID reports whether a community with this DID is indexed. See
@@ -420,6 +465,7 @@ func (r *postgresCommunityRepo) GetByHandle(ctx context.Context, handle string) 
 			federated_from, federated_id, created_at, updated_at,
 			record_uri, record_cid, origin,
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
+			bridged_subscriber_count, bridged_post_count, bridged_comment_count, bridged_active_users_month, bridged_stats_as_of,
 			` + communityRemovedSQL("did", "$2") + ` AS removed
 		FROM communities
 		WHERE handle = $1 AND unhosted_at IS NULL`
@@ -441,7 +487,9 @@ func (r *postgresCommunityRepo) GetByHandle(ctx context.Context, handle string) 
 		&federatedFrom, &federatedID,
 		&community.CreatedAt, &community.UpdatedAt,
 		&recordURI, &recordCID, &origin,
-		&community.OriginURL, &community.OriginSoftware, &removed,
+		&community.OriginURL, &community.OriginSoftware,
+		&community.BridgedSubscriberCount, &community.BridgedPostCount, &community.BridgedCommentCount,
+		&community.BridgedActiveUsersMonth, &community.BridgedStatsAsOf, &removed,
 	)
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -488,6 +536,7 @@ func (r *postgresCommunityRepo) GetByNameAndOrigin(ctx context.Context, name, or
 			federated_from, federated_id, created_at, updated_at,
 			record_uri, record_cid, origin,
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
+			bridged_subscriber_count, bridged_post_count, bridged_comment_count, bridged_active_users_month, bridged_stats_as_of,
 			` + communityRemovedSQL("did", "$3") + ` AS removed
 		FROM communities
 		WHERE lower(name) = lower($1) AND origin = $2 AND unhosted_at IS NULL
@@ -519,7 +568,9 @@ func (r *postgresCommunityRepo) GetByNameAndOrigin(ctx context.Context, name, or
 			&federatedFrom, &federatedID,
 			&community.CreatedAt, &community.UpdatedAt,
 			&recordURI, &recordCID, &rowOrigin,
-			&community.OriginURL, &community.OriginSoftware, &removed,
+			&community.OriginURL, &community.OriginSoftware,
+			&community.BridgedSubscriberCount, &community.BridgedPostCount, &community.BridgedCommentCount,
+			&community.BridgedActiveUsersMonth, &community.BridgedStatsAsOf, &removed,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan community by name and origin: %w", err)
 		}
@@ -943,14 +994,23 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 		whereClause = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	// Build sort clause - map sort enum to DB columns
-	var sortColumn, sortOrder string
+	// Build the ORDER BY from a fixed clause per sort; nothing here is built
+	// from input. c.id ASC ends every clause so OFFSET pages never overlap or
+	// skip tied rows.
+	//
+	// popular (and the fallback) orders by combined subscribers (native
+	// subscriber_count plus bridged_subscriber_count, cast to bigint first so two
+	// large INTEGER counters cannot overflow), then the home instance's stored
+	// bridged_post_count (NULL as 0). Coves-native posts are not a sort key: a
+	// live visibility-gated count per row is too slow on the full list.
+	popularOrder := `(c.subscriber_count::bigint + c.bridged_subscriber_count) DESC,
+			COALESCE(c.bridged_post_count, 0) DESC,
+			c.id ASC`
+	var orderBy string
 
 	switch req.Sort {
 	case "popular":
-		// Most subscribers (default)
-		sortColumn = "c.subscriber_count"
-		sortOrder = "DESC"
+		orderBy = popularOrder
 	case "active":
 		// Most posts/activity. This is the OUTPUT column named post_count — the
 		// live visibility-gated subquery aliased in the SELECT list below — not
@@ -960,23 +1020,19 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 		// emits exactly one column by this name, so the binding is unambiguous;
 		// it is spelled without the `c.` qualifier precisely because a qualified
 		// name would bind to the stale table column instead.
-		sortColumn = "post_count"
-		sortOrder = "DESC"
+		orderBy = "post_count DESC, c.id ASC"
 	case "new":
 		// Recently created
-		sortColumn = "c.created_at"
-		sortOrder = "DESC"
+		orderBy = "c.created_at DESC, c.id ASC"
 	case "alphabetical":
 		// Sorted by name A-Z
-		sortColumn = "c.name"
-		sortOrder = "ASC"
+		orderBy = "c.name ASC, c.id ASC"
 	default:
 		// Fallback to popular if empty or invalid (should be validated in handler)
-		sortColumn = "c.subscriber_count"
-		sortOrder = "DESC"
+		orderBy = popularOrder
 	}
 
-	// Get communities with pagination. c.id is a unique tiebreaker so OFFSET pages never overlap or skip tied rows.
+	// Get communities with pagination.
 	query := fmt.Sprintf(`
 		SELECT c.id, c.did, c.handle, c.name, c.display_name, c.description, c.description_facets,
 			c.avatar_cid, c.banner_cid, c.owner_did, c.created_by_did, c.hosted_by_did,
@@ -984,13 +1040,14 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 			c.member_count, c.subscriber_count, `+communityPostCountAliasedC(argCount+2)+` AS post_count,
 			c.federated_from, c.federated_id, c.created_at, c.updated_at,
 			c.record_uri, c.record_cid, c.pds_url, c.origin,
-			COALESCE(c.origin_url, ''), COALESCE(c.origin_software, '')
+			COALESCE(c.origin_url, ''), COALESCE(c.origin_software, ''),
+			c.bridged_subscriber_count, c.bridged_post_count, c.bridged_comment_count, c.bridged_active_users_month, c.bridged_stats_as_of
 		FROM communities c
 		%s
 		%s
-		ORDER BY %s %s, c.id ASC
+		ORDER BY %s
 		LIMIT $%d OFFSET $%d`,
-		joinClause, whereClause, sortColumn, sortOrder, argCount, argCount+1)
+		joinClause, whereClause, orderBy, argCount, argCount+1)
 
 	args = append(args, req.Limit, req.Offset, r.authorityDID)
 
@@ -1024,6 +1081,8 @@ func (r *postgresCommunityRepo) List(ctx context.Context, req communities.ListCo
 			&community.CreatedAt, &community.UpdatedAt,
 			&recordURI, &recordCID, &pdsURL, &origin,
 			&community.OriginURL, &community.OriginSoftware,
+			&community.BridgedSubscriberCount, &community.BridgedPostCount, &community.BridgedCommentCount,
+			&community.BridgedActiveUsersMonth, &community.BridgedStatsAsOf,
 		)
 		if scanErr != nil {
 			return nil, fmt.Errorf("failed to scan community: %w", scanErr)
@@ -1112,17 +1171,23 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 	// relevance, most significant first: exact name or display name, then a
 	// name or display name that starts with the query, then one that contains
 	// it (a description-only match ranks below all of those); inside a tier,
-	// subscriber_count (the maintained counter), then trigram similarity, then
-	// member_count. popular: subscriber_count, then member_count, for every
-	// match. id last keeps OFFSET pages stable under both.
+	// combined subscribers (native subscriber_count plus
+	// bridged_subscriber_count), then bridged posts (bridged_post_count, NULL
+	// as 0), then trigram similarity, then member_count. popular: combined
+	// subscribers, bridged posts, then member_count, for every match. id last
+	// keeps OFFSET pages stable under both. The subscriber sum is cast to
+	// bigint so large counters cannot overflow. Coves-native posts are not a
+	// sort key: a live visibility-gated count per row is too slow.
+	combinedOrder := `(subscriber_count::bigint + bridged_subscriber_count) DESC,
+			COALESCE(bridged_post_count, 0) DESC`
 	var orderBy string
 	if req.Sort == communities.SearchSortPopular {
-		orderBy = "subscriber_count DESC, member_count DESC, id ASC"
+		orderBy = combinedOrder + ", member_count DESC, id ASC"
 	} else {
 		orderBy = fmt.Sprintf(`(lower(name) = lower($%[1]d) OR lower(COALESCE(display_name, '')) = lower($%[1]d)) DESC,
 			(name ILIKE $%[2]d OR COALESCE(display_name, '') ILIKE $%[2]d) DESC,
 			(name ILIKE $1 OR COALESCE(display_name, '') ILIKE $1) DESC,
-			subscriber_count DESC, relevance DESC, member_count DESC, id ASC`, queryArg, prefixArg)
+			%[3]s, relevance DESC, member_count DESC, id ASC`, queryArg, prefixArg, combinedOrder)
 		args = append(args, escaped+"%")
 	}
 
@@ -1134,6 +1199,7 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 			federated_from, federated_id, created_at, updated_at,
 			record_uri, record_cid, pds_url, origin,
 			COALESCE(origin_url, ''), COALESCE(origin_software, ''),
+			bridged_subscriber_count, bridged_post_count, bridged_comment_count, bridged_active_users_month, bridged_stats_as_of,
 			GREATEST(similarity(name, $%[2]d), similarity(COALESCE(display_name, ''), $%[2]d))
 				+ similarity(COALESCE(description, ''), $%[2]d) AS relevance
 		FROM communities
@@ -1173,6 +1239,8 @@ func (r *postgresCommunityRepo) Search(ctx context.Context, req communities.Sear
 			&community.CreatedAt, &community.UpdatedAt,
 			&recordURI, &recordCID, &pdsURL, &origin,
 			&community.OriginURL, &community.OriginSoftware,
+			&community.BridgedSubscriberCount, &community.BridgedPostCount, &community.BridgedCommentCount,
+			&community.BridgedActiveUsersMonth, &community.BridgedStatsAsOf,
 			&relevance,
 		)
 		if scanErr != nil {

@@ -273,8 +273,10 @@ test-e2e-dev: ## T2 against the long-lived DEV stack (debugging only - not how C
 	@# "Federat" catches every contract in tests/e2e/federation_contract_test.go
 	@# (TestPostFederationIngestion, TestCommentFederationIngestion,
 	@# TestVoteFederationIngestion, TestFederationRemoteBlobFetch,
-	@# TestFederatedIdentityIsNotIndexed) by the substring their names share,
-	@# rather than by a list that would go stale the first time one is added.
+	@# TestFederatedAccountDIDNamesPDS2Host, TestFederatedIdentityIsIndexed) by
+	@# the substring their names share, rather than by a list that would go
+	@# stale the first time one is added. "^TestTrustedHost" catches the one
+	@# that does not share it, TestTrustedHostCommunityIndexedWithoutHostingRecord.
 	@# A federation contract named without it is not a silent pass either:
 	@# testkit.NewFederatedPDS fatals on the spot, naming PDS2_URL and this
 	@# hatch.
@@ -290,7 +292,7 @@ test-e2e-dev: ## T2 against the long-lived DEV stack (debugging only - not how C
 	@# "^TestCIPDSRequiresInviteCodes$$" asserts the CI PDS requires invites as
 	@# production does; the dev PDS stays invites-off (docker-compose.dev.yml
 	@# PDS_INVITE_REQUIRED "false"), so it would fail here by design.
-	@bash -c 'source ./scripts/lib/runner-ready.sh && run_pipeline_tier -skip "^TestReliability|Federat|^TestModeration|^TestCIPDSRequiresInviteCodes$$"'
+	@bash -c 'source ./scripts/lib/runner-ready.sh && run_pipeline_tier -skip "^TestReliability|Federat|^TestTrustedHost|^TestModeration|^TestCIPDSRequiresInviteCodes$$"'
 	@echo "$(GREEN)✓ Pipeline tier complete (against the dev stack; no reliability suite, no federation contracts, no moderation contracts, no CI PDS invite check)$(RESET)"
 
 test-db-reset: ## Reset test database

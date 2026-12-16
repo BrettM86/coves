@@ -23,6 +23,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	var existingCommunities int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM communities`).Scan(&existingCommunities))
 	require.Zero(t, existingCommunities, "the cloned database must contain no communities")
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -159,7 +160,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	communitiesSnapshot := func() string {
 		t.Helper()
 		var snapshot string
-		require.NoError(t, db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(c) - 'unhosted_at' ORDER BY c.did), '[]'::jsonb)::text
+		require.NoError(t, db.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(c) - 'unhosted_at' - 'bridged_subscriber_count' - 'bridged_post_count' - 'bridged_comment_count' - 'bridged_active_users_month' - 'bridged_stats_as_of' ORDER BY c.did), '[]'::jsonb)::text
 			FROM communities c`).Scan(&snapshot))
 		return snapshot
 	}
@@ -216,6 +217,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 	require.Equal(t, oldUpdated, updated.UTC().Format(time.RFC3339))
 	firstRun := referencesSnapshot()
 	require.NotEqual(t, "[]", firstRun)
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
@@ -328,6 +330,7 @@ func TestCommunityBlobReferencesBackfill064_PreservesExistingReferencesAndCommun
 
 func TestCommunityBlobReferencesBackfill064_PagesPastCommunitiesWithoutImages(t *testing.T) {
 	db := testkit.DB(t)
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
 
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")

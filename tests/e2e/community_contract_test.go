@@ -162,6 +162,21 @@ type communityView struct {
 	// it too, through a different consumer.
 	Avatar string `json:"avatar"`
 	Banner string `json:"banner"`
+
+	// BridgedStats is the source instance's counts for a bridged community,
+	// served only once a trusted bridge has published its bridgedStats record
+	// (TestFederatedCommunityBridgedStatsIngestion). Nil when absent.
+	BridgedStats *bridgedStatsView `json:"bridgedStats"`
+}
+
+// bridgedStatsView is the served bridgedStats object. The optional counts are
+// pointers so an omitted count is distinguishable from a served zero.
+type bridgedStatsView struct {
+	Subscribers      int       `json:"subscribers"`
+	Posts            *int      `json:"posts"`
+	Comments         *int      `json:"comments"`
+	ActiveUsersMonth *int      `json:"activeUsersMonth"`
+	AsOf             time.Time `json:"asOf"`
 }
 
 // Community reads a community from the AppView by any identifier the endpoint

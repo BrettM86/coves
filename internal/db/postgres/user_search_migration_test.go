@@ -42,6 +42,7 @@ func TestUserSearchMigration_ReplacesInvalidLeftoverAndRollsBack(t *testing.T) {
 	db := testkit.DB(t)
 	ctx := context.Background()
 
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "rolling back 124 (users search indexes)")
 	for name := range userSearchIndexDefinitions {
 		require.Falsef(t, indexExists(t, db, name), "124 Down must drop %s", name)
@@ -64,6 +65,7 @@ func TestUserSearchMigration_ReplacesInvalidLeftoverAndRollsBack(t *testing.T) {
 	testkit.MigrateUp(t, db)
 	assertUserSearchIndexes(t, db, "after 124 Up over an invalid leftover")
 
+	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
 	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "rolling back 124 again")
 	for name := range userSearchIndexDefinitions {
 		assert.Falsef(t, indexExists(t, db, name), "after 124 Down %s must be gone", name)

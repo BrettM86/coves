@@ -491,6 +491,17 @@ func (c *CommunityEventConsumer) HandleEvent(ctx context.Context, event *Jetstre
 		return applyGated(ctx, c.revGate, ConsumerCommunities, event.Did, commit, func() error {
 			return c.handleHostingRecord(ctx, event.Did, commit)
 		})
+	case communities.BridgedStatsCollection:
+		// The record is a singleton; any other key is dropped before it can
+		// claim a rev-gate row.
+		if commit.RKey != "self" {
+			log.Printf("Ignoring %s at rkey %q from %s: only rkey self is indexed",
+				commit.Collection, commit.RKey, event.Did)
+			return nil
+		}
+		return applyGated(ctx, c.revGate, ConsumerCommunities, event.Did, commit, func() error {
+			return c.handleBridgedStats(ctx, event.Did, commit)
+		})
 	default:
 		// Not a community-related collection
 		return nil

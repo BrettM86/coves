@@ -124,7 +124,7 @@ func TestToCommunityView_OmitsTheDetailOnlyFields(t *testing.T) {
 
 	assert.Equal(t, []string{
 		"DID", "Handle", "Name", "DisplayName", "DisplayHandle", "Origin", "OriginURL", "OriginSoftware", "Avatar",
-		"Visibility", "SubscriberCount", "MemberCount", "PostCount", "Viewer",
+		"Visibility", "SubscriberCount", "MemberCount", "PostCount", "BridgedStats", "Viewer",
 	}, fieldNamesOf(view),
 		"CommunityView's shape changed. If the new field belongs in a list of communities, add it "+
 			"here; if it is detail-only, it belongs on CommunityViewDetailed instead")
@@ -373,4 +373,134 @@ func TestToCommunityViewDetailed_ServesDescriptionFacets(t *testing.T) {
 				"social.coves.community.defs#communityViewDetailed", 0))
 		})
 	}
+}
+
+func intPointer(value int) *int { return &value }
+
+// renderedView is one community view as the conversion produced it and as the
+// wire carries it, so the bridged stats cases below run once per view.
+type renderedView struct {
+	bridgedStats    *communities.BridgedStats
+	subscriberCount int
+	wire            map[string]json.RawMessage
+}
+
+func wireFields(t *testing.T, view any) map[string]json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(view)
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(encoded, &fields))
+	return fields
+}
+
+var communityViewRenderers = []struct {
+	name   string
+	render func(t *testing.T, community *communities.Community) renderedView
+}{
+	{"communityView", func(t *testing.T, community *communities.Community) renderedView {
+		view := community.ToCommunityView()
+		return renderedView{view.BridgedStats, view.SubscriberCount, wireFields(t, view)}
+	}},
+	{"communityViewDetailed", func(t *testing.T, community *communities.Community) renderedView {
+		view := community.ToCommunityViewDetailed()
+		return renderedView{view.BridgedStats, view.SubscriberCount, wireFields(t, view)}
+	}},
+}
+
+// A bridged community's origin-instance counts reach clients as a separate
+// bridgedStats object; subscriberCount stays the Coves count, never a sum.
+func TestCommunityViews_BridgedStats(t *testing.T) {
+	t.Parallel()
+	asOf := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name             string
+		subscribers      int
+		posts            *int
+		comments         *int
+		activeUsersMonth *int
+		asOf             *time.Time
+		wantStats        *communities.BridgedStats
+		wantWire         string // "" means no bridgedStats key
+	}{
+		{
+			name:             "all counts",
+			subscribers:      4321,
+			posts:            intPointer(7),
+			comments:         intPointer(8),
+			activeUsersMonth: intPointer(9),
+			asOf:             &asOf,
+			wantStats: &communities.BridgedStats{
+				Subscribers: 4321, Posts: intPointer(7), Comments: intPointer(8), ActiveUsersMonth: intPointer(9), AsOf: asOf,
+			},
+			wantWire: `{"subscribers":4321,"posts":7,"comments":8,"activeUsersMonth":9,"asOf":"2026-12-01T12:00:00Z"}`,
+		},
+		{
+			name:        "explicit zero counts are served, absent counts omitted",
+			subscribers: 0,
+			posts:       intPointer(0),
+			comments:    intPointer(0),
+			asOf:        &asOf,
+			wantStats: &communities.BridgedStats{
+				Subscribers: 0, Posts: intPointer(0), Comments: intPointer(0), AsOf: asOf,
+			},
+			wantWire: `{"subscribers":0,"posts":0,"comments":0,"asOf":"2026-12-01T12:00:00Z"}`,
+		},
+		{
+			name:        "required fields only",
+			subscribers: 0,
+			asOf:        &asOf,
+			wantStats:   &communities.BridgedStats{Subscribers: 0, AsOf: asOf},
+			wantWire:    `{"subscribers":0,"asOf":"2026-12-01T12:00:00Z"}`,
+		},
+		{
+			name:        "no bridged stats record",
+			subscribers: 99,
+			posts:       intPointer(5),
+		},
+	}
+
+	for _, renderer := range communityViewRenderers {
+		for _, tc := range cases {
+			t.Run(renderer.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				community := fullCommunity()
+				community.BridgedSubscriberCount = tc.subscribers
+				community.BridgedPostCount = tc.posts
+				community.BridgedCommentCount = tc.comments
+				community.BridgedActiveUsersMonth = tc.activeUsersMonth
+				community.BridgedStatsAsOf = tc.asOf
+
+				rendered := renderer.render(t, community)
+
+				assert.Equal(t, tc.wantStats, rendered.bridgedStats)
+				assert.Equal(t, 11, rendered.subscriberCount,
+					"subscriberCount is the Coves subscriber count; bridged subscribers are served separately")
+				raw, present := rendered.wire["bridgedStats"]
+				if tc.wantWire == "" {
+					assert.False(t, present, "a community without bridged stats must not serve a bridgedStats key, got %s", raw)
+					return
+				}
+				require.True(t, present, "the view must serve a bridgedStats key")
+				assert.JSONEq(t, tc.wantWire, string(raw))
+			})
+		}
+	}
+}
+
+func TestToCommunityViewDetailed_RemovedCommunityWithholdsBridgedStats(t *testing.T) {
+	t.Parallel()
+	asOf := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	community := fullCommunity()
+	community.Status = communities.CommunityStatusRemoved
+	community.BridgedSubscriberCount = 4321
+	community.BridgedPostCount = intPointer(7)
+	community.BridgedStatsAsOf = &asOf
+
+	view := community.ToCommunityViewDetailed()
+
+	assert.Nil(t, view.BridgedStats)
+	_, present := wireFields(t, view)["bridgedStats"]
+	assert.False(t, present, "a removed community's detailed view must not serve bridgedStats")
 }

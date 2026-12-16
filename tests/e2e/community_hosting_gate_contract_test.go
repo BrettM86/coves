@@ -27,9 +27,9 @@ import (
 //
 // # HOW THE NEGATIVE IS BOUNDED
 //
-// As in TestFederatedIdentityIsNotIndexed: the profile is followed by a
-// deliberately malformed social.coves.community.block written into the SAME
-// repo, which the SAME consumer (communities) takes and dead-letters
+// The profile is followed by a deliberately malformed
+// social.coves.community.block written into the SAME repo, which the SAME
+// consumer (communities) takes and dead-letters
 // (createBlock rejects a subject-less record as ErrPermanentEvent). When the
 // communities dead-letter counter moves by exactly one, the profile that
 // preceded the block in the repo's commit order has already been through the

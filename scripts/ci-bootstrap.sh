@@ -32,7 +32,7 @@
 set -euo pipefail
 
 PDS_URL=${PDS_URL:-http://localhost:3001}
-PDS2_URL=${PDS2_URL:-http://localhost:3011}
+PDS2_HOSTNAME=${PDS2_HOSTNAME:-pds2.test}
 RELAY_URL=${RELAY_URL:-http://localhost:2470}
 RELAY_ADMIN_KEY=${RELAY_ADMIN_KEY:-ci-relay-admin-key}
 # renamed_var NAME DEPRECATED prints NAME's value, or DEPRECATED's when NAME
@@ -93,7 +93,11 @@ echo "  ✓ per-day host limit raised"
 # (over http, because of --crawl-insecure-ws) and only then subscribes to its
 # firehose. A hostname MAY carry a port — BigSky keeps `u.Host` verbatim and
 # special-cases a `localhost:` prefix back to http when it later resolves DID
-# documents — which is what makes the shared-namespace topology work at all.
+# documents — which is what makes the shared-namespace topology work for the
+# AppView's PDS. pds2 is announced by its public hostname, pds2.test, because
+# BigSky ties an account to the crawled host equal to its DID document's
+# endpoint host (https://pds2.test); labeler-front serves pds2.test on port 80
+# for the relay's plain http and ws.
 #
 # Idempotent: re-announcing a host the relay already has is a no-op, so a
 # COVES_CI_KEEP_STACK re-run needs no special case.
@@ -114,7 +118,7 @@ announce_host() {
 }
 
 announce_host "the AppView's PDS" "${PDS_URL#http://}"
-announce_host "the federated PDS" "${PDS2_URL#http://}"
+announce_host "the federated PDS" "$PDS2_HOSTNAME"
 
 # BigSky caps each host at 50 events/s, 2,500/hour and 20,000/day, and when a
 # cap is hit it holds the host's events silently: every consumer stays
@@ -140,7 +144,7 @@ raise_host_limits() {
 }
 
 raise_host_limits "${PDS_URL#http://}"
-raise_host_limits "${PDS2_URL#http://}"
+raise_host_limits "$PDS2_HOSTNAME"
 
 # ---------------------------------------------------------------------------
 # PDS accounts

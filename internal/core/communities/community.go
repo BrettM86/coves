@@ -204,6 +204,33 @@ type Community struct {
 	AllowExternalDiscovery bool                  `json:"allowExternalDiscovery" db:"allow_external_discovery"`
 	Viewer                 *CommunityViewerState `json:"viewer,omitempty" db:"-"`
 	Status                 string                `json:"status,omitempty" db:"-"`
+	// Bridged stats from the community's social.coves.community.bridgedStats
+	// record; BridgedStatsAsOf is nil when the community has none.
+	BridgedSubscriberCount  int        `json:"-" db:"bridged_subscriber_count"`
+	BridgedPostCount        *int       `json:"-" db:"bridged_post_count"`
+	BridgedCommentCount     *int       `json:"-" db:"bridged_comment_count"`
+	BridgedActiveUsersMonth *int       `json:"-" db:"bridged_active_users_month"`
+	BridgedStatsAsOf        *time.Time `json:"-" db:"bridged_stats_as_of"`
+}
+
+// BridgedStatsRecord is a validated social.coves.community.bridgedStats
+// record. A nil count is one the home instance does not report.
+type BridgedStatsRecord struct {
+	Subscribers      int
+	Posts            *int
+	Comments         *int
+	ActiveUsersMonth *int
+	AsOf             time.Time
+}
+
+// BridgedStats is the bridgedStats object of a community view: the origin
+// instance's own counts as a trusted bridge reported them.
+type BridgedStats struct {
+	Subscribers      int       `json:"subscribers"`
+	Posts            *int      `json:"posts,omitempty"`
+	Comments         *int      `json:"comments,omitempty"`
+	ActiveUsersMonth *int      `json:"activeUsersMonth,omitempty"`
+	AsOf             time.Time `json:"asOf"`
 }
 
 // CreateOption adjusts a rule Repository.Create applies to a new community.
@@ -216,6 +243,10 @@ const AllowAccountActivityForTrustedBridge CreateOption = 1
 
 // CommunityStatusRemoved is the Status of a community under an active instance removal.
 const CommunityStatusRemoved = "removed"
+
+// BridgedStatsCollection is the record a trusted bridge writes, at rkey self,
+// to report the counts a community's home instance publishes.
+const BridgedStatsCollection = "social.coves.community.bridgedStats"
 
 // RemovalReader reports whether a community is under an active instance removal.
 type RemovalReader interface {
@@ -278,6 +309,7 @@ type CommunityView struct {
 	SubscriberCount int                   `json:"subscriberCount"`
 	MemberCount     int                   `json:"memberCount"`
 	PostCount       int                   `json:"postCount"`
+	BridgedStats    *BridgedStats         `json:"bridgedStats,omitempty"`
 	Viewer          *CommunityViewerState `json:"viewer,omitempty"`
 }
 
@@ -306,6 +338,7 @@ type CommunityViewDetailed struct {
 	SubscriberCount        int                   `json:"subscriberCount"`
 	MemberCount            int                   `json:"memberCount"`
 	PostCount              int                   `json:"postCount"`
+	BridgedStats           *BridgedStats         `json:"bridgedStats,omitempty"`
 	Viewer                 *CommunityViewerState `json:"viewer,omitempty"`
 	Status                 string                `json:"status,omitempty"`
 }
@@ -563,6 +596,7 @@ func (c *Community) ToCommunityView() *CommunityView {
 		SubscriberCount: c.SubscriberCount,
 		MemberCount:     c.MemberCount,
 		PostCount:       c.PostCount,
+		BridgedStats:    c.bridgedStats(),
 		Viewer:          c.Viewer,
 	}
 
@@ -594,23 +628,40 @@ func (c *Community) ToCommunityViewDetailed() *CommunityViewDetailed {
 		SubscriberCount:        c.SubscriberCount,
 		MemberCount:            c.MemberCount,
 		PostCount:              c.PostCount,
+		BridgedStats:           c.bridgedStats(),
 		Viewer:                 c.Viewer,
 		Status:                 c.Status,
 	}
 	if hasStoredFacets(c.DescriptionFacets) {
 		view.DescriptionFacets = json.RawMessage(c.DescriptionFacets)
 	}
-	// A removed community keeps its identity in the view; its profile is
-	// withheld until a restore.
+	// A removed community keeps its identity in the view; its profile and
+	// bridged stats are withheld until a restore.
 	if c.Status == CommunityStatusRemoved {
 		view.DisplayName = ""
 		view.Description = ""
 		view.DescriptionFacets = nil
 		view.Avatar = ""
 		view.Banner = ""
+		view.BridgedStats = nil
 	}
 
 	return view
+}
+
+// bridgedStats returns the view object for the community's bridged stats, or
+// nil when no bridgedStats record is indexed.
+func (c *Community) bridgedStats() *BridgedStats {
+	if c.BridgedStatsAsOf == nil {
+		return nil
+	}
+	return &BridgedStats{
+		Subscribers:      c.BridgedSubscriberCount,
+		Posts:            c.BridgedPostCount,
+		Comments:         c.BridgedCommentCount,
+		ActiveUsersMonth: c.BridgedActiveUsersMonth,
+		AsOf:             c.BridgedStatsAsOf.UTC(),
+	}
 }
 
 // hasStoredFacets reports whether stored description facets hold at least one

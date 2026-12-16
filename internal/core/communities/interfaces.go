@@ -7,6 +7,18 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 )
 
+// BridgedStatsRepository stores the counts a community's
+// social.coves.community.bridgedStats record carries. It is separate from
+// Repository because only the community consumer writes them.
+type BridgedStatsRepository interface {
+	// SetBridgedStats replaces the community's bridged stats with stats.
+	// Returns ErrCommunityNotFound when no community has this DID.
+	SetBridgedStats(ctx context.Context, did string, stats BridgedStatsRecord) error
+	// ClearBridgedStats sets the bridged subscriber count to 0 and the other
+	// bridged stats to NULL. A DID with no community is a no-op.
+	ClearBridgedStats(ctx context.Context, did string) error
+}
+
 // Repository defines the interface for community data persistence
 // This is the AppView's indexed view of communities from the firehose
 type Repository interface {

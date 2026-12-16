@@ -66,6 +66,7 @@ var consumerWantedCollections = map[string][]string{
 		"social.coves.community.block",
 		communities.RoleCollection,
 		communities.HostingCollection,
+		communities.BridgedStatsCollection,
 	},
 	// One consumer for all three post-related collections, because they decide
 	// about each other: an acceptance is meaningless without the postv2 it
