@@ -114,14 +114,14 @@ func assertDiscoverHotSessionUnchanged(t *testing.T, db *sql.DB, viewerDID strin
 }
 
 // firstVisitCreditedRank is the base rank of a score-0 post with no hosted
-// bonus whose whole age is credited: 1 / (0 + 2)^0.8.
-const firstVisitCreditedRank = 0.5743491774985175
+// bonus whose whole age is credited: 1 / (0 + 2)^0.33 (python3).
+const firstVisitCreditedRank = 0.7955364837549187
 
 // firstVisitCreditedRankTolerance is relative. The first-visit window ends at
 // the request's session_start while the snapshot's ranking time is the build's
 // own clock reading; they may differ by milliseconds, and 1e-3 admits a
-// difference of about nine seconds. A build that gave no credit stores
-// 1 / 7^0.8 ≈ 0.21 for this 5 h-old post.
+// difference of about twenty seconds. A build that gave no credit stores
+// 1 / 7^0.33 ≈ 0.53 for this 5 h-old post.
 const firstVisitCreditedRankTolerance = 1e-3
 
 // B2: a viewer with no session row gets one on their first successful

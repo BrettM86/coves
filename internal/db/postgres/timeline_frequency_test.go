@@ -109,7 +109,7 @@ func TestTimelineFrequency_LevelsOneAndTwoKeepTopOfWindow(t *testing.T) {
 		frequencyPost{rkey: "d2", score: 0, age: hours(10)},
 		frequencyPost{rkey: "d3", score: -2, age: hours(20)},
 		frequencyPost{rkey: "d4", score: 3, age: hours(60)},
-		frequencyPost{rkey: "d5", score: 50, age: hours(200)},
+		frequencyPost{rkey: "d5", score: 50, age: hours(300)},
 	)
 	// N = 4, ceil(0.4) = 1: only e30 passes. Counting the other subscriber's
 	// rows makes N = 8 with every post twice; ranks 1 (level 1) and 2 (level 2)
@@ -132,8 +132,11 @@ func TestTimelineFrequency_LevelsOneAndTwoKeepTopOfWindow(t *testing.T) {
 	e30 := frequencyPostURI(communityE, "e30")
 
 	want := map[string][]string{
-		// Unweighted hot ranks at gravity 0.8.
-		"hot": {d1, e30, b119, b120, a19, a20, d2, c16, c17, c18, c19, c20, d4, d5, d3},
+		// Unweighted hot ranks at gravity 0.33 (python3): e30 1.741, b119 1.699,
+		// b120 1.675, d1 1.620, a19 1.183, a20 1.178, c20 0.852, c19 0.850,
+		// c18 0.847, c17 0.843, c16 0.839, d5 0.749, d4 0.611, d2 0.440,
+		// d3 -0.036. d5 sits at 300h so it does not land within 1% of c20.
+		"hot": {e30, b119, b120, d1, a19, a20, c20, c19, c18, c17, c16, d5, d4, d2, d3},
 		// Score DESC, ties (20, 19) broken by created_at DESC.
 		"top": {b120, b119, d5, e30, a20, c20, a19, c19, c18, c17, c16, d1, d4, d2, d3},
 		"new": {d1, d2, e30, d3, a19, b119, a20, b120, d4, c16, c17, c18, c19, c20, d5},
@@ -171,8 +174,9 @@ func TestTimelineFrequency_LevelThreeFeedUnchanged(t *testing.T) {
 	g := func(rkey string) string { return frequencyPostURI(community, rkey) }
 
 	want := map[string][]string{
-		// Unweighted hot ranks at gravity 0.8.
-		"hot": {g("g1"), g("g7"), g("g2"), g("g5"), g("g4"), g("g6"), g("g3")},
+		// Unweighted hot ranks at gravity 0.33 (python3): g1 2.365, g5 1.357,
+		// g7 0.891, g4 0.760, g2 0.633, g6 0.067, g3 -0.466.
+		"hot": {g("g1"), g("g5"), g("g7"), g("g4"), g("g2"), g("g6"), g("g3")},
 		"top": {g("g5"), g("g1"), g("g4"), g("g7"), g("g2"), g("g6"), g("g3")},
 		"new": {g("g1"), g("g2"), g("g3"), g("g7"), g("g4"), g("g5"), g("g6")},
 	}

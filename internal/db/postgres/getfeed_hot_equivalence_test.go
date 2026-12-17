@@ -32,9 +32,11 @@ import (
 // path; each path (oracle, getFeed service, getFeed, alias) is paged with its
 // own cursors.
 //
-// Hot ranks quoted in comments are (sign(s)·ln(|s|+1)+1)/(ageHours+2)^0.8,
+// Hot ranks quoted in comments are (sign(s)·ln(|s|+1)+1)/(ageHours+2)^g,
 // weighted ×1.5 at level 4 and ×2.0 at level 5 for a non-negative rank (÷ for
-// a negative one). Every expected order is written out by hand.
+// a negative one). seedHomeHotFixture quotes them at the current gravity
+// g = 0.33 (python3); the other fixtures quote them at g = 0.8, and their
+// orders also hold at 0.33. Every expected order is written out by hand.
 
 const getFeedEquivalenceCursorSecret = "getfeed-equivalence-cursor-secret"
 
@@ -418,22 +420,23 @@ func seedHomeHotFixture(t *testing.T, db *sql.DB) homeHotFixture {
 	at := func(age time.Duration) time.Time { return base.Add(-age) }
 
 	f := homeHotFixture{viewer: viewer}
-	// Visible, in served order with weighted ranks:
-	f.d1 = seedAcceptedHotPost(t, db, levelThree, authorA, "d1", at(hours(2)), 12) // 1.176
-	f.v1 = seedAcceptedHotPost(t, db, levelFive, authorA, "v1", at(hours(6)), 3)   // 0.452×2 = 0.904
-	f.f1 = seedAcceptedHotPost(t, db, levelFour, authorB, "f1", at(hours(10)), 20) // 0.554×1.5 = 0.831
+	// Visible, in served order f1, v1, d1, a50, d4, d2, b40, d3, f2 with
+	// weighted ranks:
+	f.d1 = seedAcceptedHotPost(t, db, levelThree, authorA, "d1", at(hours(2)), 12) // 2.256
+	f.v1 = seedAcceptedHotPost(t, db, levelFive, authorA, "v1", at(hours(6)), 3)   // 1.201×2 = 2.403
+	f.f1 = seedAcceptedHotPost(t, db, levelFour, authorB, "f1", at(hours(10)), 20) // 1.781×1.5 = 2.672
 	// The viewer's own pending post is visible to the viewer.
-	f.d2 = seedHotBoundPost(t, db, levelThree, viewer, "d2", at(hours(3)), 5) // 0.770
+	f.d2 = seedHotBoundPost(t, db, levelThree, viewer, "d2", at(hours(3)), 5) // 1.641
 	seedHotBoundPendingAdmission(t, db, levelThree, f.d2)
-	f.d4 = seedAcceptedHotPost(t, db, levelThree, authorA, "d4", at(hours(5)), 8)   // 0.674
-	f.a50 = seedAcceptedHotPost(t, db, levelOne, authorA, "a50", at(hours(20)), 50) // 0.416, level-1 threshold 50
-	f.b40 = seedAcceptedHotPost(t, db, levelTwo, authorB, "b40", at(hours(30)), 40) // 0.295, level-2 threshold 40
-	f.d3 = seedAcceptedHotPost(t, db, levelThree, authorA, "d3", at(hours(30)), 0)  // 0.0625
-	f.f2 = seedAcceptedHotPost(t, db, levelFour, authorA, "f2", at(hours(7)), -4)   // -0.105÷1.5 = -0.070
+	f.d4 = seedAcceptedHotPost(t, db, levelThree, authorA, "d4", at(hours(5)), 8)   // 1.682
+	f.a50 = seedAcceptedHotPost(t, db, levelOne, authorA, "a50", at(hours(20)), 50) // 1.778, level-1 threshold 50
+	f.b40 = seedAcceptedHotPost(t, db, levelTwo, authorB, "b40", at(hours(30)), 40) // 1.502, level-2 threshold 40
+	f.d3 = seedAcceptedHotPost(t, db, levelThree, authorA, "d3", at(hours(30)), 0)  // 0.319
+	f.f2 = seedAcceptedHotPost(t, db, levelFour, authorA, "f2", at(hours(7)), -4)   // -0.295÷1.5 = -0.197
 
 	// Below their community's threshold (each community's two visible window
 	// posts give ceil(2×0.10) = ceil(2×0.25) = 1: the line is the top score).
-	// Unfiltered they would rank 0.703 and 0.871.
+	// Unfiltered they would rank 1.178 and 1.460.
 	seedAcceptedHotPost(t, db, levelOne, authorA, "a1", at(hours(1)), 1)
 	seedAcceptedHotPost(t, db, levelTwo, authorB, "b2", at(hours(1)), 2)
 	// Hidden posts inside levelOne's window, scored above a50. The threshold
@@ -443,7 +446,7 @@ func seedHomeHotFixture(t *testing.T, db *sql.DB) homeHotFixture {
 	pendingWindow := seedHotBoundPost(t, db, levelOne, authorB, "pendingwindow", at(hours(2)), 1000)
 	seedHotBoundPendingAdmission(t, db, levelOne, pendingWindow)
 
-	// Never served; each would top the feed (rank ~2.7) if it leaked.
+	// Never served; each would top the feed (rank ~5.5) if it leaked.
 	pending := seedHotBoundPost(t, db, levelThree, authorB, "pending", at(hours(1)), 1000)
 	seedHotBoundPendingAdmission(t, db, levelThree, pending)
 	removed := seedAcceptedHotPost(t, db, levelThree, authorA, "removed", at(hours(1)), 1000)
@@ -472,7 +475,7 @@ func TestGetFeedHot_HomeMatchesTimelineHot(t *testing.T) {
 	f := seedHomeHotFixture(t, db)
 	h := newGetFeedHarness(t, db, 0, f.viewer)
 
-	want := []string{f.d1, f.v1, f.f1, f.d2, f.d4, f.a50, f.b40, f.d3, f.f2}
+	want := []string{f.f1, f.v1, f.d1, f.a50, f.d4, f.d2, f.b40, f.d3, f.f2}
 
 	reads := assertGetFeedMatchesOld(t, h, equivalenceRow{
 		name: "getTimeline hot", surface: oracleTimeline, sort: "hot", viewer: f.viewer, want: want,

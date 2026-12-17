@@ -78,22 +78,25 @@ func TestTimelineFrequency_OldPostsFilteredButNotCounted(t *testing.T) {
 	// w9 goes. A window over 15 days adds o30: N = 12, ceil(1.2) = 2,
 	// line = 10, and w9 goes. Counting every old post: N = 15, line = 40.
 	seedFrequencyPosts(t, db, community, cast.thirdParty, now,
-		frequencyRun("w", 1, 10, func(score int) time.Duration { return hours(2 * score) })...)
+		frequencyRun("w", 1, 10, func(score int) time.Duration { return hours(2 * (11 - score)) })...)
 	seedFrequencyPosts(t, db, community, cast.thirdParty, now,
 		frequencyPost{rkey: "n1", score: 1, age: days(13)},
 		frequencyPost{rkey: "o30", score: 30, age: days(15)},
-		frequencyPost{rkey: "o50", score: 50, age: days(20)},
+		frequencyPost{rkey: "o50", score: 50, age: days(30)},
 		frequencyPost{rkey: "o5", score: 5, age: days(21)},
-		frequencyPost{rkey: "o40", score: 40, age: days(22)},
+		frequencyPost{rkey: "o40", score: 40, age: days(40)},
 	)
 	w9, w10 := frequencyPostURI(community, "w9"), frequencyPostURI(community, "w10")
 	o30, o50, o40 := frequencyPostURI(community, "o30"), frequencyPostURI(community, "o50"), frequencyPostURI(community, "o40")
 
 	want := map[string][]string{
-		// Unweighted hot ranks 0.0369, 0.0329, 0.000644, 0.000466, 0.000386.
-		"hot": {w9, w10, o30, o50, o40},
+		// Unweighted hot ranks at gravity 0.33 (python3): 2.151, 1.828, 0.635,
+		// 0.562, 0.489. w10 is the newer of the pair and o50/o40 sit at 30 and
+		// 40 days so adjacent ranks stay at least 11% apart under the gentler
+		// decay.
+		"hot": {w10, w9, o30, o50, o40},
 		"top": {o50, o40, o30, w10, w9},
-		"new": {w9, w10, o30, o50, o40},
+		"new": {w10, w9, o30, o50, o40},
 	}
 
 	repo := newTimelineViaFeed(db)
@@ -254,7 +257,7 @@ func TestTimelineFrequency_ThresholdCountsOnlyViewerVisiblePosts(t *testing.T) {
 
 	own25, tp30 := frequencyPostURI(community, "own25"), frequencyPostURI(community, "tp30")
 	want := map[string][]string{
-		// Unweighted hot ranks 0.381, 0.239.
+		// Unweighted hot ranks 0.381, 0.239 (2.504, 2.333 at gravity 0.33).
 		"hot": {own25, tp30},
 		"top": {tp30, own25},
 		"new": {own25, tp30},
@@ -303,7 +306,8 @@ func TestTimelineFrequency_ThresholdCountsNonPositiveAndRoundsUp(t *testing.T) {
 	p2, p1 := frequencyPostURI(mostlyNonPositive, "p2"), frequencyPostURI(mostlyNonPositive, "p1")
 	q11, q10 := frequencyPostURI(elevenPosts, "q11"), frequencyPostURI(elevenPosts, "q10")
 	want := map[string][]string{
-		// Unweighted hot ranks at gravity 0.8.
+		// Unweighted hot ranks at gravity 0.33 (python3): 2.049, 1.788,
+		// 1.328, 0.937.
 		"hot": {q11, q10, p2, p1},
 		"top": {q11, q10, p2, p1},
 		"new": {p2, q11, p1, q10},

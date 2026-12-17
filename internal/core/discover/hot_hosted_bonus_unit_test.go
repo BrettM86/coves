@@ -126,7 +126,7 @@ func TestHostedCommunityBonusIsStableAcrossCalls(t *testing.T) {
 }
 
 // preBonusDiscoverHotRank is the baseline hot-ranking formula without the
-// hosted-community bonus (minimumAdjustment = 0.5, decay exponent = 0.8). A
+// hosted-community bonus (minimumAdjustment = 0.5, decay exponent = 0.33). A
 // bonus of zero, and any bonus on a negative score, must reproduce it bit for
 // bit: a rank that drifted even in the last digit would reshuffle the ties
 // that decide feed order.
@@ -154,7 +154,7 @@ func preBonusDiscoverHotRank(score int, createdAt, rankingTime time.Time, commun
 		numerator -= math.Log1p(math.Abs(float64(score)))
 	}
 
-	return numerator / math.Pow(ageHours+2, 0.8)
+	return numerator / math.Pow(ageHours+2, 0.33)
 }
 
 var frozenRankingTime = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -191,7 +191,7 @@ func TestDiscoverHotRankWithoutBonusIsUnchanged(t *testing.T) {
 
 // expectedRankWithBonus restates the contract rather than calling the code
 // under test: numerator, then bonus for non-negative scores only, over the
-// (age + 2)^0.8 decay.
+// (age + 2)^0.33 decay.
 func expectedRankWithBonus(score int, ageHours, adjustment, bonus float64) float64 {
 	numerator := 1.0
 	switch {
@@ -203,7 +203,7 @@ func expectedRankWithBonus(score int, ageHours, adjustment, bonus float64) float
 	if score >= 0 {
 		numerator += bonus
 	}
-	return numerator / math.Pow(ageHours+2, 0.8)
+	return numerator / math.Pow(ageHours+2, 0.33)
 }
 
 func TestDiscoverHotRankAddsBonusToNumerator(t *testing.T) {
@@ -263,7 +263,7 @@ func TestDiscoverHotRankFirstDownvoteRemovesTheEntireBonus(t *testing.T) {
 
 	const ageHours = 15.0
 	createdAt := frozenRankingTime.Add(-ageHours * time.Hour)
-	decay := math.Pow(ageHours+2, 0.8)
+	decay := math.Pow(ageHours+2, 0.33)
 
 	atZeroScore := discoverHotRank(0, createdAt, frozenRankingTime, 1, 3.0)
 	assert.InDelta(t, 4.0/decay, atZeroScore, 1e-15,
@@ -317,15 +317,20 @@ func TestDiscoverHotRankStaysStrictlyIncreasingInScore(t *testing.T) {
 // The scenario the bonus exists for, and the one it must not exceed: a fresh
 // post with no votes in a community hosted here beats a two-day-old popular post
 // elsewhere, and does not beat it without the bonus.
+//
+// Under the 0.33 decay (python3): popular (1 + 0.8*ln 401) / 50^0.33 ≈ 1.594;
+// the 1h-old post is 3 / 3^0.33 ≈ 2.09 with the bonus and 1 / 3^0.33 ≈ 0.70
+// without. (The fresh post was 15h old under the 0.8 decay; at 0.33 a 15h-old
+// post cannot reach 1.594 even at the 3.0 bonus ceiling.)
 func TestDiscoverHotRankHostedFreshPostOutranksOlderPopularPost(t *testing.T) {
 	t.Parallel()
 
-	freshCreatedAt := frozenRankingTime.Add(-15 * time.Hour)
+	freshCreatedAt := frozenRankingTime.Add(-1 * time.Hour)
 	popularCreatedAt := frozenRankingTime.Add(-48 * time.Hour)
 	popular := discoverHotRank(400, popularCreatedAt, frozenRankingTime, 0.8, 0)
 
 	assert.Greater(t, discoverHotRank(0, freshCreatedAt, frozenRankingTime, 1, 2.0), popular,
-		"a 15h-old hosted post with a 2.0 bonus should outrank a 48h-old post with 400 votes")
+		"a 1h-old hosted post with a 2.0 bonus should outrank a 48h-old post with 400 votes")
 	assert.Less(t, discoverHotRank(0, freshCreatedAt, frozenRankingTime, 1, 0), popular,
 		"without the bonus the same post must lose: the bonus is doing the work, not the decay")
 }

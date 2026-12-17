@@ -80,14 +80,15 @@ func TestGetDiscover_HotSort(t *testing.T) {
 }
 
 // TestGetDiscover_HotSort_LogDampedRanking pins the tuning of the log-damped
-// hot rank: (SIGN(score)*LN(ABS(score)+1) + 1) / (age_hours + 2)^0.8
+// hot rank: (SIGN(score)*LN(ABS(score)+1) + 1) / (age_hours + 2)^0.33
 //
 // The scenario mirrors the federation problem that motivated the formula: a
 // bridged Lemmy post with a huge vote count from a much larger population must
-// not bury fresh organic posts for days. At the same time, votes still matter —
-// a two-day-old genuinely popular post should outrank a six-hour-old post
-// nobody voted on. (Under the 0.8 decay a 782-vote post a single day old
-// narrowly outranks a fresh 0-vote post, so the blowout is two days old.)
+// not outrank fresh organic posts on votes alone forever. At the same time, votes still matter —
+// an old genuinely popular post should outrank a six-hour-old post nobody
+// voted on. (Under the 0.33 decay a 782-vote post outranks a fresh 0-vote post
+// until it is about six weeks old, so the blowout is 75 days old; ranks below
+// computed with python3.)
 func TestGetDiscover_HotSort_LogDampedRanking(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
@@ -100,13 +101,13 @@ func TestGetDiscover_HotSort_LogDampedRanking(t *testing.T) {
 	communityDID, err := fixtures.Community(ctx, db, fmt.Sprintf("ranking-%s", testID), fmt.Sprintf("alice-%s.test", testID))
 	require.NoError(t, err)
 
-	// A bridged Lemmy-style blowout: 782 votes, two days old (rank ≈ 0.34)
-	blowoutURI := fixtures.Post(t, db, communityDID, "did:plc:lemmy", "Federated blowout", 782, time.Now().Add(-48*time.Hour))
-	// A brand-new organic post with no votes yet (rank ≈ 0.56)
+	// A bridged Lemmy-style blowout: 782 votes, 75 days old (rank ≈ 0.65)
+	blowoutURI := fixtures.Post(t, db, communityDID, "did:plc:lemmy", "Federated blowout", 782, time.Now().Add(-75*24*time.Hour))
+	// A brand-new organic post with no votes yet (rank ≈ 0.78)
 	freshURI := fixtures.Post(t, db, communityDID, "did:plc:alice", "Fresh organic post", 0, time.Now().Add(-5*time.Minute))
-	// A six-hour-old post with no votes (rank ≈ 0.19)
+	// A six-hour-old post with no votes (rank ≈ 0.50)
 	sixHourURI := fixtures.Post(t, db, communityDID, "did:plc:bob", "Six hour old post", 0, time.Now().Add(-6*time.Hour))
-	// A brand-new but downvoted post (rank ≈ -0.44)
+	// A brand-new but downvoted post (rank ≈ -0.62)
 	downvotedURI := fixtures.Post(t, db, communityDID, "did:plc:carol", "Downvoted post", -5, time.Now().Add(-5*time.Minute))
 
 	req := httptest.NewRequest(http.MethodGet, "/xrpc/social.coves.feed.getFeed?scope=all&limit=50", nil)
@@ -128,9 +129,9 @@ func TestGetDiscover_HotSort_LogDampedRanking(t *testing.T) {
 	}
 
 	assert.Less(t, position[freshURI], position[blowoutURI],
-		"Fresh 0-vote post should outrank a two-day-old vote blowout")
+		"Fresh 0-vote post should outrank a 75-day-old vote blowout")
 	assert.Less(t, position[blowoutURI], position[sixHourURI],
-		"Two-day-old high-vote post should still outrank a 6h-old 0-vote post")
+		"75-day-old high-vote post should still outrank a 6h-old 0-vote post")
 	assert.Less(t, position[sixHourURI], position[downvotedURI],
 		"Post at score -5 (negative rank) should rank below these positive-rank posts")
 }
@@ -153,7 +154,7 @@ func TestGetDiscover_HotSort_PaginationCoversNegativeScores(t *testing.T) {
 	communityDID, err := fixtures.Community(ctx, db, fmt.Sprintf("hotpage-%s", testID), fmt.Sprintf("alice-%s.test", testID))
 	require.NoError(t, err)
 
-	blowoutURI := fixtures.Post(t, db, communityDID, "did:plc:lemmy", "Federated blowout", 782, time.Now().Add(-48*time.Hour))
+	blowoutURI := fixtures.Post(t, db, communityDID, "did:plc:lemmy", "Federated blowout", 782, time.Now().Add(-75*24*time.Hour))
 	freshURI := fixtures.Post(t, db, communityDID, "did:plc:alice", "Fresh organic post", 0, time.Now().Add(-5*time.Minute))
 	sixHourURI := fixtures.Post(t, db, communityDID, "did:plc:bob", "Six hour old post", 0, time.Now().Add(-6*time.Hour))
 	downvotedURI := fixtures.Post(t, db, communityDID, "did:plc:carol", "Downvoted post", -5, time.Now().Add(-5*time.Minute))
@@ -212,7 +213,11 @@ func TestGetDiscover_HotSort_NormalizesAndDiversifiesAcrossPages(t *testing.T) {
 	require.NoError(t, err)
 
 	fixtureNow := time.Now()
-	matureCreatedAt := fixtureNow.Add(-72 * time.Hour)
+	// History sits 13 days old, inside the (24h, 14d] baseline window. Under the
+	// 0.33 decay a 72h-old 1,000,000-vote history post (rank ≈ 2.24 before
+	// penalties) would outrank the 2h-old candidates; at 13 days it ranks
+	// ≈ 1.39, below every candidate it competes with (python3).
+	matureCreatedAt := fixtureNow.Add(-13 * 24 * time.Hour)
 	for i := 0; i < 5; i++ {
 		fixtures.Post(t, db, ordinaryCommunity, "did:plc:ordinary-history", fmt.Sprintf("Ordinary history %d", i), 3, matureCreatedAt)
 		fixtures.Post(t, db, highBaselineCommunity, "did:plc:high-history", fmt.Sprintf("High history %d", i), 1_000_000, matureCreatedAt)
@@ -291,7 +296,7 @@ func TestGetDiscover_HotSort_FutureDatedPost(t *testing.T) {
 
 	// A 0-vote post claiming to be from 10 days in the future
 	futureURI := fixtures.Post(t, db, communityDID, "did:plc:mallory", "Future dated post", 0, time.Now().Add(240*time.Hour))
-	// A recent post with modest genuine engagement (rank ≈ 2.05 vs the clamped ≈ 0.57)
+	// A recent post with modest genuine engagement (rank ≈ 3.43 vs the clamped ≈ 0.80)
 	votedURI := fixtures.Post(t, db, communityDID, "did:plc:alice", "Recent voted post", 50, time.Now().Add(-1*time.Hour))
 
 	req := httptest.NewRequest(http.MethodGet, "/xrpc/social.coves.feed.getFeed?scope=all&limit=50", nil)

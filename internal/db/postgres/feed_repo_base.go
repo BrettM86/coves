@@ -33,7 +33,7 @@ const (
 
 	// hotRankGravity is the age-decay exponent of hotRankSQL. See docs/FEEDS.md
 	// for its history.
-	hotRankGravity = 0.8
+	hotRankGravity = 0.33
 )
 
 // feedSortClauses whitelists ORDER BY clauses for all post feeds
@@ -136,7 +136,7 @@ func (r *feedRepoBase) hotCandidateBoundFilter(sort, scopeSQL string, viewerPara
 //
 // The numerator is log-dampened so vote counts from different-sized populations
 // (e.g. bridged Lemmy communities with thousands of voters) can't dominate the
-// feed for days: going from 0 to 10 votes counts as much as going from 10 to
+// feed on votes alone: going from 0 to 10 votes counts as much as going from 10 to
 // ~120. A 0-vote post still gets a numerator of 1 so brand-new organic posts
 // surface, and SIGN/ABS keep the expression defined and monotonic for negative
 // scores (LN of a non-positive value errors in PostgreSQL).

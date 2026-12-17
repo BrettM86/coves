@@ -20,25 +20,26 @@ import (
 //
 // A snapshot is a frozen page order, and the cursor a reader holds is a pointer
 // into one. A change to the rank formula (the hosted-community bonus at version 2,
-// the 0.8 decay exponent at version 3, the viewer's away credit at version 4)
-// changes what base_rank MEANS, so a snapshot built before it and one built after it are two different orderings
+// the 0.8 decay exponent at version 3, the viewer's away credit at version 4,
+// the 0.33 decay exponent at version 5) changes what base_rank MEANS, so a
+// snapshot built before it and one built after it are two different orderings
 // wearing the same name: a reader paging through the old one would see the old
 // ranking silently, and a reader whose next page lands on a rebuilt snapshot
 // would see posts repeat or vanish. algorithm_version is the field that keeps
 // those two apart, and bumping it is the whole mechanism — it makes stale
 // snapshots unreusable and stale cursors invalid in one move.
 //
-// Every assertion below is written against the LITERAL 3 and 4 rather than the
+// Every assertion below is written against the LITERAL 4 and 5 rather than the
 // discoverHotAlgorithmVersion constant. A test that asserts a row carries the
 // constant the writer used is a tautology: it passes at version 1, at version 2
 // and at any version anyone ever sets, so it cannot notice the bump failing to
 // happen. The literal is the point.
 const (
-	supersededDiscoverHotAlgorithmVersion = 3
-	currentDiscoverHotAlgorithmVersion    = 4
+	supersededDiscoverHotAlgorithmVersion = 4
+	currentDiscoverHotAlgorithmVersion    = 5
 )
 
-func TestDiscoverRepo_HotNewSnapshotsRecordAlgorithmVersionFour(t *testing.T) {
+func TestDiscoverRepo_HotNewSnapshotsRecordAlgorithmVersionFive(t *testing.T) {
 	t.Parallel()
 
 	db := testkit.DB(t)
@@ -50,7 +51,7 @@ func TestDiscoverRepo_HotNewSnapshotsRecordAlgorithmVersionFour(t *testing.T) {
 	versions := discoverHotSnapshotVersions(t, db, "")
 	require.Len(t, versions, 1, "the read must have built exactly one anonymous snapshot")
 	assert.Equal(t, currentDiscoverHotAlgorithmVersion, versions[0],
-		"a snapshot built under the away-credit ranking must be stamped version 4")
+		"a snapshot built under the gravity-0.33 ranking must be stamped version 5")
 }
 
 func TestDiscoverRepo_HotRefusesSupersededAlgorithmVersionSnapshot(t *testing.T) {
@@ -75,17 +76,17 @@ func TestDiscoverRepo_HotRefusesSupersededAlgorithmVersionSnapshot(t *testing.T)
 	currentID, currentCursor := seedDiscoverHotVersionedSnapshot(t, db, repository,
 		currentDiscoverHotAlgorithmVersion, controlViewerDID, expected)
 
-	t.Run("a version three snapshot is not reused", func(t *testing.T) {
+	t.Run("a version four snapshot is not reused", func(t *testing.T) {
 		feed, _ := readDiscoverHotRoot(t, repository, "", 10)
 		assert.Equal(t, expected, feed,
 			"a superseded snapshot must be rebuilt, and the rebuild ranks the real candidates")
 
 		rebuilt := discoverHotSnapshotVersionsExcluding(t, db, "", supersededID)
 		require.Len(t, rebuilt, 1, "the read must have built exactly one replacement snapshot")
-		assert.Equal(t, currentDiscoverHotAlgorithmVersion, rebuilt[0], "the replacement must be stamped version 4")
+		assert.Equal(t, currentDiscoverHotAlgorithmVersion, rebuilt[0], "the replacement must be stamped version 5")
 	})
 
-	t.Run("a version three cursor is invalid", func(t *testing.T) {
+	t.Run("a version four cursor is invalid", func(t *testing.T) {
 		feed, next, err := getDiscoverHotViaGenerator(context.Background(), repository, discoverHotTestRequest{
 			Limit:  2,
 			Cursor: &supersededCursor,
@@ -97,10 +98,10 @@ func TestDiscoverRepo_HotRefusesSupersededAlgorithmVersionSnapshot(t *testing.T)
 	})
 
 	// The control. Everything about these two fixtures is identical but the
-	// version, so if the version-4 snapshot is not reused and its cursor is not
+	// version, so if the version-5 snapshot is not reused and its cursor is not
 	// accepted, the fixtures are malformed and the assertions above prove
 	// nothing about the version.
-	t.Run("a version four snapshot is reused", func(t *testing.T) {
+	t.Run("a version five snapshot is reused", func(t *testing.T) {
 		feed, _ := readDiscoverHotRoot(t, repository, controlViewerDID, 10)
 		assert.Equal(t, stale, feed, "a current, fresh, in-scope snapshot must be served from its stored order")
 		assert.Equal(t, []int{currentDiscoverHotAlgorithmVersion},
@@ -108,7 +109,7 @@ func TestDiscoverRepo_HotRefusesSupersededAlgorithmVersionSnapshot(t *testing.T)
 			"reuse must not have built a second snapshot in this scope")
 	})
 
-	t.Run("a version four cursor is accepted", func(t *testing.T) {
+	t.Run("a version five cursor is accepted", func(t *testing.T) {
 		feed, _, err := getDiscoverHotViaGenerator(context.Background(), repository, discoverHotTestRequest{
 			ViewerDID: controlViewerDID,
 			Limit:     2,

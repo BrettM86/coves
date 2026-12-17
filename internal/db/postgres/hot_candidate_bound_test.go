@@ -19,20 +19,21 @@ import (
 // uri DESC. Running past the bound is not an error: the feed simply ends.
 //
 // Every expected sequence below is written by hand. The live hot rank is
-// (ln(score+1)+1) / (ageHours+2)^0.8, so the fixtures use these rough ranks,
-// far enough apart that database time cannot reorder them during a test:
+// (ln(score+1)+1) / (ageHours+2)^0.33, so the fixtures use these rough ranks
+// (python3), far enough apart that database time cannot reorder them during a
+// test:
 //
 //	age      score          rank
-//	10m      0              0.54
-//	30m      0              0.48
-//	1h       0              0.42
-//	1h       10             1.41
-//	2h       100            1.85
-//	2h       1,000          2.61
-//	2h       100,000        4.13
-//	3h       10,000         2.82
-//	3h10m    1,000,000,000  5.84
-//	5h       0              0.21
+//	10m      0              0.77
+//	30m      0              0.74
+//	1h       0              0.70
+//	1h       10             2.36
+//	2h       100            3.55
+//	2h       1,000          5.01
+//	2h       100,000        7.92
+//	3h       10,000         6.00
+//	3h10m    1,000,000,000  12.63
+//	5h       0              0.53
 //
 // Rank order is deliberately the reverse of recency, and the post just past the
 // cutoff outranks everything, so a bound taken over rank instead of recency

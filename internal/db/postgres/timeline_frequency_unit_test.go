@@ -29,11 +29,12 @@ func TestTimelineHotMultiplier_MapsEachLevel(t *testing.T) {
 
 // U2 (guard): the Hot SQL that Discover and the community feed share with the
 // timeline stays byte-identical while the timeline gains its weighted variant.
-// The strings are the pre-change output, pasted verbatim.
+// The strings are the pre-change output, pasted verbatim, with the decay
+// exponent updated from 0.8 to 0.33 (approved 2026-12-17).
 func TestFeedHotSQL_DiscoverAndCommunityStringsUnchanged(t *testing.T) {
 	t.Parallel()
 
-	const goldenHotRank = "((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM (NOW() - p.created_at))::float8/3600, 0) + 2, 0.8))"
+	const goldenHotRank = "((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM (NOW() - p.created_at))::float8/3600, 0) + 2, 0.33))"
 
 	t.Run("feedHotRankExpression", func(t *testing.T) {
 		assert.Equal(t, goldenHotRank, feedHotRankExpression)
@@ -41,7 +42,7 @@ func TestFeedHotSQL_DiscoverAndCommunityStringsUnchanged(t *testing.T) {
 
 	t.Run("feedSortClauses hot", func(t *testing.T) {
 		assert.Equal(t,
-			"((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM (NOW() - p.created_at))::float8/3600, 0) + 2, 0.8)) DESC, p.created_at DESC, p.uri DESC",
+			"((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM (NOW() - p.created_at))::float8/3600, 0) + 2, 0.33)) DESC, p.created_at DESC, p.uri DESC",
 			feedSortClauses["hot"])
 	})
 
@@ -60,12 +61,12 @@ func TestFeedHotSQL_DiscoverAndCommunityStringsUnchanged(t *testing.T) {
 		{
 			name:       "Discover cursor offset 2",
 			offset:     2,
-			wantFilter: "AND (\n\t\t\t((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.8)) < (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.8)) FROM posts cursor_post WHERE cursor_post.uri = $3)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.8)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.8)) FROM posts cursor_post WHERE cursor_post.uri = $3) AND p.created_at < $2)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.8)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.8)) FROM posts cursor_post WHERE cursor_post.uri = $3) AND p.created_at = $2 AND p.uri < $3)\n\t\t)",
+			wantFilter: "AND (\n\t\t\t((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.33)) < (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.33)) FROM posts cursor_post WHERE cursor_post.uri = $3)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.33)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.33)) FROM posts cursor_post WHERE cursor_post.uri = $3) AND p.created_at < $2)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.33)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($4::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.33)) FROM posts cursor_post WHERE cursor_post.uri = $3) AND p.created_at = $2 AND p.uri < $3)\n\t\t)",
 		},
 		{
 			name:       "community cursor offset 3",
 			offset:     3,
-			wantFilter: "AND (\n\t\t\t((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.8)) < (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.8)) FROM posts cursor_post WHERE cursor_post.uri = $4)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.8)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.8)) FROM posts cursor_post WHERE cursor_post.uri = $4) AND p.created_at < $3)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.8)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.8)) FROM posts cursor_post WHERE cursor_post.uri = $4) AND p.created_at = $3 AND p.uri < $4)\n\t\t)",
+			wantFilter: "AND (\n\t\t\t((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.33)) < (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.33)) FROM posts cursor_post WHERE cursor_post.uri = $4)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.33)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.33)) FROM posts cursor_post WHERE cursor_post.uri = $4) AND p.created_at < $3)\n\t\t\tOR (((SIGN(p.score) * LN(ABS(p.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - p.created_at))::float8/3600, 0) + 2, 0.33)) = (SELECT ((SIGN(cursor_post.score) * LN(ABS(cursor_post.score) + 1) + 1) / POWER(GREATEST(EXTRACT(EPOCH FROM ($5::timestamptz - cursor_post.created_at))::float8/3600, 0) + 2, 0.33)) FROM posts cursor_post WHERE cursor_post.uri = $4) AND p.created_at = $3 AND p.uri < $4)\n\t\t)",
 		},
 	} {
 		t.Run("parseCursorPayload hot "+testCase.name, func(t *testing.T) {

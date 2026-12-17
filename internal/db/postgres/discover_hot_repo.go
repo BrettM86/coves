@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	discoverHotAlgorithmVersion                    = 4
+	discoverHotAlgorithmVersion                    = 5
 	discoverHotCursorVersion                       = "discover-hot-v1"
 	discoverHotCursorMaxLength                     = 500
 	discoverHotSnapshotReuse                       = 30 * time.Second

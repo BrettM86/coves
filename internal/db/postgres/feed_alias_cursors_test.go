@@ -68,7 +68,7 @@ func TestFeedAliases_CursorsAreGetFeedCursors(t *testing.T) {
 			aliasPath:   getTimelinePath,
 			aliasParams: url.Values{"sort": {"hot"}},
 			feedParams:  url.Values{"scope": {"home"}, "feed": {homeHarness.registry.URI("hot")}},
-			wantPage2:   []string{home.f1, home.d2},
+			wantPage2:   []string{home.d1, home.a50},
 		},
 		{
 			name: "getCommunity top all", h: homeHarness, viewer: home.viewer,

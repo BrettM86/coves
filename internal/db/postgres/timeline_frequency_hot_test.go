@@ -15,7 +15,8 @@ import (
 
 // Hot ranks below are the neutral rank (sign(s)·ln(|s|+1)+1)/(ageHours+2)^g,
 // worked out by hand at the original gravity g = 1.5; the asserted orders also
-// hold at the current gravity 0.8; weighted = rank×m for rank ≥ 0 and rank÷m below zero,
+// hold at the current gravity 0.33 (fixtures that did not were adjusted, with
+// their 0.33 ranks quoted, computed with python3); weighted = rank×m for rank ≥ 0 and rank÷m below zero,
 // m = 1.5 at level 4 and 2.0 at level 5.
 
 // readTimelinePages pages through the timeline at the given limit until the
@@ -119,7 +120,7 @@ func TestTimelineFrequency_HotWeightingOrdersBoostedPostsFirst(t *testing.T) {
 // I11: with communities at levels 1, 3, 4 and 5, paging every sort with a
 // cursor yields the hand-written order with no repeats or skips, and matches
 // one large-limit read. A second user subscribes to every community at a
-// different level, so each Hot page boundary (f1, f3, d2) has two subscription
+// different level, so each Hot page boundary (v1, f3, d2) has two subscription
 // rows: the cursor post's multiplier must come from the viewer's row only.
 func TestTimelineFrequency_MixedLevelsPageWithoutRepeatsOrSkips(t *testing.T) {
 	t.Parallel()
@@ -152,7 +153,7 @@ func TestTimelineFrequency_MixedLevelsPageWithoutRepeatsOrSkips(t *testing.T) {
 	seedFrequencyPosts(t, db, levelOne, cast.thirdParty, now,
 		frequencyRun("a", 1, 10, func(score int) time.Duration { return hours(10 + score) })...)
 	seedFrequencyPosts(t, db, levelThree, cast.thirdParty, now,
-		frequencyPost{rkey: "d1", score: 12, age: hours(2)},
+		frequencyPost{rkey: "d1", score: 19, age: 0},
 		frequencyPost{rkey: "d2", score: -5, age: hours(4)},
 		frequencyPost{rkey: "d3", score: 0, age: hours(30)},
 	)
@@ -173,10 +174,11 @@ func TestTimelineFrequency_MixedLevelsPageWithoutRepeatsOrSkips(t *testing.T) {
 	v1, v2, v3 := frequencyPostURI(levelFive, "v1"), frequencyPostURI(levelFive, "v2"), frequencyPostURI(levelFive, "v3")
 
 	want := map[string][]string{
-		// Weighted: d1 0.446, v1 0.211, f1 0.146, a10 0.033, v3 0.0096,
-		// f3 0.0065, d3 0.0055, f2 -0.0150, d2 -0.0539, v2 -0.0914 (adjacent
-		// pairs at least 16% apart). Unweighted puts d3 above v3 and f3.
-		"hot": {d1, v1, f1, a10, v3, f3, d3, f2, d2, v2},
+		// Weighted at gravity 0.33: d1 3.179, f1 2.672, v1 2.403, v3 2.144,
+		// a10 1.225, f3 0.806, d3 0.319, f2 -0.197, d2 -0.438, v2 -0.601
+		// (adjacent pairs at least 11% apart). Unweighted puts a10 above v1
+		// and v3. Page boundaries are v1, f3 and d2.
+		"hot": {d1, f1, v1, v3, a10, f3, d3, f2, d2, v2},
 		"top": {v3, f1, d1, a10, v1, f3, d3, f2, d2, v2},
 		"new": {d1, v2, d2, v1, f2, f1, a10, d3, f3, v3},
 	}

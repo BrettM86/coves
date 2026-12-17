@@ -17,7 +17,7 @@ const (
 	repetitionPenaltyStep       = 0.5
 	maximumHostedCommunityBonus = 3.0
 	// discoverHotGravity is the age-decay exponent: rank divides by (age_hours + 2)^discoverHotGravity.
-	discoverHotGravity = 0.8
+	discoverHotGravity = 0.33
 	// discoverHotHostedFloorInterval guarantees at least one hosted post per
 	// this many emissions while a floor-eligible hosted post is a community
 	// stream head. The floor considers stream heads only: a hosted community
@@ -128,7 +128,7 @@ type DiscoverHotAwayWindow struct {
 // For a post scored at least 0, the part of its life [createdAt, rankingTime]
 // that falls inside the away window, capped at DiscoverHotAwayCreditCap, is
 // subtracted from its age. Negative scores and the zero window rank exactly as
-// version 3.
+// they would with no away credit.
 func DiscoverHotRank(score int, createdAt, rankingTime time.Time, communityAdjustment, hostedBonus float64, away DiscoverHotAwayWindow) float64 {
 	credit := awayCredit(createdAt, rankingTime, away)
 	if score < 0 || credit <= 0 {
