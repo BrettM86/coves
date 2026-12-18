@@ -1496,6 +1496,7 @@ func (a *application) buildBridgedVotePoller() error {
 	)
 	poller, err := bridgedvotes.NewPoller(
 		postgresRepo.NewBridgedVotesRepository(a.db,
+			postgresRepo.WithBridgedVoteAuthorHosts(hosts),
 			postgresRepo.WithBridgedVoteNotifications(a.notificationRepo, a.bridgeTrust),
 			postgresRepo.WithBridgedVoteInstanceAuthority(a.cfg.Instance.DID)), client, hosts, bridgedvotes.Options{
 			Lookback:                      a.cfg.Instance.BridgedVotePollLookback,

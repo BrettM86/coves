@@ -491,8 +491,9 @@ type InstanceConfig struct {
 	// never runs.
 	BridgedVotePollInterval time.Duration
 
-	// BridgedVotePollLookback bounds sweep candidates by created_at. Zero means
-	// the poller's own default applies (single source of truth for the value).
+	// BridgedVotePollLookback bounds hosted candidates and trusted bridge
+	// reconciliation by created_at. Known native authors in trusted bridge
+	// communities have no age limit. Zero uses the poller's default.
 	BridgedVotePollLookback time.Duration
 
 	// BridgedVotePollSweepCap bounds subjects polled per sweep. Zero means the

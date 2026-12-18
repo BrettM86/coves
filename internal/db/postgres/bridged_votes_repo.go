@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"Coves/internal/core/bridgedvotes"
 	"Coves/internal/core/notifications"
 
 	"github.com/lib/pq"
+	"golang.org/x/net/publicsuffix"
 )
 
 // BridgedVotesRepository implements bridgedvotes.Store over posts, comments and
@@ -20,6 +25,7 @@ type BridgedVotesRepository struct {
 	db               *sql.DB
 	notificationRepo notifications.Repository
 	bridgeHosts      notifications.BridgeHostChecker
+	authorHosts      []string
 	// instanceDID is the instance authority for hosted candidate selection:
 	// its community removals and its account restrictions (account bans) hide
 	// hosted-community content. SelectHostedCandidates refuses to run without
@@ -29,6 +35,14 @@ type BridgedVotesRepository struct {
 
 // BridgedVotesRepositoryOption configures a BridgedVotesRepository.
 type BridgedVotesRepositoryOption func(*BridgedVotesRepository)
+
+// WithBridgedVoteAuthorHosts classifies authors against all trusted bridges,
+// including those without a local community. It does not affect poll routing.
+func WithBridgedVoteAuthorHosts(hosts []string) BridgedVotesRepositoryOption {
+	return func(r *BridgedVotesRepository) {
+		r.authorHosts = slices.Clone(hosts)
+	}
+}
 
 // WithBridgedVoteNotifications wires upvote-group fan-out into aggregate writes.
 // A nil repository leaves notifications unwired.
@@ -75,8 +89,8 @@ func (r *BridgedVotesRepository) NotificationWiring() (notifications.Repository,
 //     root, reached through the parent chain, is such a post. root_uri is
 //     commenter-chosen and never checked against the chain, so it is not used.
 //
-// Subjects are created within lookback and ordered like SelectCandidates, so
-// MarkPolled rotates them the same way. No stored URL is returned: a hosted
+// Subjects are created within lookback and rotate oldest poll first, without
+// author prioritization. No stored URL is returned: a hosted
 // subject is dialled at the configured host only.
 //
 // It fails closed without an instance authority: an empty DID matches no
@@ -162,8 +176,52 @@ func (r *BridgedVotesRepository) SelectHostedCandidates(ctx context.Context, loo
 	return uris, nil
 }
 
-// SelectCandidates implements bridgedvotes.Store: it selects the oldest eligible subjects in poll-rotation order.
+// Pair each accepted origin spelling with its own handle zone for SQL unnest.
+func bridgedVoteAuthorZones(hosts []string) (origins, domains []string, err error) {
+	for _, raw := range hosts {
+		host := bridgedvotes.NormalizeHost(raw)
+		u, err := url.Parse(host)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to parse vote author host: %w", err)
+		}
+		// Like Jetstream, single-label hosts use their own suffix. IPs have no zone.
+		hostname := u.Hostname()
+		domain, err := publicsuffix.EffectiveTLDPlusOne(hostname)
+		if hostname != "" && !strings.ContainsAny(hostname, ".:") {
+			domain = hostname
+		} else if err != nil || net.ParseIP(hostname) != nil {
+			continue
+		}
+		origins = append(origins, host)
+		domains = append(domains, domain)
+		if u.Port() == "" {
+			port := ":443"
+			if u.Scheme == "http" {
+				port = ":80"
+			}
+			origins = append(origins, host+port)
+			domains = append(domains, domain)
+		}
+	}
+	return origins, domains, nil
+}
+
+// SelectCandidates prioritizes known native authors, whose votes cannot arrive
+// via bridge record stamps. All stored spellings belong to one poller share.
 func (r *BridgedVotesRepository) SelectCandidates(ctx context.Context, storedHosts []string, lookback time.Duration, limit int) ([]bridgedvotes.Candidate, error) {
+	if len(storedHosts) == 0 || limit == 0 {
+		return []bridgedvotes.Candidate{}, nil
+	}
+	const reconciliationCap = 250
+	authorHosts := r.authorHosts
+	if len(authorHosts) == 0 {
+		authorHosts = storedHosts[:1]
+	}
+	origins, domains, err := bridgedVoteAuthorZones(authorHosts)
+	if err != nil {
+		return nil, err
+	}
+
 	// Exact pds_url equality is deliberate here. The poller normalizes operator
 	// config, matches it to stored community values, then passes those exact stored
 	// strings back so this persistence layer never turns an untrusted URL into a dial
@@ -172,34 +230,78 @@ func (r *BridgedVotesRepository) SelectCandidates(ctx context.Context, storedHos
 	// Comments carry no community column, so their community and PDS must be inherited
 	// from an indexed root post. The inner join and root soft-delete gate also prevent a
 	// dangling comment or a comment on removed content from entering the poll rotation.
+	//
+	// Limit each reconciliation arm so PostgreSQL can stop early on each poll
+	// index. The merged top N can only contain rows in either arm's first N.
+	// Native lookups use ANY(array) to allow scans by author index instead.
 	query := `
-		SELECT uri, pds_url
-		FROM (
-			SELECT p.uri, co.pds_url, p.bridged_polled_at, p.created_at
+		WITH native_author AS MATERIALIZED (
+			SELECT did FROM users
+			WHERE lower(btrim(handle)) NOT IN ('', 'handle.invalid')
+				AND lower(btrim(pds_url)) ~ '^https?://([a-z0-9.-]+|\[[0-9a-f:.]+\])(:[0-9]+)?([/?#]|$)'
+				AND NOT EXISTS (
+					SELECT 1 FROM unnest($4::text[], $5::text[]) AS bridge(origin, zone)
+					WHERE substring(lower(btrim(pds_url)) FROM '^https?://[^/?#]+') = bridge.origin
+					AND (
+						(strpos(bridge.zone, '.') > 0 AND lower(btrim(handle)) = bridge.zone)
+						OR (right(lower(btrim(handle)), length(bridge.zone) + 1) = '.' || bridge.zone
+							AND btrim(handle) NOT LIKE '.%' AND btrim(handle) NOT LIKE '%..%')
+					)
+				)
+		), eligible_posts AS NOT MATERIALIZED (
+			SELECT p.uri, co.pds_url, p.bridged_polled_at, p.created_at, p.author_did
 			FROM posts p
 			JOIN communities co ON co.did = p.community_did
 			WHERE co.pds_url = ANY($1)
 				AND p.deleted_at IS NULL
-				AND p.created_at > NOW() - make_interval(secs => $2)
-
-			UNION ALL
-
-			SELECT c.uri, co.pds_url, c.bridged_polled_at, c.created_at
+		), eligible_comments AS NOT MATERIALIZED (
+			SELECT c.uri, co.pds_url, c.bridged_polled_at, c.created_at, c.commenter_did AS author_did
 			FROM comments c
 			JOIN posts p ON p.uri = c.root_uri AND p.deleted_at IS NULL
 			JOIN communities co ON co.did = p.community_did
 			WHERE co.pds_url = ANY($1)
 				AND c.deleted_at IS NULL
-				AND c.created_at > NOW() - make_interval(secs => $2)
-		) AS candidates
-		-- A sweep cap smaller than the never-polled cohort used to leave which
-		-- rows entered rotation first up to the query plan. Creation time and URI
-		-- make that first pass stable across indexes, restarts and equal stamps.
-		ORDER BY bridged_polled_at ASC NULLS FIRST, created_at ASC, uri ASC
+		), reconciliation AS (
+			(
+				SELECT * FROM eligible_posts
+				WHERE created_at > NOW() - make_interval(secs => $2)
+					AND author_did NOT IN (SELECT did FROM native_author)
+				ORDER BY bridged_polled_at ASC NULLS FIRST, created_at, uri
+				LIMIT $6
+			)
+			UNION ALL
+			(
+				SELECT * FROM eligible_comments
+				WHERE created_at > NOW() - make_interval(secs => $2)
+					AND author_did NOT IN (SELECT did FROM native_author)
+				ORDER BY bridged_polled_at ASC NULLS FIRST, created_at, uri
+				LIMIT $6
+			)
+			ORDER BY bridged_polled_at ASC NULLS FIRST, created_at, uri
+			LIMIT $6
+		), native AS (
+			SELECT * FROM eligible_posts
+			WHERE author_did = ANY(ARRAY(SELECT did FROM native_author))
+			UNION ALL
+			SELECT * FROM eligible_comments
+			WHERE author_did = ANY(ARRAY(SELECT did FROM native_author))
+			ORDER BY bridged_polled_at ASC NULLS FIRST, created_at, uri
+			LIMIT $3::bigint - LEAST(
+				CASE WHEN $3 = 1 THEN 0 ELSE GREATEST(1, $3 / 4) END,
+				(SELECT count(*) FROM reconciliation)
+			)
+		)
+		SELECT uri, pds_url, priority FROM (
+			SELECT true AS priority, * FROM native
+			UNION ALL
+			SELECT false AS priority, * FROM reconciliation
+		) candidates
+		ORDER BY ($3 > 1 AND priority) DESC, bridged_polled_at ASC NULLS FIRST, created_at, uri
 		LIMIT $3
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, pq.Array(storedHosts), lookback.Seconds(), limit)
+	rows, err := r.db.QueryContext(ctx, query, pq.Array(storedHosts), lookback.Seconds(), limit,
+		pq.Array(origins), pq.Array(domains), min(limit, reconciliationCap))
 	if err != nil {
 		return nil, fmt.Errorf("failed to select bridged vote candidates: %w", err)
 	}
@@ -212,7 +314,7 @@ func (r *BridgedVotesRepository) SelectCandidates(ctx context.Context, storedHos
 	candidates := make([]bridgedvotes.Candidate, 0)
 	for rows.Next() {
 		var candidate bridgedvotes.Candidate
-		if err := rows.Scan(&candidate.URI, &candidate.StoredPDSURL); err != nil {
+		if err := rows.Scan(&candidate.URI, &candidate.StoredPDSURL, &candidate.Native); err != nil {
 			return nil, fmt.Errorf("failed to scan bridged vote candidate: %w", err)
 		}
 		candidates = append(candidates, candidate)

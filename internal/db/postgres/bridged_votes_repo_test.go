@@ -59,6 +59,205 @@ func TestBridgedVotesRepository_SelectCandidatesHonorsLimit(t *testing.T) {
 	require.Equal(t, bridgeAPDSURL, got[0].StoredPDSURL)
 }
 
+const (
+	priorityPDS = "https://pds.bridge-a.test" // coves:allow-host-literal: inert stored community PDS
+	bridgeReply = "at://did:plc:author1/social.coves.community.comment/reply"
+)
+
+func seedVotePriority(t *testing.T, ctx context.Context, db *sql.DB) bridgedVotesCandidatesFixture {
+	t.Helper()
+	f := seedBridgedVotesCandidates(t, ctx, db)
+	_, err := db.ExecContext(ctx, `UPDATE communities SET pds_url = $1 WHERE pds_url = $2`, priorityPDS, bridgeAPDSURL)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO users (did, handle, pds_url) VALUES
+			('did:plc:author1', 'alice.bridge-a.test', $1),
+			('did:plc:author3', 'bob.bridge-a.test', $2),
+			('did:plc:commenter1', 'eve.notbridge-a.test', $3)
+	`, "https://PDS.Bridge-A.test:443/", otherPDSURL, priorityPDS) // coves:allow-host-literal: normalized actor PDS fixture
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO comments (uri, cid, rkey, commenter_did, root_uri, root_cid, parent_uri, parent_cid, content, created_at)
+		VALUES ($1, 'bafyreply', 'reply', 'did:plc:author1', $2, 'bafycandidatep3', $2, 'bafycandidatep3', 'reply', NOW() - interval '1 day')
+	`, bridgeReply, f.p3)
+	require.NoError(t, err)
+	return f
+}
+
+func TestBridgedVotesRepository_SelectCandidatesPrioritizesSubjectAuthor(t *testing.T) {
+	t.Parallel()
+	ctx, db := context.Background(), testkit.DB(t)
+	f := seedVotePriority(t, ctx, db)
+	repo := NewBridgedVotesRepository(db)
+	require.NoError(t, repo.MarkPolled(ctx, []string{f.c1}))
+
+	got, err := repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 10)
+	require.NoError(t, err)
+	require.Equal(t, []bridgedvotes.Candidate{
+		{URI: f.p3, StoredPDSURL: priorityPDS, Native: true}, // known native beyond lookback
+		{URI: f.c1, StoredPDSURL: priorityPDS, Native: true}, // recently polled native on bridged post
+		{URI: bridgeReply, StoredPDSURL: priorityPDS},        // bridged reply on native post
+		{URI: f.p1, StoredPDSURL: priorityPDS},
+	}, got)
+
+	require.NoError(t, repo.MarkPolled(ctx, []string{f.p3}))
+	got, err = repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 4)
+	require.NoError(t, err)
+	require.Equal(t, []bridgedvotes.Candidate{
+		{URI: f.c1, StoredPDSURL: priorityPDS, Native: true},
+		{URI: f.p3, StoredPDSURL: priorityPDS, Native: true},
+		{URI: bridgeReply, StoredPDSURL: priorityPDS},
+		{URI: f.p1, StoredPDSURL: priorityPDS},
+	}, got)
+}
+
+func TestBridgedVotesRepository_SelectCandidatesSingleSlotRotatesAcrossCohorts(t *testing.T) {
+	t.Parallel()
+	ctx, db := context.Background(), testkit.DB(t)
+	f := seedVotePriority(t, ctx, db)
+	repo := NewBridgedVotesRepository(db)
+	require.NoError(t, repo.MarkPolled(ctx, []string{bridgeReply}))
+	require.NoError(t, repo.MarkPolled(ctx, []string{f.p3, f.c1, f.p1}))
+
+	for _, want := range []bridgedvotes.Candidate{
+		{URI: bridgeReply, StoredPDSURL: priorityPDS},
+		{URI: f.p3, StoredPDSURL: priorityPDS, Native: true},
+	} {
+		got, err := repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 1)
+		require.NoError(t, err)
+		require.Equal(t, []bridgedvotes.Candidate{want}, got)
+		require.NoError(t, repo.MarkPolled(ctx, []string{want.URI}))
+	}
+}
+
+func TestBridgedVotesRepository_SelectCandidatesLimitsBridgedAndUnresolvedAuthors(t *testing.T) {
+	t.Parallel()
+	const tidepool = "http://tidepool" // coves:allow-host-literal: inert single-label bridge PDS
+	for _, tc := range []struct{ handle, authorPDS, pds string }{
+		{"bridge-a.test", priorityPDS, priorityPDS},
+		{"selfhosted.lemmy.tidepool", tidepool, tidepool},
+		{"handle.invalid", otherPDSURL, priorityPDS},
+		{"alice.other.test", "https://not a url", priorityPDS},           // coves:allow-host-literal: malformed author PDS
+		{"empty-host.other.test", "https://:443", priorityPDS},           // coves:allow-host-literal: missing PDS hostname
+		{"bad-port.other.test", "https://example.test:abc", priorityPDS}, // coves:allow-host-literal: nonnumeric PDS port
+	} {
+		t.Run(tc.handle, func(t *testing.T) {
+			ctx, db := context.Background(), testkit.DB(t)
+			f := seedVotePriority(t, ctx, db)
+			_, err := db.ExecContext(ctx, `UPDATE communities SET pds_url = $1 WHERE pds_url = $2`, tc.pds, priorityPDS)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `UPDATE users SET handle = $1, pds_url = $2 WHERE did = 'did:plc:author1'`, tc.handle, tc.authorPDS)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `UPDATE posts SET created_at = NOW() - interval '120 days' WHERE uri = $1`, f.p1)
+			require.NoError(t, err)
+
+			repo := NewBridgedVotesRepository(db)
+			require.NoError(t, repo.MarkPolled(ctx, []string{f.c1}))
+			got, err := repo.SelectCandidates(ctx, []string{tc.pds}, 90*24*time.Hour, 10)
+			require.NoError(t, err)
+			require.Equal(t, []bridgedvotes.Candidate{
+				{URI: f.p3, StoredPDSURL: tc.pds, Native: true},
+				{URI: f.c1, StoredPDSURL: tc.pds, Native: true},
+				{URI: bridgeReply, StoredPDSURL: tc.pds},
+			}, got)
+		})
+	}
+}
+
+func TestBridgedVotesRepository_SelectCandidatesRoutesOtherBridgeCommentToCommunity(t *testing.T) {
+	t.Parallel()
+	const bridgeB = "https://pds.bridge-b.test" // coves:allow-host-literal: trusted author PDS with no local community
+	ctx, db := context.Background(), testkit.DB(t)
+	f := seedVotePriority(t, ctx, db)
+	_, err := db.ExecContext(ctx, `UPDATE users SET handle = 'alice.bridge-b.test', pds_url = $1 WHERE did = 'did:plc:author1'`, bridgeB)
+	require.NoError(t, err)
+
+	repo := NewBridgedVotesRepository(db, WithBridgedVoteAuthorHosts([]string{priorityPDS, bridgeB}))
+	require.NoError(t, repo.MarkPolled(ctx, []string{f.c1}))
+	got, err := repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 10)
+	require.NoError(t, err)
+	require.Equal(t, []bridgedvotes.Candidate{
+		{URI: f.p3, StoredPDSURL: priorityPDS, Native: true},
+		{URI: f.c1, StoredPDSURL: priorityPDS, Native: true},
+		{URI: bridgeReply, StoredPDSURL: priorityPDS},
+		{URI: f.p1, StoredPDSURL: priorityPDS},
+	}, got)
+}
+
+func TestBridgedVotesRepository_SelectCandidatesCapsAndRotatesReconciliation(t *testing.T) {
+	t.Parallel()
+	ctx, db := context.Background(), testkit.DB(t)
+	f := seedVotePriority(t, ctx, db)
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO posts (uri, cid, rkey, author_did, community_did, title, created_at)
+		SELECT uri || n, cid || n, rkey || n, author_did, community_did, title, created_at - n * interval '1 minute'
+		FROM posts CROSS JOIN generate_series(1, 250) n WHERE uri = $1
+	`, f.p1)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE posts SET bridged_polled_at = NOW() - interval '1 hour' WHERE uri = $1`, f.p1)
+	require.NoError(t, err)
+
+	repo := NewBridgedVotesRepository(db)
+	got, err := repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 2000)
+	require.NoError(t, err)
+	require.Len(t, got, 252)
+	require.Equal(t, f.p3, got[0].URI)
+	require.Equal(t, f.c1, got[1].URI)
+	var polled []string
+	for _, candidate := range got {
+		polled = append(polled, candidate.URI)
+	}
+	require.NoError(t, repo.MarkPolled(ctx, polled))
+	got, err = repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 2000)
+	require.NoError(t, err)
+	require.Len(t, got, 252)
+	require.Equal(t, f.p1+"1", got[2].URI, "last never-polled bridge subject")
+	require.Equal(t, f.p1, got[3].URI, "oldest reconciliation watermark")
+}
+
+func TestBridgedVotesRepository_SelectCandidatesReservesReconciliationUnderLoad(t *testing.T) {
+	t.Parallel()
+	ctx, db := context.Background(), testkit.DB(t)
+	f := seedVotePriority(t, ctx, db)
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO posts (uri, cid, rkey, author_did, community_did, title, created_at)
+		SELECT uri || n, cid || n, rkey || n, author_did, community_did, title, NOW() - interval '1 hour' + n * interval '1 second'
+		FROM posts CROSS JOIN generate_series(1, 12) n WHERE uri = $1
+	`, f.p3)
+	require.NoError(t, err)
+	repo := NewBridgedVotesRepository(db)
+	got, err := repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 7)
+	require.NoError(t, err)
+	require.Len(t, got, 7)
+	require.Equal(t, f.p3+"5", got[5].URI)
+	require.Equal(t, bridgeReply, got[6].URI)
+
+	// Only two subjects can use the three reserved slots.
+	got, err = repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, 12)
+	require.NoError(t, err)
+	require.Len(t, got, 12)
+	require.Equal(t, f.p3+"9", got[9].URI)
+	require.Equal(t, bridgeReply, got[10].URI)
+	require.Equal(t, f.p1, got[11].URI)
+
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"two slots", []string{f.p3, bridgeReply}},
+		{"three slots", []string{f.p3, f.p3 + "1", bridgeReply}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := repo.SelectCandidates(ctx, []string{priorityPDS}, 90*24*time.Hour, len(tc.want))
+			require.NoError(t, err)
+			require.Len(t, got, len(tc.want))
+			for i, uri := range tc.want {
+				require.Equal(t, uri, got[i].URI)
+			}
+		})
+	}
+}
+
 func TestBridgedVotesRepository_DistinctCommunityPDSURLs(t *testing.T) {
 	t.Parallel()
 

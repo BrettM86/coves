@@ -49,16 +49,24 @@ type Aggregate struct {
 // URL it was matched under. StoredPDSURL is a MATCH KEY, never a dial target.
 // The dial target is always a TrustedHost, which a stored string cannot become
 // without passing ParseTrustedHost, the same validation operator config does.
+// Native identifies a known native author; all others batch separately for
+// reconciliation, including authors whose origin is unresolved.
 type Candidate struct {
 	URI          string
 	StoredPDSURL string
+	Native       bool
 }
 
 // Store is the persistence seam the poller sweeps through.
 type Store interface {
-	// SelectCandidates returns pollable subjects (posts and comments) in
-	// communities whose pds_url is one of storedHosts, non-deleted, created
-	// within lookback, ordered bridged_polled_at ASC NULLS FIRST, capped at limit.
+	// SelectCandidates returns up to limit non-deleted subjects for one host's
+	// exact stored community PDS URLs. Known native authors qualify at any age.
+	// Bridged and unresolved authors rotate within lookback, using up to 250
+	// slots. With multiple slots, native authors come first, reserving a quarter
+	// of limit (rounded down, at least one, up to 250) for reconciliation when
+	// available. Each cohort rotates oldest poll first (never polled first),
+	// then by creation time and URI. A single slot uses that order across both
+	// cohorts without native priority.
 	// Comments qualify only through an indexed, non-deleted root post — that
 	// join is their sole community source, so a deleted or unindexed root
 	// excludes its comments.
@@ -83,7 +91,8 @@ type Store interface {
 
 // Options tunes a Poller.
 type Options struct {
-	// Lookback bounds candidate selection by created_at. Non-positive takes the default.
+	// Lookback bounds hosted selection and trusted-host reconciliation by
+	// created_at, not known native authors on trusted hosts. Non-positive takes the default.
 	Lookback time.Duration
 	// SweepCap bounds subjects selected per sweep for a single share (a
 	// matched trusted host, or the hosted share). With several shares each

@@ -992,6 +992,67 @@ func TestSweepTransientFailureStreakEventuallyMarksBatch(t *testing.T) {
 	require.Len(t, store.markedSnapshot(), 1, "the sweep after a poison mark starts a new streak")
 }
 
+func TestSweepFailingNativeBatchDoesNotStarveReconciliation(t *testing.T) {
+	t.Parallel()
+
+	bridge := &sweepBridge{}
+	server := httptest.NewServer(bridge)
+	t.Cleanup(server.Close)
+	storedURL := server.URL + "/"
+	candidates := sweepCandidates(storedURL, 101)
+	for i := range candidates[:100] {
+		candidates[i].Native = true
+	}
+	bridge.statusByURI = map[string]int{candidates[0].URI: http.StatusInternalServerError}
+	// All native rows still fit after a poison mark, so they remain eligible.
+	store := &sweepStore{distinctURLs: []string{storedURL}, candidates: candidates}
+	poller := newSweepPoller(t, store, server.Client(), []string{server.URL}, bridgedvotes.Options{SweepCap: 101})
+
+	_, err := poller.Sweep(context.Background())
+	require.Error(t, err)
+	require.Empty(t, store.markedSnapshot(), "the native failure must stop this host for this sweep")
+	for range 5 {
+		report, err := poller.Sweep(context.Background())
+		if err != nil {
+			require.True(t, bridgedvotes.IsTransient(err))
+		}
+		if report.Marked > report.PoisonMarked {
+			require.Contains(t, flattenMarkedURIs(store.markedSnapshot()), candidates[100].URI)
+			return
+		}
+	}
+	t.Fatal("healthy reconciliation never advanced despite six sweeps")
+}
+
+func TestSweepReconciliationPoisonStreakSurvivesNativeChurn(t *testing.T) {
+	t.Parallel()
+
+	bridge := &sweepBridge{}
+	server := httptest.NewServer(bridge)
+	t.Cleanup(server.Close)
+	storedURL := server.URL + "/"
+	candidates := sweepCandidates(storedURL, 4)
+	reconcile := candidates[3]
+	bridge.statusByURI = map[string]int{reconcile.URI: http.StatusInternalServerError}
+	store := &sweepStore{distinctURLs: []string{storedURL}}
+	poller := newSweepPoller(t, store, server.Client(), []string{server.URL}, bridgedvotes.Options{SweepCap: 10})
+
+	for i, native := range candidates[:3] {
+		native.Native = true
+		store.candidates = []bridgedvotes.Candidate{native, reconcile}
+		report, err := poller.Sweep(context.Background())
+		require.Error(t, err)
+		if i < 2 {
+			require.Zero(t, report.PoisonMarked)
+		} else {
+			require.Equal(t, 1, report.PoisonMarked)
+		}
+	}
+	marked := flattenMarkedURIs(store.markedSnapshot())
+	require.Contains(t, marked, candidates[0].URI, "the healthy native batch advances independently")
+	require.Contains(t, marked, reconcile.URI)
+}
+
 func TestSweepHealthyFetchResetsTransientStreak(t *testing.T) {
 	t.Parallel()
 
