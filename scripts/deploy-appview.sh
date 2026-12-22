@@ -56,15 +56,11 @@ if [ -n "$rollback_tag" ]; then
         || error "image $IMAGE_REPOSITORY:$rollback_tag is not on this host"
     VERSION="$rollback_tag"
 else
-    VERSION="$(git rev-parse --short HEAD)"
+    log "Building $SERVICE from HEAD..."
+    VERSION="$(bash "$SCRIPT_DIR/build-appview.sh")"
 fi
 export VERSION
 log "Target image: $IMAGE_REPOSITORY:$VERSION (running now: $previous_image)"
-
-if [ -z "$rollback_tag" ]; then
-    log "Building $SERVICE..."
-    docker compose -f "$COMPOSE_FILE" build "$SERVICE"
-fi
 
 # Record the tag only once the image exists, and before `up`, so .env never
 # names an image that was not built.

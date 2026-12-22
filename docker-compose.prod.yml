@@ -65,11 +65,9 @@ services:
 
   # Coves AppView (Go Server)
   appview:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      labels:
-        org.opencontainers.image.revision: ${VERSION}
+    # Only scripts/build-appview.sh builds this local image. VERSION may
+    # name a rollback, not the checkout: never rebuild or pull it on `up`.
+    pull_policy: never
     # VERSION is the commit the image was built from. scripts/deploy-appview.sh
     # records it in .env on every deploy, so any Compose command resolves to the
     # deployed image. There is no default on purpose: a floating fallback tag

@@ -60,6 +60,8 @@ cd /opt/coves
 
 It builds `coves/appview:<short commit>`, records `VERSION=<short commit>` in `/opt/coves/.env`, recreates only the `appview` container with `--no-deps`, and waits for it to report healthy on that image. The image line in `docker-compose.prod.yml` is `coves/appview:${VERSION:?}` with no default, and `.env` is where Compose finds the value, so every later Compose command in this project (an `up` after an env edit, a Caddy recreate) resolves to the image that is deployed. Do not export `VERSION` by hand and do not keep a `coves/appview:latest` tag on the host: a floating fallback tag lets a bare `up` start an old image against the live database.
 
+Setup and deploy both use `bash scripts/build-appview.sh`. It builds a temporary archive of the committed `HEAD` tree, stamps the full commit ID in `org.opencontainers.image.revision`, and prints the short tag. Commit source changes first: staged, unstaged and untracked edits are not build inputs. Compose still reads runtime settings and mounts from the production checkout. It cannot build or pull AppView on `up`; if the local image is missing, deploy again. After first setup, put the printed `VERSION` in `.env` before running Compose manually.
+
 The first run of the script on a host replaces an existing `VERSION=latest` line; after it, remove the floating tag with `docker image rm coves/appview:latest` (the guard accepts any non-empty value, `latest` included, so the tag must not exist).
 
 To go back to an image that is still on the host, run `./scripts/deploy-appview.sh --rollback <tag>`; it records that tag in `.env` the same way.
@@ -165,7 +167,7 @@ The deploy that bumps the image proxy's `renderVersion` to `r3` serves WebP (unl
 
 ```sh
 cd /opt/coves
-VERSION=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml build appview   # pre-build only, to keep the stop window short
+bash scripts/build-appview.sh   # pre-build only, to keep the stop window short
 docker compose -f docker-compose.prod.yml stop appview
 docker run --rm -v coves-prod-imageproxy-cache:/cache alpine find /cache -mindepth 1 -delete
 ./scripts/deploy-appview.sh   # the build is cached; records VERSION in .env and starts the new image
