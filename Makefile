@@ -20,7 +20,9 @@ export
 ##@ General
 
 .PHONY: release release-notes
-release release-notes: ## Create a local milestone tag or preview notes (VERSION=x.y.z)
+release: ## Create a local milestone tag (VERSION=x.y.z)
+release-notes: ## Preview milestone notes (VERSION=x.y.z)
+release release-notes:
 	@bash scripts/release.sh $@
 
 help: ## Show this help message

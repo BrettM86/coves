@@ -24,23 +24,29 @@ clients will see. Roll out compatible readers before writers.
 
 ## Identify a build
 
-Production builds record the Git revision in the Docker image label
-`org.opencontainers.image.revision`. To map a running build to a milestone,
-read the label and look up that commit in the corresponding full checkout:
+Check the running container on the host. Use `coves-prod-appview`,
+`coves-prod-frontend` or `tidepool-prod` and a full checkout of that repository
+with its tags fetched. The lookup uses only annotated `vMAJOR.MINOR.PATCH`
+tags, just like the release commands. It ignores prereleases and lightweight tags.
 
 ```sh
-revision=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' coves-prod-appview)
-git describe --match 'v[0-9]*.[0-9]*.[0-9]*' --always "$revision"
+container=coves-prod-appview
+docker inspect -f '{{.State.Status}} {{.Config.Image}} {{.Image}}' "$container"
+revision=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")
+bash scripts/release.sh describe "$revision"
 ```
 
 `v0.10.0-7-gabc1234` means seven commits beyond a milestone. Before the
-first tag, Git prints a commit ID. Keep the image ID too when exact binary
-identity matters: rebuilding the same commit can produce different bytes.
+first tag, the script prints the short commit ID. Older images may have no
+revision label. In that case, look up the short SHA in the AppView or web
+image tag. Tidepool's `prod` alias alone cannot identify an old revision.
+Keep the image ID too: rebuilding the same commit can produce different bytes.
 
 ## Publish deliberately
 
 Follow the repository's [release guide](../RELEASING.md). Review the notes
 and verify the tagged commit before pushing that one tag. Never move a
-published tag. Issue a new patch for corrections. A registry or
-[release.software](https://release.software/) can mirror a milestone later;
-neither is required to build, deploy or roll back.
+published tag. Issue a new patch for corrections. Check `git remote get-url
+--push --all origin` first: one push can publish to multiple destinations.
+Publishing an image or a [release.software](https://release.software/)
+record is separate from tagging a commit.

@@ -33,6 +33,7 @@ Start with the [project README](../README.md) and [CONTRIBUTING.md](../CONTRIBUT
 
 ## Operations
 
+- [RELEASES.md](RELEASES.md): milestone tags, compatibility and identifying a deployed build.
 - [PRODUCTION_DEPLOY.md](PRODUCTION_DEPLOY.md): Compose projects, Caddy routing, and the frontend deploy.
 - [PRODUCTION_BACKUPS.md](PRODUCTION_BACKUPS.md): backup timers and restore.
 - [PRODUCTION_HOST_MAINTENANCE.md](PRODUCTION_HOST_MAINTENANCE.md): unattended upgrades, monthly Docker upgrades, and host reboots.

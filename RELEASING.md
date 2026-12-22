@@ -17,6 +17,6 @@ The version below is an example. Use a full checkout and fetch tags first.
 5. Once approved, publish only that tag with `git push origin refs/tags/v0.1.0`.
    Deploy separately. Neither Make command pushes, builds or deploys anything.
 
-Run `make validate-lexicon` and `make test`. Review database changes against
+Run `make validate-lexicon` and the full `make ci` gate. Review database changes against
 the [deployment guide](docs/PRODUCTION_DEPLOY.md) before recommending rollback.
 Run `bash scripts/test-release.sh` to exercise the workflow in a disposable repo.
