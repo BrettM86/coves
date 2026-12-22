@@ -140,6 +140,9 @@ Run `make help` for the full list.
 
 ## Self-hosting, lexicons, and documentation
 
+See the [changelog](CHANGELOG.md), [release guide](RELEASING.md) and
+[shared release policy](docs/RELEASES.md) for milestones and upgrade notes.
+
 > **Warning:** Server-to-server community federation between independent Coves
 > instances is untested end-to-end. Cross-PDS firehose indexing is tested and
 > federation should work in principle, but running multiple federated Coves

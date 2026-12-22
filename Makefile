@@ -19,6 +19,10 @@ export
 
 ##@ General
 
+.PHONY: release release-notes
+release release-notes: ## Create a local milestone tag or preview notes (VERSION=x.y.z)
+	@bash scripts/release.sh $@
+
 help: ## Show this help message
 	@echo ""
 	@echo "$(CYAN)Coves Development Commands$(RESET)"

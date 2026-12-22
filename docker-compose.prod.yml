@@ -68,6 +68,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      labels:
+        org.opencontainers.image.revision: ${VERSION}
     # VERSION is the commit the image was built from. scripts/deploy-appview.sh
     # records it in .env on every deploy, so any Compose command resolves to the
     # deployed image. There is no default on purpose: a floating fallback tag
