@@ -86,10 +86,7 @@ func TestCommentSearchMigration_ReplacesInvalidLeftoverAndRollsBack(t *testing.T
 	db := testkit.DB(t)
 	ctx := context.Background()
 
-	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
-
-	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
-
+	testkit.MigrateDownTo(t, db, 123)
 	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "rolling back 123 (comments search_vector index)")
 	require.False(t, indexExists(t, db, "idx_comments_search_vector"), "123 Down must drop idx_comments_search_vector")
 	require.True(t, commentSearchVectorColumnExists(t, db), "123 Down must leave the search_vector column")
@@ -111,11 +108,7 @@ func TestCommentSearchMigration_ReplacesInvalidLeftoverAndRollsBack(t *testing.T
 	testkit.MigrateUp(t, db)
 	assertCommentSearchIndex(t, db, "after 123 Up over an invalid leftover")
 
-	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
-
-	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
-
-	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "rolling back 123 again")
+	testkit.MigrateDownTo(t, db, 122)
 	require.EqualValues(t, 122, testkit.MigrateDownOne(t, db, 122), "rolling back 122 (comments search_vector)")
 	assert.False(t, indexExists(t, db, "idx_comments_search_vector"), "after 123 and 122 Down the index must be gone")
 	assert.False(t, commentSearchVectorColumnExists(t, db), "after 122 Down the search_vector column must be gone")

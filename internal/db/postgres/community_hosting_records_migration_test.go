@@ -21,12 +21,7 @@ func TestMigration120SeedsHostingRecordsForCredentialedCommunities(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	db := testkit.DB(t)
-	require.EqualValues(t, 125, testkit.MigrateDownOne(t, db, 125), "125 (community bridged stats) must be rolled back first")
-	require.EqualValues(t, 124, testkit.MigrateDownOne(t, db, 124), "124 (users search indexes) must be rolled back first")
-
-	require.EqualValues(t, 123, testkit.MigrateDownOne(t, db, 123), "123 (comments search_vector index) must be rolled back first")
-	require.EqualValues(t, 122, testkit.MigrateDownOne(t, db, 122), "122 (comments search_vector) must be rolled back first")
-	require.EqualValues(t, 121, testkit.MigrateDownOne(t, db, 121), "121 (communities unhosted_at) must be rolled back first")
+	testkit.MigrateDownTo(t, db, 120)
 	require.EqualValues(t, 120, testkit.MigrateDownOne(t, db, 120),
 		"120 (community hosting records) must be rolled back to seed rows at version 119")
 
@@ -58,7 +53,7 @@ func TestMigration120SeedsHostingRecordsForCredentialedCommunities(t *testing.T)
 	snapshot := func() map[string]string {
 		t.Helper()
 		rows, err := db.QueryContext(ctx, `
-			SELECT did, (to_jsonb(c) - 'unhosted_at' - 'bridged_subscriber_count' - 'bridged_post_count' - 'bridged_comment_count' - 'bridged_active_users_month' - 'bridged_stats_as_of')::text FROM communities c WHERE did = ANY($1::text[])`,
+			SELECT did, to_jsonb(c)::text FROM communities c WHERE did = ANY($1::text[])`,
 			"{"+credentialedDID+","+nativeDID+","+bridgedDID+"}")
 		require.NoError(t, err)
 		defer func() { _ = rows.Close() }()
@@ -74,7 +69,7 @@ func TestMigration120SeedsHostingRecordsForCredentialedCommunities(t *testing.T)
 	before := snapshot()
 	require.Len(t, before, 3)
 
-	testkit.MigrateUp(t, db)
+	testkit.MigrateUpTo(t, db, 120)
 
 	rows, err := db.QueryContext(ctx, `
 		SELECT host_did, community_did FROM community_hosting_records ORDER BY host_did, community_did`)
@@ -91,4 +86,5 @@ func TestMigration120SeedsHostingRecordsForCredentialedCommunities(t *testing.T)
 		"only the credentialed community gets a hosting row")
 
 	assert.Equal(t, before, snapshot(), "120 changes no column of any communities row")
+	testkit.MigrateUp(t, db)
 }

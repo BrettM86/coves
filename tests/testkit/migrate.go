@@ -19,16 +19,62 @@ import (
 // than the package globals — and in no test body. A migration's Down section is
 // nonetheless a thing that must be TESTED, because a rollback that destroys
 // rows is discovered in production or not at all, and the only honest way to
-// test it is to run it. These two functions are how a test does that without
+// test it is to run it. These functions are how a test does that without
 // importing goose, and they use the same provider construction migrateAndStamp
 // uses, so there is still one notion of where migrations live.
 //
-// THEY ONLY MAKE SENSE ON A CLONE. Both take the *sql.DB that DB(t) returned:
+// THEY ONLY MAKE SENSE ON A CLONE. They take the *sql.DB that DB(t) returned:
 // a private, per-test database that is dropped when the test ends. Pointing
 // them at a shared database would migrate it out from under every other test,
 // and pointing them at the TEMPLATE would corrupt the thing clones are made
-// from — which is why neither function accepts a database name, and why both
+// from — which is why these functions take no database name and
 // refuse outright any database whose name does not carry ClonePrefix.
+
+// MigrateDownTo undoes migrations newer than target, leaving target applied.
+// Use it before MigrateDownOne to test a specific Down regardless of head.
+func MigrateDownTo(t TestingT, db *sql.DB, target int64) {
+	t.Helper()
+	requireClone(t, db, "MigrateDownTo")
+	provider := migrationProvider(t, db)
+	if provider == nil {
+		return
+	}
+	ctx := context.Background()
+	if _, err := provider.DownTo(ctx, target); err != nil {
+		t.Fatalf("testkit.MigrateDownTo: rolling back to migration %d: %v", target, err)
+		return
+	}
+	requireMigrationVersion(t, provider, target)
+}
+
+// MigrateUpTo applies pending migrations through target for assertions that
+// must run before any later schema or data changes.
+func MigrateUpTo(t TestingT, db *sql.DB, target int64) {
+	t.Helper()
+	requireClone(t, db, "MigrateUpTo")
+	provider := migrationProvider(t, db)
+	if provider == nil {
+		return
+	}
+	if _, err := provider.UpTo(context.Background(), target); err != nil {
+		t.Fatalf("testkit.MigrateUpTo: applying migrations through %d: %v", target, err)
+		return
+	}
+	requireMigrationVersion(t, provider, target)
+}
+
+// Goose treats the target as a bound, even if it is missing or already passed.
+func requireMigrationVersion(t TestingT, provider *goose.Provider, target int64) {
+	t.Helper()
+	current, err := provider.GetDBVersion(context.Background())
+	if err != nil {
+		t.Fatalf("testkit: reading the current migration version: %v", err)
+		return
+	}
+	if current != target {
+		t.Fatalf("testkit: expected migration %d, got %d", target, current)
+	}
+}
 
 // MigrateDownOne rolls this test's database back by exactly one migration —
 // after proving that the schema is currently AT expectedCurrentVersion — and
@@ -57,11 +103,7 @@ func MigrateDownOne(t TestingT, db *sql.DB, expectedCurrentVersion int64) int64 
 		return 0
 	}
 	if current != expectedCurrentVersion {
-		t.Fatalf("testkit.MigrateDownOne: the database is at migration %d, not %d — a migration has landed on top of the one this test rolls back. "+
-			"Rolling back now would exercise %d's Down section and silently stop testing the one the assertions are about. "+
-			"Remedy: update the call site to the new current version and re-check what that migration's Down preserves, "+
-			"or roll back through the newer migrations explicitly, one asserted step at a time.",
-			current, expectedCurrentVersion, current)
+		t.Fatalf("testkit.MigrateDownOne: the database is at migration %d, not %d; use MigrateDownTo to remove newer migrations first", current, expectedCurrentVersion)
 		return 0
 	}
 

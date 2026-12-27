@@ -57,14 +57,7 @@ func TestMigration117ClassifiesIndexedOutboxEchoes(t *testing.T) {
 				SELECT apply_action_id FROM community_comment_removals WHERE repository_did = $1 AND record_key = $2`,
 				thread.communityDID, recordKey).Scan(&applyActionID))
 
-			for {
-				var current int64
-				require.NoError(t, db.QueryRow(`SELECT max(version_id) FROM goose_db_version`).Scan(&current))
-				if current < communityCommentRemovalCreatedAtMigrationVersion {
-					break
-				}
-				require.Equal(t, current, testkit.MigrateDownOne(t, db, current))
-			}
+			testkit.MigrateDownTo(t, db, communityCommentRemovalCreatedAtMigrationVersion-1)
 			_, err = db.ExecContext(ctx, `
 				INSERT INTO moderation_community_record_writes
 				    (community_did, subject_uri, subject_collection, subject_cid, removal_action_id, code,

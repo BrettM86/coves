@@ -19,22 +19,6 @@ import (
 
 const communityCommentRemovalsMigration = "067_community_comment_removals.sql"
 
-// rollBackToMigration rolls db back one asserted step at a time from its
-// current head until version target is the latest applied migration, so the
-// test keeps exercising target's Down as later migrations land.
-func rollBackToMigration(t *testing.T, db *sql.DB, target int64) {
-	t.Helper()
-	for {
-		var current int64
-		require.NoError(t, db.QueryRow(`SELECT max(version_id) FROM goose_db_version`).Scan(&current))
-		require.GreaterOrEqual(t, current, target, "the schema is already below migration %d", target)
-		if current == target {
-			return
-		}
-		require.Equal(t, current, testkit.MigrateDownOne(t, db, current))
-	}
-}
-
 // migrationDownSQL is the -- +goose Down section of an embedded migration.
 func migrationDownSQL(t *testing.T, name string) string {
 	t.Helper()
@@ -78,7 +62,7 @@ func TestMigration067DownRefusesWhileCommentRemovalMappingsExist(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			db := testkit.DB(t)
-			rollBackToMigration(t, db, 67)
+			testkit.MigrateDownTo(t, db, 67)
 
 			if row.state == "" {
 				require.EqualValues(t, 67, testkit.MigrateDownOne(t, db, 67), "067's Down runs on an empty table")

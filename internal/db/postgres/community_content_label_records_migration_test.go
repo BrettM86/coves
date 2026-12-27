@@ -97,7 +97,7 @@ func TestMigration118DownRefusesWhileContentLabelsExist(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			db := testkit.DB(t)
-			rollBackToMigration(t, db, 118)
+			testkit.MigrateDownTo(t, db, 118)
 
 			var applyActionID any
 			if row.recordState == "" || row.recordState == "applied" {
@@ -134,7 +134,7 @@ func TestMigration118DownRefusesWhileContentLabelsExist(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		db := testkit.DB(t)
-		rollBackToMigration(t, db, 118)
+		testkit.MigrateDownTo(t, db, 118)
 		insertMigration118LabelAction(ctx, t, db, "migration118-acted-label", "did:plc:migration118moderator")
 
 		require.EqualValues(t, 118, testkit.MigrateDownOne(t, db, 118), "118's Down runs with no record or actorless label")
@@ -168,7 +168,7 @@ func TestMigration118DownDoesNotDeadlockAReaderThatThenWrites(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db := testkit.DB(t)
-	rollBackToMigration(t, db, 118)
+	testkit.MigrateDownTo(t, db, 118)
 
 	reader, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
