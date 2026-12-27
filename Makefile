@@ -159,25 +159,7 @@ test: ## T0 unit tier - no Docker, no database, no public network. The inner loo
 
 test-integration: ## T1 integration tier - needs Postgres; starts postgres-test itself
 	@echo "$(GREEN)Starting test database...$(RESET)"
-	@# Best-effort, deliberately: `compose up` fails when the container already
-	@# exists under a different Compose project name, which is the normal case in
-	@# a git worktree (the project name comes from the directory, the container
-	@# name is pinned). An already-running database is success, not an error.
-	@#
-	@# This is not a swallowed failure, because the readiness poll below is the
-	@# actual assertion — if `up` failed AND no database is listening, that loop
-	@# exits non-zero with a message naming the fix.
-	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile test up -d postgres-test 2>/dev/null \
-		|| echo "$(YELLOW)  compose up declined (already running under another project?) - checking readiness anyway$(RESET)"
-	@# Diagnose the two failures that are NOT "the database is still starting",
-	@# because both otherwise surface as a readiness timeout that blames the
-	@# wrong thing.
-	@docker info >/dev/null 2>&1 || \
-		(echo "$(RED)✗ Docker is not responding. Start Docker Desktop (or the daemon) and retry.$(RESET)" && exit 1)
-	@docker ps --filter name=^/coves-test-postgres$$ --filter status=running --format '{{.Names}}' \
-		| grep -q coves-test-postgres || \
-		(echo "$(RED)✗ Container coves-test-postgres is not running, and 'compose up' did not start it.$(RESET)" && \
-		 echo "$(RED)  Rebuild it with 'make test-db-reset'.$(RESET)" && exit 1)
+	@bash scripts/test-db-container.sh up
 	@echo "Waiting for test database to accept connections..."
 	@# Provisions the template database that testkit.DB clones per test and
 	@# sweeps clones orphaned by killed runs.
@@ -303,8 +285,7 @@ test-e2e-dev: ## T2 against the long-lived DEV stack (debugging only - not how C
 
 test-db-reset: ## Reset test database
 	@echo "$(GREEN)Resetting test database...$(RESET)"
-	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile test rm -sf postgres-test
-	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile test up -d postgres-test
+	@bash scripts/test-db-container.sh reset
 	@echo "Waiting for PostgreSQL to be ready..."
 	@# Rebuilds the template testkit.DB clones. NOT `goose up` against
 	@# POSTGRES_TEST_DB: no test reads that database's schema any more — it is
@@ -329,7 +310,7 @@ ssrf-audit: ## SSRF guard regression fence over production code - hard gate (-v 
 	@./scripts/ssrf-audit.sh
 
 test-db-stop: ## Stop test database
-	@docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile test stop postgres-test
+	@bash scripts/test-db-container.sh stop
 	@echo "$(GREEN)✓ Test database stopped$(RESET)"
 
 test-live: ## Run the opt-in tests that deliberately hit the public internet (NOT part of the merge gate)

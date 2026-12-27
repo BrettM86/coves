@@ -34,7 +34,8 @@ services:
       retries: 5
 
   # PostgreSQL Test Database (Port 5434) - Optional
-  # Use with: docker-compose --profile test up postgres-test
+  # scripts/test-db-container.sh shares this service across worktrees.
+  # Tests connect via the published port, so use the test project's default network.
   postgres-test:
     image: postgres:15
     container_name: coves-test-postgres
@@ -58,8 +59,6 @@ services:
     # full -parallel of clones).
     tmpfs:
       - /var/lib/postgresql/data:size=3g
-    networks:
-      - coves-dev
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_TEST_USER:-test_user} -d ${POSTGRES_TEST_DB:-coves_test}"]
       interval: 5s
