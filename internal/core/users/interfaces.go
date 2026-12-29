@@ -18,6 +18,7 @@ type UpdateProfileInput struct {
 	OriginUsername *string
 	OriginURL      *string
 	OriginSoftware *string
+	OriginBot      *bool
 	// CovesProfileRecordSeenAt, when set, records in the same write that the
 	// user's social.coves.actor.profile record exists. The first value is
 	// kept; nil leaves the stored value.

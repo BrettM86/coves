@@ -185,7 +185,10 @@ func (r *postgresUserRepo) Create(ctx context.Context, user *users.User) (*users
 	return user, nil
 }
 
-const accountColumns = userUpdateReturnColumns + `, terms_version, terms_accepted_at, EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did)`
+const (
+	botBadgeSQL    = `users.origin_bot OR EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did)`
+	accountColumns = userUpdateReturnColumns + `, terms_version, terms_accepted_at, ` + botBadgeSQL
+)
 
 // GetByDID retrieves a user by their DID
 func (r *postgresUserRepo) GetByDID(ctx context.Context, did string) (*users.User, error) {
@@ -426,7 +429,7 @@ func (r *postgresUserRepo) GetByDIDs(ctx context.Context, dids []string) (map[st
 
 	// Build parameterized query with IN clause
 	// Use ANY($1) for PostgreSQL array support with pq.Array() for type conversion
-	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source, EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did) FROM users WHERE did = ANY($1)`
+	query := `SELECT ` + userUpdateReturnColumns + `, ` + botBadgeSQL + ` FROM users WHERE did = ANY($1)`
 
 	rows, err := r.db.QueryContext(ctx, query, pq.Array(dids))
 	if err != nil {
@@ -1058,6 +1061,7 @@ func queryStringColumn(ctx context.Context, tx *sql.Tx, query, did string) ([]st
 const UntouchedProfileSQL = `NOT EXISTS (SELECT FROM profile_applications WHERE did = users.did)
 	AND display_name IS NULL AND description IS NULL AND avatar_cid IS NULL AND banner_cid IS NULL
 	AND origin IS NULL AND origin_username IS NULL AND origin_url IS NULL AND origin_software IS NULL
+	AND NOT origin_bot
 	AND NOT EXISTS (SELECT FROM jetstream_record_revs g
 		WHERE record_uri = 'at://' || users.did || '/` + users.ProfileCollection + `/self'
 		AND NOT EXISTS (SELECT FROM account_reinstatements r JOIN profile_progress p USING(did)
@@ -1147,6 +1151,7 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 			}
 			empty := ""
 			input.Origin, input.OriginUsername, input.OriginURL, input.OriginSoftware = &empty, &empty, &empty, &empty
+			input.OriginBot = new(bool)
 		}
 	} else if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared("+ErasureLockKeySQL+")", did); err != nil {
 		return nil, fmt.Errorf("failed to take shared erasure lock for profile update: %w", err)
@@ -1193,6 +1198,11 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 	if input.OriginSoftware != nil {
 		setClauses = append(setClauses, fmt.Sprintf("origin_software = $%d", argNum))
 		args = append(args, *input.OriginSoftware)
+		argNum++
+	}
+	if input.OriginBot != nil {
+		setClauses = append(setClauses, fmt.Sprintf("origin_bot = $%d", argNum))
+		args = append(args, *input.OriginBot)
 		argNum++
 	}
 	if input.CovesProfileRecordSeenAt != nil {
@@ -1253,7 +1263,7 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 			return nil, fmt.Errorf("record profile initialization: %w", err)
 		}
 	} else if input.DisplayName != nil || input.Description != nil || input.AvatarCID != nil || input.BannerCID != nil ||
-		input.Origin != nil || input.OriginUsername != nil || input.OriginURL != nil || input.OriginSoftware != nil {
+		input.Origin != nil || input.OriginUsername != nil || input.OriginURL != nil || input.OriginSoftware != nil || input.OriginBot != nil {
 		if err := recordProfileApplication(ctx, tx, did, commit, ordered); err != nil {
 			return nil, err
 		}

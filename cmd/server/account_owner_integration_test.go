@@ -28,10 +28,12 @@ func TestAccountOwnerStartup(t *testing.T) {
    INSERT INTO users(did,handle,pds_url) SELECT 'did:plc:seed'||n,'seed'||n||'.native.test','https://native.test' FROM generate_series(1,5000) n;
    ANALYZE users`)
 			require.NoError(t, err)
+			// Compare predecessor columns only. Migration 133 adds origin_bot;
+			// check its initial value separately after successful startup.
 			snapshot := func() string {
 				var result string
 				require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_build_array(
-     (SELECT jsonb_agg(u ORDER BY did) FROM users u), (SELECT jsonb_agg(d ORDER BY did) FROM deleted_accounts d),
+     (SELECT jsonb_agg(to_jsonb(u) - 'origin_bot' ORDER BY did) FROM users u), (SELECT jsonb_agg(d ORDER BY did) FROM deleted_accounts d),
      (SELECT jsonb_agg(r ORDER BY record_uri) FROM jetstream_record_revs r),
      (SELECT jsonb_agg(indexdef ORDER BY indexname) FROM pg_indexes WHERE tablename='users'))::text`).Scan(&result))
 				return result
@@ -72,6 +74,9 @@ func TestAccountOwnerStartup(t *testing.T) {
 				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT i.did),count(*) FILTER (WHERE i.handle=u.handle AND i.pds_url=u.pds_url AND NOT i.paired AND i.version IS NOT NULL AND d.did IS NULL)
      FROM account_identities i LEFT JOIN users u USING(did) LEFT JOIN deleted_accounts d USING(did)`).Scan(&total, &unique, &matching))
 				require.Equal(t, []int{5002, 5002, 5002}, []int{total, unique, matching})
+				var bots int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE origin_bot IS NOT FALSE`).Scan(&bots))
+				require.Zero(t, bots)
 			}
 			require.True(t, before == snapshot(), "predecessor data and user indexes must survive")
 		})

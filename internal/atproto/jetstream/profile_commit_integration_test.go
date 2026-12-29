@@ -118,6 +118,64 @@ func setProfileCID(t *testing.T, event *JetstreamEvent) {
 	event.Commit.CID = node.Cid().String()
 }
 
+func TestOrderedProfileOriginBotDisplayFlag(t *testing.T) {
+	for _, clearing := range []string{"omission", "delete"} {
+		t.Run(clearing, func(t *testing.T) {
+			s := orderedStore(t)
+			s.seed(t, users.IndexSourceAccount)
+			revisions := increasingTIDs(t, 2)
+			bot := orderedEvent(t, revisions[0], "Bridge bot")
+			bot.Commit.Record["originBot"] = true
+			setProfileCID(t, bot)
+			require.NoError(t, s.feed(nil).HandleEvent(s.ctx, bot))
+
+			assertDisplayFlag := func(want bool) {
+				t.Helper()
+				assert.Equal(t, want, s.row(t).Aggregator, "GetByDID bot display flag")
+				batch, err := s.repo.GetByDIDs(s.ctx, []string{debouncedUserDID})
+				require.NoError(t, err)
+				require.Contains(t, batch, debouncedUserDID)
+				assert.Equal(t, want, batch[debouncedUserDID].Aggregator, "batch bot display flag")
+				var registered bool
+				require.NoError(t, s.db.QueryRowContext(s.ctx,
+					`SELECT EXISTS(SELECT 1 FROM aggregators WHERE did=$1)`, debouncedUserDID).Scan(&registered))
+				assert.False(t, registered, "an origin bot is not a registered aggregator service")
+			}
+			assertDisplayFlag(true)
+
+			name := "Person again"
+			if clearing == "delete" {
+				name = ""
+			}
+			require.NoError(t, s.feed(nil).HandleEvent(s.ctx, orderedEvent(t, revisions[1], name)))
+			assertDisplayFlag(false)
+		})
+	}
+}
+
+func TestOrderedProfileUntrustedOriginBotCannotSetDisplayFlag(t *testing.T) {
+	s := orderedStore(t)
+	s.seed(t, users.IndexSourceAccount)
+	fresh := freshBridgeAnswers()
+	fresh.document.PDSURL = untrustedPDS
+	fresh.identities[debouncedUserDID].PDSURL = untrustedPDS
+	event := orderedEvent(t, testkit.TID(), "Untrusted bot claim")
+	event.Commit.Record["originBot"] = true
+	setProfileCID(t, event)
+	require.NoError(t, s.feed(&profileLookup{independentDocument: fresh}).HandleEvent(s.ctx, event))
+	row := s.row(t)
+	assert.Equal(t, "Untrusted bot claim", row.DisplayName, "ordinary profile fields still update")
+	assert.False(t, row.Aggregator, "an untrusted PDS cannot assert the bot display flag")
+	batch, err := s.repo.GetByDIDs(s.ctx, []string{debouncedUserDID})
+	require.NoError(t, err)
+	require.Contains(t, batch, debouncedUserDID)
+	assert.False(t, batch[debouncedUserDID].Aggregator)
+	var registered bool
+	require.NoError(t, s.db.QueryRowContext(s.ctx,
+		`SELECT EXISTS(SELECT 1 FROM aggregators WHERE did=$1)`, debouncedUserDID).Scan(&registered))
+	assert.False(t, registered)
+}
+
 func currentProfile(event *JetstreamEvent, pause func(context.Context)) *http.Client {
 	return currentProfileAt(trustedBridgePDS, event, pause)
 }

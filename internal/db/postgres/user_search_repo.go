@@ -115,11 +115,11 @@ func (r *userSearchRepository) SearchActors(ctx context.Context, query users.Act
 			COALESCE(ranked.display_name, ''), COALESCE(ranked.avatar_cid, ''),
 			COALESCE(ranked.origin, ''), COALESCE(ranked.origin_username, ''),
 			COALESCE(ranked.origin_url, ''), COALESCE(ranked.origin_software, ''),
-			EXISTS (SELECT 1 FROM aggregators a WHERE a.did = ranked.did),
+			ranked.origin_bot OR EXISTS (SELECT 1 FROM aggregators a WHERE a.did = ranked.did),
 			ranked.tier, ranked.native_rank, ranked.similarity
 		FROM (
 			SELECT u.did, u.handle, u.pds_url, u.display_name, u.avatar_cid,
-				u.origin, u.origin_username, u.origin_url, u.origin_software,
+				u.origin, u.origin_username, u.origin_url, u.origin_software, u.origin_bot,
 				CASE
 					WHEN %s THEN 1
 					WHEN %s THEN 2

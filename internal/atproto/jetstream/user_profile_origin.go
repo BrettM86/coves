@@ -8,13 +8,14 @@ import (
 	"Coves/internal/validation"
 )
 
-// userProfileOrigin holds the four origin fields of a social.coves.actor.profile
+// userProfileOrigin holds the origin fields of a social.coves.actor.profile
 // record, raw or sanitized.
 type userProfileOrigin struct {
 	Origin         string
 	OriginUsername string
 	OriginURL      string
 	OriginSoftware string
+	OriginBot      bool
 }
 
 // sanitizeOriginSoftware returns the originSoftware value to store: trimmed,
@@ -49,7 +50,7 @@ func sanitizeOriginURL(rawURL, origin string) string {
 
 // sanitizeUserProfileOrigin turns raw record values into the values to store.
 func sanitizeUserProfileOrigin(raw userProfileOrigin) userProfileOrigin {
-	sanitized := userProfileOrigin{OriginSoftware: sanitizeOriginSoftware(raw.OriginSoftware)}
+	sanitized := userProfileOrigin{OriginSoftware: sanitizeOriginSoftware(raw.OriginSoftware), OriginBot: raw.OriginBot}
 
 	origin, err := moderation.NormalizeServerHostname(moderation.ServerKindActivityPub, raw.Origin)
 	if err != nil || raw.OriginUsername == "" || len(raw.OriginUsername) > 256 {

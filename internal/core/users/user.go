@@ -28,8 +28,8 @@ type User struct {
 	TermsVersion string `json:"-" db:"terms_version"`
 	// TermsAcceptedAt is when the account accepted TermsVersion; nil = never.
 	TermsAcceptedAt *time.Time `json:"-" db:"terms_accepted_at"`
-	// Aggregator is true when the DID has an aggregators row. Only GetByDID
-	// and GetByDIDs set it; other reads leave it false, so build views from those.
+	// Aggregator is the display badge for registered aggregators and bridged
+	// bots. Build views from GetByDID or GetByDIDs. Never use it for authorization.
 	Aggregator bool `json:"-"`
 }
 

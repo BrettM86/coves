@@ -22,7 +22,7 @@ func readProfileProgress(ctx context.Context, q interface {
 	err := q.QueryRowContext(ctx, `SELECT coalesce(g.rev,''),coalesce(p.completed_rev,''),coalesce(p.origin_rev,''),
 		g.rev IS NOT NULL AND (p.did IS NULL OR p.live_after_delete),coalesce(p.live_after_delete,false),
 		coalesce(a.source,''),coalesce(a.generation,0),
-		NOT ((u.display_name,u.description,u.avatar_cid,u.banner_cid,u.origin,u.origin_username,u.origin_url,u.origin_software) IS NULL)
+		COALESCE(u.origin_bot,false) OR NOT ((u.display_name,u.description,u.avatar_cid,u.banner_cid,u.origin,u.origin_username,u.origin_url,u.origin_software) IS NULL)
 		FROM (SELECT $1::text AS did) subject LEFT JOIN users u USING(did)
 		LEFT JOIN profile_applications a USING(did)
 		LEFT JOIN profile_progress p USING(did)

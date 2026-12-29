@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"Coves/internal/core/posts"
+	"Coves/internal/core/users"
 	"Coves/internal/db/postgres"
 	"Coves/tests/fixtures"
 	"Coves/tests/testkit"
@@ -28,9 +29,8 @@ func declareAggregator(t *testing.T, db *sql.DB, did string) {
 	require.NoError(t, err, "declare aggregator")
 }
 
-// TestPostAuthorView_AggregatorFlag: a post's author view says aggregator
-// exactly when the author's DID has an aggregators row, on every post read
-// path that builds the author view.
+// TestPostAuthorView_AggregatorFlag covers registered aggregators and bridged
+// bots, which share a display badge but not aggregator service registration.
 func TestPostAuthorView_AggregatorFlag(t *testing.T) {
 	t.Parallel()
 	db := testkit.DB(t)
@@ -42,21 +42,41 @@ func TestPostAuthorView_AggregatorFlag(t *testing.T) {
 
 	aggregatorDID := "did:plc:aggbadge" + testID
 	plainDID := "did:plc:plainbadge" + testID
+	botDID := "did:plc:botbadge" + testID
 	aggregatorPostURI := fixtures.Post(t, db, communityDID, aggregatorDID, "Aggregator post", 1, time.Now().Add(-time.Hour))
 	plainPostURI := fixtures.Post(t, db, communityDID, plainDID, "Plain post", 1, time.Now().Add(-2*time.Hour))
+	botPostURI := fixtures.Post(t, db, communityDID, botDID, "Bridged bot post", 1, time.Now().Add(-3*time.Hour))
 	declareAggregator(t, db, aggregatorDID)
+	_, err = db.ExecContext(ctx,
+		`UPDATE users SET origin = 'lemmy.world', origin_username = 'BadgeBot', origin_bot = true WHERE did = $1`, botDID)
+	require.NoError(t, err)
+	var registered bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM aggregators WHERE did = $1)`, botDID).Scan(&registered))
+	require.False(t, registered, "a bridged bot must not need aggregator registration for its badge")
 
 	postRepo := postgres.NewPostRepository(db)
 
 	t.Run("GetViewsByURIs", func(t *testing.T) {
-		views, err := postRepo.GetViewsByURIs(ctx, []string{aggregatorPostURI, plainPostURI}, "")
+		views, err := postRepo.GetViewsByURIs(ctx, []string{aggregatorPostURI, plainPostURI, botPostURI}, "")
 		require.NoError(t, err)
 		require.Contains(t, views, aggregatorPostURI)
 		require.Contains(t, views, plainPostURI)
+		require.Contains(t, views, botPostURI)
 		require.NotNil(t, views[aggregatorPostURI].Author)
 		require.NotNil(t, views[plainPostURI].Author)
+		require.NotNil(t, views[botPostURI].Author)
 		assert.True(t, views[aggregatorPostURI].Author.Aggregator, "aggregator author must be flagged")
 		assert.False(t, views[plainPostURI].Author.Aggregator, "plain author must not be flagged")
+		assert.True(t, views[botPostURI].Author.Aggregator, "bridged bot author must be flagged without aggregator registration")
+	})
+
+	t.Run("SearchActors bridged bot", func(t *testing.T) {
+		rows, _, err := postgres.NewUserSearchRepository(db, "badge-test-cursor-secret").SearchActors(ctx,
+			users.ActorSearchQuery{Query: "badgebot", Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, botDID, rows[0].DID)
+		assert.True(t, rows[0].Aggregator, "people search must flag a bridged bot without aggregator registration")
 	})
 
 	t.Run("GetByAuthor", func(t *testing.T) {

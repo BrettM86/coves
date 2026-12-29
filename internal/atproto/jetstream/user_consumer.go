@@ -666,6 +666,7 @@ func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string,
 	input.OriginUsername = &origin.OriginUsername
 	input.OriginURL = &origin.OriginURL
 	input.OriginSoftware = &origin.OriginSoftware
+	input.OriginBot = &origin.OriginBot
 	// The account's own profile record exists: record it in the same write,
 	// so the sign-in and backfill paths skip this user.
 	seenAt := time.Now()
@@ -703,7 +704,8 @@ func userProfileOriginFromRecord(record map[string]interface{}) (userProfileOrig
 		{"originUrl", &raw.OriginURL},
 		{"originSoftware", &raw.OriginSoftware},
 	}
-	var present bool
+	bot, present := record["originBot"]
+	raw.OriginBot, _ = bot.(bool)
 	for _, field := range fields {
 		value, exists := record[field.key]
 		if exists {
@@ -891,7 +893,7 @@ func handleUnderPDSRegistrableDomain(handle, pdsURL string) bool {
 	return pdsDomain != "" && handleDomain == pdsDomain
 }
 
-// admitUserProfileOrigin defaults to clearing all four fields unless the stored
+// admitUserProfileOrigin defaults to clearing all origin fields unless the stored
 // and freshly resolved PDS hosts are trusted. Discovery supplies its one fresh
 // resolution, so the update does not resolve the same DID twice.
 func (c *UserEventConsumer) admitUserProfileOrigin(ctx context.Context, did, storedPDSURL string, raw userProfileOrigin, present bool, discoveredIdentity *identity.Identity, resolveDeadline time.Time) (userProfileOrigin, context.Context, error) {
@@ -955,6 +957,7 @@ func (c *UserEventConsumer) handleProfileDelete(ctx context.Context, did string)
 		OriginUsername: &empty,
 		OriginURL:      &empty,
 		OriginSoftware: &empty,
+		OriginBot:      new(bool),
 	}
 	_, err := c.userService.UpdateProfile(ctx, did, input)
 	if err != nil {
