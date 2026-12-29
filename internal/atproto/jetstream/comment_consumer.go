@@ -267,41 +267,14 @@ func NewCommentEventConsumer(
 // multi-feed operation with an ungated consumer.
 func (c *CommentEventConsumer) RevGated() bool { return true }
 
-// repoIsTrustedBridge reports whether the given comment repo (a user DID) is a
-// trusted bridge: whether its records may assert bridgedStats, and whether the
-// classification age limit applies to them. It reads the repo's handle and PDS
-// host from the already-indexed users row (users.handle and users.pds_url,
-// populated from identity resolution and refreshed on #identity) on c.db, outside
-// any indexing transaction, and checks them with BridgeTrust.TrustsActor.
-// Default-deny: no BridgeTrust wired or any lookup failure — including the user
-// not being indexed yet — means "not trusted". The accepted consequence: a bridged
-// comment that arrives before its (bridge) author is indexed has its bridgedStats
-// dropped at create; they are folded in on the next record edit once the author exists.
-func (c *CommentEventConsumer) repoIsTrustedBridge(ctx context.Context, repoDID string) bool {
-	if c.bridgeTrust == nil {
-		return false
-	}
-	var handle, pdsURL string
-	err := c.db.QueryRowContext(ctx, `SELECT handle, pds_url FROM users WHERE did = $1`, repoDID).Scan(&handle, &pdsURL)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			log.Printf("debug: repo %s is not indexed; treating it as not a trusted bridge", repoDID)
-		} else {
-			log.Printf("Warning: bridge provenance check failed for repo %s: %v", repoDID, err)
-		}
-		return false
-	}
-	return c.bridgeTrust.TrustsActor(handle, pdsURL)
-}
-
-// commenterBridged is repoIsTrustedBridge for a comment that carries
+// commenterBridged screens a comment that carries
 // bridgedStats or will be enqueued for classification, and false without a
 // lookup otherwise.
 func (c *CommentEventConsumer) commenterBridged(ctx context.Context, repoDID string, hasBridgedStats bool) bool {
 	if !hasBridgedStats && c.classificationEnqueuer == nil {
 		return false
 	}
-	return c.repoIsTrustedBridge(ctx, repoDID)
+	return c.bridgeTrust.pairedActor(ctx, c.db, repoDID)
 }
 
 // HandleEvent processes a Jetstream event for comment records
@@ -667,13 +640,19 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		log.Printf("INFO: dropping %s update under a deleted community post root: %s", CommentCollection, uri)
 		return nil
 	}
-	if c.notifications != nil {
+	if c.notifications != nil || bridged {
 		// The ban subject lock, before the comment row (lock order on
 		// lockBanSubjectTx in community_ban_hides.go), so the account-ban check
 		// of the edit fan-out below serializes with a ban or unban of the author.
 		if err := lockBanSubjectTx(ctx, tx, repoDID); err != nil {
 			return err
 		}
+	}
+	if bridged && !c.bridgeTrust.pairedActor(ctx, tx, repoDID) {
+		bridged = false
+		incomingAsOf = nil
+	}
+	if c.notifications != nil {
 		err = tx.QueryRowContext(ctx,
 			`SELECT COALESCE(content_facets::text, ''), created_at, parent_uri, root_uri
 			 FROM comments WHERE uri = $1 AND deleted_at IS NULL FOR UPDATE`, uri,
@@ -954,6 +933,10 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 	// commit; the index order classifyIndexedComment draws is drawn under them.
 	if err := lockBanSubjectTx(ctx, tx, comment.CommenterDID); err != nil {
 		return err
+	}
+	if bridged && !c.bridgeTrust.pairedActor(ctx, tx, comment.CommenterDID) {
+		bridged = false
+		comment.BridgedUpvoteCount, comment.BridgedDownvoteCount, comment.BridgedStatsAsOf, comment.Score = 0, 0, nil, 0
 	}
 	if err := lockThreadRootTx(ctx, tx, comment.RootURI); err != nil {
 		return err

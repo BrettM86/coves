@@ -6,8 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +24,7 @@ import (
 )
 
 // The age limit applies only to records by bridged authors: an author whose
-// indexed users row has a trusted bridge PDS and a handle under that bridge's
+// verified account pair has a trusted bridge PDS and a handle under that bridge's
 // domain (BridgeTrust.TrustsActor). createdAt is author-asserted, so a native
 // author's old record is queued whatever its createdAt. Bridged is
 // default-deny: no BridgeTrust wired, an author not indexed, an allowlisted
@@ -45,7 +45,7 @@ const (
 	clsAgeOffDomain
 	// clsAgeUnindexed has no users row.
 	clsAgeUnindexed
-	// clsAgeLookupFails is indexed as bridged, but reading the users row
+	// clsAgeLookupFails is indexed as bridged, but reading the account identity
 	// fails.
 	clsAgeLookupFails
 )
@@ -72,17 +72,10 @@ var clsAgeEvaluation = classification.Evaluation{
 	ImageModelID:  "@cf/cloudflare/clef",
 }
 
-// errClsUsersLookup is the failure a failing author lookup returns.
-var errClsUsersLookup = errors.New("users lookup failed")
-
 // newClsAuthorAgeFixture is the classification fixture with a 7-day
 // text-only limit on the fixed clock, the post author (accAuthor) and the
 // commenter (clsCommenter) indexed as author says, and both consumers
-// trusting the test bridge PDS when trusted. The post consumer reads its
-// author through the real user service, or through a failing one for
-// clsAgeLookupFails; the comment consumer reads its users rows through a
-// database whose users reads for clsCommenter fail on the server for
-// clsAgeLookupFails.
+// trusting the test bridge PDS when trusted.
 func newClsAuthorAgeFixture(t *testing.T, author clsAgeAuthor, trusted bool) *clsFixture {
 	t.Helper()
 	var repo *postgres.ClassificationRepository
@@ -92,17 +85,13 @@ func newClsAuthorAgeFixture(t *testing.T, author clsAgeAuthor, trusted bool) *cl
 		return repo
 	})
 	if handle, pdsURL, ok := clsAgeIdentity(author, "acccommenter"); ok {
-		insertBridgedUserOnPDS(t, f.db, clsCommenter, handle, pdsURL)
-	}
-	commentDB := f.db
-	if author == clsAgeLookupFails {
-		commentDB = clsUsersLookupFailingDB(t, f.db, clsCommenter)
+		seedVerifiedActor(t, f.db, clsCommenter, handle, pdsURL)
 	}
 	options := []CommentEventConsumerOption{WithCommentClassificationEnqueuer(repo, clsAgeEvaluation)}
 	if trusted {
 		options = append(options, WithCommentBridgeTrust(bridgeTrustForTests()))
 	}
-	f.comments = NewCommentEventConsumer(postgres.NewCommentRepository(commentDB), commentDB, options...)
+	f.comments = NewCommentEventConsumer(postgres.NewCommentRepository(f.db), f.db, options...)
 	return f
 }
 
@@ -112,15 +101,9 @@ func clsAgePostConsumer(author clsAgeAuthor, trusted bool) func(*testing.T, *sql
 		t.Helper()
 		insertBridgedCommunity(t, db, accCommunity, "acccommunity.test", accAuthor)
 		if handle, pdsURL, ok := clsAgeIdentity(author, "accauthor"); ok {
-			insertBridgedUserOnPDS(t, db, accAuthor, handle, pdsURL)
+			seedVerifiedActor(t, db, accAuthor, handle, pdsURL)
 		}
 		userService := users.NewUserService(postgres.NewUserRepository(db), nil, "", nil, "")
-		if author == clsAgeLookupFails {
-			failing := newMockUserService()
-			failing.shouldFailGet = true
-			failing.getError = errClsUsersLookup
-			userService = failing
-		}
 		admissions := postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))
 		wired := []PostEventConsumerOption{
 			WithAdmissions(admissions),
@@ -143,20 +126,21 @@ func clsAgePostConsumer(author clsAgeAuthor, trusted bool) func(*testing.T, *sql
 	}
 }
 
-// clsUsersRead matches a statement reading the users table.
-var clsUsersRead = regexp.MustCompile(`(?is)\b(from|join)\s+users\b`)
+var clsIdentityRead = regexp.MustCompile(`(?is)\b(from|join)\s+account_identities\b`)
 
-// clsUsersLookupFailingDB opens a second pool on base's database in which a
-// query that reads the users table with failDID among its arguments is sent
+// clsIdentityLookupFailingDB opens a second pool on base's database in which a
+// query that reads account identities with failDID among its arguments is sent
 // to the server as a division by zero instead, so it fails there (aborting a
 // transaction it runs in) while every other statement runs as written.
-func clsUsersLookupFailingDB(t *testing.T, base *sql.DB, failDID string) *sql.DB {
+func clsIdentityLookupFailingDB(t *testing.T, base *sql.DB, failDID string) *sql.DB {
 	t.Helper()
 	var name string
 	require.NoError(t, base.QueryRowContext(t.Context(), `SELECT current_database()`).Scan(&name))
 	connector, err := pq.NewConnector(testkit.Endpoints().Postgres.URL(name))
 	require.NoError(t, err)
-	db := sql.OpenDB(clsFaultConnector{base: connector, failDID: failDID})
+	var hit atomic.Bool
+	t.Cleanup(func() { assert.True(t, hit.Load(), "identity fault must reach the consumer's lookup") })
+	db := sql.OpenDB(clsFaultConnector{base: connector, failDID: failDID, hit: &hit})
 	db.SetMaxOpenConns(4)
 	t.Cleanup(func() { _ = db.Close() })
 	return db
@@ -165,6 +149,7 @@ func clsUsersLookupFailingDB(t *testing.T, base *sql.DB, failDID string) *sql.DB
 type clsFaultConnector struct {
 	base    driver.Connector
 	failDID string
+	hit     *atomic.Bool
 }
 
 func (c clsFaultConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -172,23 +157,25 @@ func (c clsFaultConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return clsFaultConn{Conn: conn, failDID: c.failDID}, nil
+	return clsFaultConn{Conn: conn, failDID: c.failDID, hit: c.hit}, nil
 }
 
 func (c clsFaultConnector) Driver() driver.Driver { return c.base.Driver() }
 
-// clsFaultConn forwards to the pq connection, rewriting a failing users read.
+// clsFaultConn forwards to the pq connection, rewriting a failing identity read.
 type clsFaultConn struct {
 	driver.Conn
 	failDID string
+	hit     *atomic.Bool
 }
 
 func (c clsFaultConn) rewrite(query string, args []driver.NamedValue) (string, []driver.NamedValue) {
-	if !clsUsersRead.MatchString(query) {
+	if !clsIdentityRead.MatchString(query) {
 		return query, args
 	}
 	for _, arg := range args {
 		if s, ok := arg.Value.(string); ok && s == c.failDID {
+			c.hit.Store(true)
 			return `SELECT 1/0`, nil
 		}
 	}
@@ -277,6 +264,9 @@ func TestClassificationEnqueueAgeLimit_OnlyBridgedAuthors(t *testing.T) {
 		t.Run("post by "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newClsAuthorAgeFixture(t, tc.author, tc.trusted)
+			if tc.author == clsAgeLookupFails {
+				f.consumer.db = clsIdentityLookupFailingDB(t, f.db, accAuthor)
+			}
 
 			uri, cid := clsAgeOldPost(t, f, "clsagebrpost")
 
@@ -286,6 +276,9 @@ func TestClassificationEnqueueAgeLimit_OnlyBridgedAuthors(t *testing.T) {
 		t.Run("comment by "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newClsAuthorAgeFixture(t, tc.author, tc.trusted)
+			if tc.author == clsAgeLookupFails {
+				f.comments.db = clsIdentityLookupFailingDB(t, f.db, clsCommenter)
+			}
 
 			uri, cid := clsAgeOldComment(t, f, "clsagebrcmt")
 

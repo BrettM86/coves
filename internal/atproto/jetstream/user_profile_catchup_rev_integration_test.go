@@ -61,34 +61,23 @@ func TestUserProfile_CatchUpNewerRevAppliedAfterWallClockWrite(t *testing.T) {
 		"a newer-rev profile edit replayed during catch-up must be applied")
 }
 
-// A profile row with no gate row (stored before migration 033, by the PDS
-// backfill or by an XRPC write-through) gives the rev gate no baseline, so an
-// incoming rev proves nothing about the stored row. An older rev-bearing
-// replay (cursor rewind, dead-letter redrive, delayed cross-feed copy) must
-// still be skipped by the wall-clock guard rather than revert the profile.
-func TestUserProfile_GatelessRowKeepsWallClockGuardForStaleRevReplay(t *testing.T) {
+func TestUserProfile_GatelessReplayAfterRename(t *testing.T) {
 	t.Parallel()
-	db := testkit.DB(t)
-	ctx := t.Context()
-	label := testkit.UniqueIDWithPrefix(t, "gateless")
-	did := fixtures.DID(label)
-
-	_, err := db.ExecContext(ctx, `INSERT INTO users (did, handle, pds_url, display_name, created_at, updated_at)
-		VALUES ($1, $2, $3, 'Current', NOW() - INTERVAL '1 day', NOW())`, did, label+".test", untrustedPDS)
-	require.NoError(t, err, "fixture: seed a users row whose profile has no gate row")
-
-	userRepository := postgres.NewUserRepository(db)
-	resolver := &mockIdentityResolverForUser{}
-	service := users.NewUserService(userRepository, resolver, untrustedPDS, nil, "")
-	consumer := NewUserEventConsumer(service, resolver, WithUserRevGate(NewRevGate(db)))
-
-	staleReplay := revCommitEvent(did, CovesProfileCollection, "update", "self", revA, "baf"+revA,
-		time.Now().Add(-time.Hour).UnixMicro(),
-		map[string]interface{}{"$type": CovesProfileCollection, "displayName": "Stale"})
-	require.NoError(t, consumer.HandleEvent(ctx, staleReplay))
-
-	stored, err := userRepository.GetByDID(ctx, did)
+	name, seen := "Current", time.Now().UTC()
+	s := legacyProfile(t, users.UpdateProfileInput{DisplayName: &name, CovesProfileRecordSeenAt: &seen})
+	_, err := s.repo.UpdateVerifiedIdentity(s.ctx, debouncedUserDID, "renamed.bridge.test", trustedBridgePDS)
 	require.NoError(t, err)
-	assert.Equal(t, "Current", stored.DisplayName,
-		"a rev-bearing event older than the row's last write must not revert a profile the gate has no baseline for")
+	stale, edit := plainProfile(t, revA, "Stale"), plainProfile(t, revB, "Edited")
+	stale.TimeUS, edit.TimeUS = seen.Add(-2*time.Hour).UnixMicro(), seen.Add(-time.Hour).UnixMicro()
+	fresh := &profileLookup{independentDocument: freshBridgeAnswers()}
+	fresh.document.DeclaredHandle = "renamed.bridge.test"
+	fresh.identities[debouncedUserDID].Handle = fresh.document.DeclaredHandle
+	feed := s.feed(fresh, users.WithProfileBackfill(currentProfile(edit, nil)))
+	require.NoError(t, feed.HandleEvent(s.ctx, stale))
+	assert.Equal(t, "Current", s.row(t).DisplayName, "do not apply either the stale event or the fetched replacement")
+	s.bound(t, "")
+	require.NoError(t, feed.HandleEvent(s.ctx, edit))
+	assert.Equal(t, "Edited", s.row(t).DisplayName)
+	assert.Equal(t, "renamed.bridge.test", s.row(t).Handle)
+	s.guardedProgress(t, "", "")
 }

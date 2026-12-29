@@ -69,7 +69,7 @@ func newPostV2BridgedFixture(t *testing.T, db *sql.DB, authorPDS, communityPDS s
 func newPostV2BridgedFixtureWithAuthorHandle(t *testing.T, db *sql.DB, authorHandle, authorPDS, communityPDS string) pv2Fixture {
 	t.Helper()
 	f := newPV2Fixture(t, db)
-	insertBridgedUserOnPDS(t, db, pv2Author, authorHandle, authorPDS)
+	seedVerifiedActor(t, db, pv2Author, authorHandle, authorPDS)
 	insertBridgedCommunityOnPDS(t, db, pv2Community, "pv2community.test", pv2Author, communityPDS)
 	f.users.users[pv2Author].Handle = authorHandle
 	f.users.users[pv2Author].PDSURL = authorPDS
@@ -646,7 +646,7 @@ func TestPostV2Mechanisms_BridgedStats_TrustRequiresOnDomainAuthorHandle(t *test
 				pv2RecordWithBridgedStats(pv2Community, "actor trust", "content", bridgedStatsRecord(10, 3, asOfEarly)),
 			)))
 			if tc.updateHandle != "" {
-				insertBridgedUserOnPDS(t, db, pv2Author, tc.updateHandle, bridgedTestPDS)
+				seedVerifiedActor(t, db, pv2Author, tc.updateHandle, bridgedTestPDS)
 				f.users.users[pv2Author].Handle = tc.updateHandle
 				require.NoError(t, f.consumer.HandleEvent(ctx, pv2Event(
 					pv2Author, "update", rkey, revs[1], "bafyreipv2mechactortrust2", base+1_000_000,

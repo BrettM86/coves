@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"Coves/internal/atproto/identity"
+
 	indigoidentity "github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
@@ -299,10 +301,47 @@ func (s *userService) purgeNewAccountCaches(ctx context.Context, did, handle str
 // to len(accountWriteBackoffs)+1 attempts. It returns the last error.
 func (s *userService) writeAccountWithTerms(ctx context.Context, created *createdPDSAccount, req CreateHostedAccountRequest, emailVerified bool) error {
 	user := &User{DID: created.DID, Handle: created.Handle, PDSURL: s.defaultPDS, IndexSource: IndexSourceAccount}
+	var first AccountSnapshot
 	for attempt := 0; ; attempt++ {
-		_, err := s.userRepo.CreateAccountWithTerms(ctx, user, req.AcceptedTermsVersion, time.Now(), emailVerified)
+		// Each retry resolves again against a new version, but the signup
+		// ticket and terms apply only to the original account lifetime.
+		lookup := ctx
+		var err error
+		var release func()
+		if s.uncachedIdentityResolver != nil {
+			lookup, release, err = s.BeginDiscovery(ctx, created.DID)
+		}
+		var before AccountSnapshot
+		if err == nil && s.uncachedIdentityResolver != nil {
+			before, _ = LookupSnapshot(lookup)
+			if first.DID == "" {
+				first = before
+			} else if first.Lifetime != before.Lifetime {
+				release()
+				return ErrLifetimeChanged
+			}
+			var current *identity.Identity
+			current, err = s.accountIdentity(lookup, created.DID)
+			if err == nil {
+				user.Handle, user.PDSURL = current.Handle, current.PDSURL
+				if before.Handle != "" {
+					err = s.purgeFormerHandle(ctx, before.Handle, user.Handle)
+				}
+			}
+		}
 		if err == nil {
-			return nil
+			var accepted *User
+			accepted, err = s.userRepo.CreateAccountWithTerms(lookup, user, req.AcceptedTermsVersion, time.Now(), emailVerified)
+			err = s.recordConflict(lookup, created.DID, user.PDSURL, err)
+			if err == nil && before.Handle != "" {
+				s.syncRenamedSessions(lookup, before.Handle, accepted)
+			}
+		}
+		if release != nil {
+			release()
+		}
+		if err == nil || errors.Is(err, ErrLifetimeChanged) {
+			return err
 		}
 		if attempt == len(accountWriteBackoffs) {
 			return err

@@ -15,6 +15,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEndpointDuringHandleBackoff(t *testing.T) {
+	ctx, db := t.Context(), testkit.DB(t)
+	const did = debouncedUserDID
+	fresh := &scriptedRefreshResolver{}
+	fresh.set(false, nil, &identity.Identity{DID: did, Handle: bridgedHandle, PDSURL: trustedBridgePDS})
+	service := users.NewUserService(postgres.NewUserRepository(db), fresh, "", nil, "", users.WithUncachedIdentityResolver(fresh))
+	require.NoError(t, service.IndexUser(ctx, did, "", ""))
+	consumer := NewUserEventConsumer(service, fresh, WithUserUncachedIdentityResolver(fresh), WithUserIdentityRefreshLock(NewPostgresIdentityRefreshLock(db, IdentityRefreshLockWaitTimeout)), WithUserIdentityRefreshFailureTTL(time.Minute))
+	check := func(endpoint string, paired bool) {
+		t.Helper()
+		var handle, pds string
+		var proof bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT handle,pds_url,paired FROM account_identities WHERE did=$1`, did).Scan(&handle, &pds, &proof))
+		assert.Equal(t, bridgedHandle, handle)
+		assert.Equal(t, endpoint, pds)
+		assert.Equal(t, paired, proof)
+	}
+	// Let the real verification deadline expire, not the parent transaction budget.
+	fresh.set(true, nil, &identity.Identity{DID: did, Handle: bridgedHandle, PDSURL: trustedBridgePDS})
+	require.ErrorIs(t, consumer.HandleEvent(ctx, debounceIdentityEvent()), ErrUnresolvedReference)
+	check(trustedBridgePDS, true)
+	for _, answer := range []*identity.Identity{nil, {DID: did, Handle: bridgedHandle}, {DID: "did:plc:other", Handle: bridgedHandle, PDSURL: untrustedPDS}} {
+		fresh.set(false, nil, answer)
+		require.Error(t, consumer.HandleEvent(ctx, debounceIdentityEvent()))
+		check(trustedBridgePDS, true)
+	}
+	fresh.set(false, nil, &identity.Identity{DID: did, Handle: bridgedHandle, PDSURL: untrustedPDS})
+	require.ErrorIs(t, consumer.HandleEvent(ctx, debounceIdentityEvent()), errRedriveDeferred)
+	check(untrustedPDS, false)
+}
+
 // An unknown DID's profile commit indexes a users row only when its resolution
 // names a trusted bridge PDS AND a verified handle under that bridge's domain.
 // Every rejection is a policy outcome, not a malformed event: HandleEvent
@@ -124,9 +155,9 @@ func TestUserConsumer_IdentityEventRefreshesVerifiedPDSURL(t *testing.T) {
 			wantHandle: oldHandle, wantPDS: oldPDS, wantRowUntouched: true,
 		},
 		{
-			name:       "failed verification updates neither",
+			name:       "failed verification updates the endpoint only",
 			answer:     &identity.Identity{DID: did, Handle: identity.InvalidHandle, PDSURL: newPDS},
-			wantHandle: oldHandle, wantPDS: oldPDS, wantErr: true,
+			wantHandle: oldHandle, wantPDS: newPDS, wantErr: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

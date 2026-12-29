@@ -173,8 +173,15 @@ type UserRepository interface {
 	SetFirstSignInCompleted(ctx context.Context, did string) error
 }
 
+// HydratedAuthorPromoter upgrades an existing author on its own profile signal.
+// It never creates an account and returns nil for an erased account.
+type HydratedAuthorPromoter interface {
+	PromoteHydratedAuthor(ctx context.Context, did string) (*User, error)
+}
+
 // UserService defines the interface for user business logic
 type UserService interface {
+	HydratedAuthorPromoter
 	CreateUser(ctx context.Context, req CreateUserRequest) (*User, error)
 	GetUserByDID(ctx context.Context, did string) (*User, error)
 	GetUserByHandle(ctx context.Context, handle string) (*User, error)

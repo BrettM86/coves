@@ -136,11 +136,11 @@ func requireDIDShaped(field, value string) error {
 // attacker-reachable firehose event (community create and update, unknown-DID
 // profile create, author hydration, identity-event handle refresh). The identity
 // HTTP client already has a 10-second timeout, so this halves the worst case
-// rather than creating the only bound. Failures are damped for
-// IDENTITY_NEGATIVE_CACHE_TTL by the caching resolver's negative cache. Identity
-// refresh uses the uncached resolver, so only its timeouts are damped, by the
-// per-DID identityRefreshFailureDebounce; a debounce hit still purges the cached
-// DID and defers without spending a redrive attempt. See docs/SECURITY_MODEL.md,
+// rather than creating the only bound. Identity refresh and author hydration
+// use uncached resolution with separate per-DID timeout backoffs. Both can
+// still check a known DID's service endpoint during handle backoff. Identity
+// events also purge the cached DID and defer without spending a redrive
+// attempt. See docs/SECURITY_MODEL.md,
 // Firehose error classes.
 const identityResolveTimeout = identity.ResolveTimeout
 

@@ -50,6 +50,7 @@ func (m *mockPostService) GetPosts(ctx context.Context, req posts.GetPostsReques
 
 // mockUserService implements users.UserService for testing
 type mockUserService struct {
+	users.HydratedAuthorPromoter
 	resolveHandleToDIDFunc func(ctx context.Context, handle string) (string, error)
 	// resolveActorIdentifierToDIDFunc answers ResolveActorIdentifierToDID; when
 	// nil the call falls back to ResolveHandleToDID so handle-only tests keep

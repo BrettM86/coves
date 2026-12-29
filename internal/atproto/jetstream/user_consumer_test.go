@@ -24,6 +24,7 @@ const bskySocialPDS = "https://bsky.social" // coves:allow-public-host: fixture 
 
 // mockUserService is a test double for users.UserService
 type mockUserService struct {
+	users.HydratedAuthorPromoter
 	users         map[string]*users.User
 	updatedCalls  []users.UpdateProfileInput
 	updatedDIDs   []string

@@ -49,7 +49,16 @@ func (r *postgresUserRepo) IsAccountDeleted(ctx context.Context, did string) (bo
 // tells an account returning from erasure — rare, and the AppView reversing a
 // deletion it promised to keep — from the ordinary login that removes nothing.
 func (r *postgresUserRepo) ReinstateAccount(ctx context.Context, did string) (bool, error) {
-	result, err := r.db.ExecContext(ctx,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin account reinstatement: %w", err)
+	}
+	defer tx.Rollback()
+	a, err := lockAccount(ctx, tx, did, true)
+	if err != nil || !a.Erased {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx,
 		`DELETE FROM deleted_accounts WHERE did = $1`, did)
 	if err != nil {
 		return false, fmt.Errorf("removing the erasure marker for %s: %w", did, err)
@@ -62,7 +71,19 @@ func (r *postgresUserRepo) ReinstateAccount(ctx context.Context, did string) (bo
 	if err != nil {
 		return false, fmt.Errorf("counting the erasure markers removed for %s: %w", did, err)
 	}
-	return cleared > 0, nil
+	if cleared != 1 {
+		return false, users.ErrLifetimeChanged
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_reinstatements(did) VALUES($1) ON CONFLICT(did) DO UPDATE SET lifetime=excluded.lifetime`, did); err != nil {
+		return false, fmt.Errorf("advance account lifetime: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_identities(did,handle,pds_url) SELECT did,handle,pds_url FROM users WHERE did=$1 ON CONFLICT(did) DO UPDATE SET paired=false,version=excluded.version`, did); err != nil {
+		return false, fmt.Errorf("reinstate unpaired account: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit account reinstatement: %w", err)
+	}
+	return true, nil
 }
 
 // IsAccountDeleted implements the same lookup for the standalone repository.

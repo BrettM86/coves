@@ -49,9 +49,10 @@ var ErrDomainInvalid = validation.ErrDomainInvalid
 
 // RegisterHandler handles aggregator registration
 type RegisterHandler struct {
-	userService      users.UserService
-	identityResolver identity.Resolver
-	httpClient       *http.Client // Allows test injection
+	userService              users.UserService
+	identityResolver         identity.Resolver
+	uncachedIdentityResolver identity.UncachedResolver
+	httpClient               *http.Client // Allows test injection
 
 	// allowPrivateHosts disables the SSRF guard on the .well-known fetch.
 	//
@@ -83,6 +84,10 @@ type RegisterHandler struct {
 
 // RegisterHandlerOption configures optional RegisterHandler behaviour.
 type RegisterHandlerOption func(*RegisterHandler)
+
+func WithUncachedIdentityResolver(resolver identity.UncachedResolver) RegisterHandlerOption {
+	return func(h *RegisterHandler) { h.uncachedIdentityResolver = resolver }
+}
 
 // WithPrivateHostsAllowed disables the SSRF address guard on the .well-known
 // domain-verification fetch.
@@ -301,21 +306,8 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 	}
 	req.Domain = normalizedDomain
 
-	// The identity cache is dropped before the lookup, because here the cached
-	// handle IS the credential.
-	//
-	// The resolver in front of the PLC directory caches for 24h, which is right
-	// for the reads that made it worth having — a feed hydrating a hundred
-	// authors should not make a hundred directory calls, and an hour-old handle
-	// is a cosmetic staleness. At this call site the handle decides whether the
-	// caller may register this DID at all, and handles move: an account
-	// transfers to a new domain, and whoever acquires the domain it left would
-	// satisfy both halves of the proof below until the entry expired. The
-	// endpoint is unauthenticated, so the attacker picks the moment.
-	//
-	// One extra directory call, on a route rate-limited to ten requests per ten
-	// minutes, against handing an aggregator identity to whoever the handle used
-	// to point at.
+	// Invalidate stale aliases for subsequent reads. Purging alone cannot
+	// establish ownership: an in-flight cache fill can race the purge.
 	if err := h.identityResolver.Purge(r.Context(), req.DID); err != nil {
 		log.Printf("Registration could not drop the cached identity for DID %s: %v", req.DID, err)
 		writeError(w, http.StatusInternalServerError, "RegistrationFailed",
@@ -331,8 +323,37 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 	// DID that no longer resolves answers 400 rather than 409. That is
 	// deliberate: an identity the directory cannot produce is not one this
 	// endpoint can reason about, whatever rows already exist.
-	identityInfo, err := h.identityResolver.Resolve(r.Context(), req.DID)
-	if err != nil {
+	var identityInfo *identity.Identity
+	lookup := r.Context()
+	var erasedAtStart bool
+	if h.uncachedIdentityResolver != nil {
+		// Bind both the admission lookup and CreateUser's recheck to the
+		// same lifetime and version. Do not reveal erasure before admission.
+		if owner, ok := h.userService.(interface {
+			BeginDiscovery(context.Context, string) (context.Context, func(), error)
+		}); ok {
+			var release func()
+			lookup, release, err = owner.BeginDiscovery(r.Context(), req.DID)
+			switch {
+			case errors.Is(err, users.ErrLifetimeChanged):
+				erasedAtStart = true
+				lookup = r.Context()
+			case err != nil:
+				writeError(w, http.StatusInternalServerError, "RegistrationFailed", "Failed to register aggregator")
+				return
+			default:
+				defer release()
+			}
+		}
+		identityInfo, err = users.ResolveAccountIdentity(lookup, h.uncachedIdentityResolver, req.DID, h.userService)
+	} else {
+		identityInfo, err = h.identityResolver.Resolve(r.Context(), req.DID)
+	}
+	if errors.Is(err, identity.ErrHandleUnverified) {
+		writeError(w, http.StatusForbidden, "HandleMismatch", "The domain must be the handle this DID resolves to")
+		return
+	}
+	if err != nil || identityInfo == nil || identityInfo.DID != req.DID {
 		writeError(w, http.StatusBadRequest, "DIDResolutionFailed",
 			"Could not resolve DID. Please verify it exists in the PLC directory")
 		return
@@ -360,6 +381,25 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// A refusal forecloses CreateUser's recheck, but not a verified move.
+	// Keep the original fence and never admit a new account on this path.
+	recordRefusedEndpoint := func() {
+		before, ok := users.LookupSnapshot(lookup)
+		if h.uncachedIdentityResolver == nil || erasedAtStart || !ok || before.Version == 0 || before.Erased {
+			return
+		}
+		owner, ok := h.userService.(interface {
+			RecordEndpoint(context.Context, *identity.DeclaredIdentity, bool) error
+		})
+		if !ok {
+			return
+		}
+		doc := &identity.DeclaredIdentity{DID: req.DID, DeclaredHandle: identityInfo.Handle, PDSURL: identityInfo.PDSURL}
+		if err := owner.RecordEndpoint(lookup, doc, true); err != nil {
+			log.Printf("Registration could not record the verified endpoint (%T)", err)
+		}
+	}
+
 	// THE DOMAIN MUST BE THE DID'S HANDLE, not merely a domain that mentions it.
 	//
 	// The .well-known check below asks whether https://<domain>/.well-known/
@@ -378,6 +418,7 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 	// would refuse legitimate registrants with a 403 naming an attack they never
 	// attempted.
 	if !strings.EqualFold(identityInfo.Handle, req.Domain) {
+		recordRefusedEndpoint()
 		log.Printf("Registration refused: DID %s resolves to handle %s, which is not the domain %s the caller claimed",
 			req.DID, identityInfo.Handle, req.Domain)
 		writeError(w, http.StatusForbidden, "HandleMismatch",
@@ -389,6 +430,7 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 	// DID claims this domain; this says the domain answers for the DID, and
 	// neither alone is enough.
 	if err := h.verifyDomainOwnership(r.Context(), req.DID, req.Domain); err != nil {
+		recordRefusedEndpoint()
 		log.Printf("Domain verification failed for DID %s, domain %s: %v", req.DID, req.Domain, err)
 		writeError(w, http.StatusUnauthorized, "DomainVerificationFailed",
 			"Could not verify domain ownership. Ensure .well-known/atproto-did serves your DID over HTTPS")
@@ -430,7 +472,7 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 			"Failed to register aggregator")
 		return
 	}
-	if erased {
+	if erased || erasedAtStart {
 		log.Printf("Registration refused: DID %s names an account this AppView was asked to erase", req.DID)
 		writeError(w, http.StatusForbidden, "AccountErased",
 			"This account was deleted from this instance and cannot be registered")
@@ -447,6 +489,7 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 	existingUser, err := h.userService.GetUserByDID(r.Context(), req.DID)
 	switch {
 	case err == nil && existingUser != nil:
+		recordRefusedEndpoint()
 		writeError(w, http.StatusConflict, "AlreadyRegistered",
 			"This aggregator is already registered with this instance")
 		return
@@ -464,7 +507,7 @@ func (h *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request)
 		PDSURL: identityInfo.PDSURL,
 	}
 
-	user, err := h.userService.CreateUser(r.Context(), createReq)
+	user, err := h.userService.CreateUser(users.RequireRegistrationIdentity(lookup, identityInfo), createReq)
 	if err != nil {
 		log.Printf("Failed to create user for aggregator DID %s: %v", req.DID, err)
 		writeError(w, http.StatusInternalServerError, "RegistrationFailed",

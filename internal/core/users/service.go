@@ -63,12 +63,14 @@ const pdsAdminCallTimeout = 10 * time.Second
 const profileBackfillTimeout = 10 * time.Second
 
 type userService struct {
-	userRepo         UserRepository
-	erasureFollowUp  ErasureFollowUp      // Optional; runs after a committed erasure.
-	accountBans      accountbans.Reader   // Optional; when set, banned accounts' profiles read as suspended to others.
-	accountStatuses  accountstatus.Reader // Optional; when set, PDS-restricted accounts' profiles read as suspended to others.
-	identityResolver identity.Resolver
-	defaultPDS       string // Default PDS URL for this Coves instance (used when creating new local users via registration API)
+	userRepo                 UserRepository
+	erasureFollowUp          ErasureFollowUp      // Optional; runs after a committed erasure.
+	accountBans              accountbans.Reader   // Optional; when set, banned accounts' profiles read as suspended to others.
+	accountStatuses          accountstatus.Reader // Optional; when set, PDS-restricted accounts' profiles read as suspended to others.
+	identityResolver         identity.Resolver
+	uncachedIdentityResolver identity.UncachedResolver
+	sessionHandles           SessionHandleUpdater
+	defaultPDS               string // Default PDS URL for this Coves instance (used when creating new local users via registration API)
 
 	// instanceDomain is this instance's handle domain (e.g. coves.social), used
 	// to reserve the "c-" community namespace against local registrations.
@@ -191,6 +193,20 @@ func newProfileBackfillClient(allowPrivateHosts bool, opts ...covesoauth.Option)
 
 // UserServiceOption configures optional behavior on the user service.
 type UserServiceOption func(*userService)
+
+type SessionHandleUpdater interface {
+	UpdateHandleByDID(ctx context.Context, did, newHandle string) (int64, error)
+}
+
+func WithSessionHandleUpdater(updater SessionHandleUpdater) UserServiceOption {
+	return func(s *userService) { s.sessionHandles = updater }
+}
+
+// WithUncachedIdentityResolver makes the service resolve account writes by DID
+// rather than accepting a pre-resolved identity from the caller.
+func WithUncachedIdentityResolver(resolver identity.UncachedResolver) UserServiceOption {
+	return func(s *userService) { s.uncachedIdentityResolver = resolver }
+}
 
 // WithProfileBackfill enables best-effort profile backfill while a user is
 // indexed (see profileBackfillClient) — by either door, since IndexUser and
@@ -322,6 +338,20 @@ func (s *userService) CreateUser(ctx context.Context, req CreateUserRequest) (*U
 // upgrades an existing author-hydration row to an account row; nothing
 // downgrades one.
 func (s *userService) createUser(ctx context.Context, req CreateUserRequest, source IndexSource) (*User, error) {
+	if s.uncachedIdentityResolver != nil {
+		var err error
+		var release func()
+		ctx, release, err = s.BeginDiscovery(ctx, req.DID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		current, err := s.accountIdentity(ctx, req.DID)
+		if err != nil {
+			return nil, err
+		}
+		req.Handle, req.PDSURL = current.Handle, current.PDSURL
+	}
 	if err := s.validateCreateRequest(req); err != nil {
 		return nil, err
 	}
@@ -338,8 +368,16 @@ func (s *userService) createUser(ctx context.Context, req CreateUserRequest, sou
 		IndexSource: source,
 	}
 
-	// Try to create the user
+	before, _ := LookupSnapshot(ctx)
+	if before.Handle != "" {
+		if err := s.purgeFormerHandle(ctx, before.Handle, user.Handle); err != nil {
+			return nil, err
+		}
+	}
 	createdUser, err := s.userRepo.Create(ctx, user)
+	if errors.Is(err, ErrHandleAlreadyTaken) && s.uncachedIdentityResolver != nil {
+		return nil, s.recordConflict(ctx, req.DID, req.PDSURL, err)
+	}
 	if err != nil {
 		// If user with this DID already exists, fetch and return it (idempotent behavior)
 		if errors.Is(err, ErrUserAlreadyExists) {
@@ -347,13 +385,104 @@ func (s *userService) createUser(ctx context.Context, req CreateUserRequest, sou
 			if getErr != nil {
 				return nil, fmt.Errorf("user exists but failed to fetch: %w", getErr)
 			}
+			if s.uncachedIdentityResolver != nil && (existingUser.Handle != req.Handle || existingUser.PDSURL != req.PDSURL) {
+				if err := s.purgeFormerHandle(ctx, existingUser.Handle, req.Handle); err != nil {
+					return nil, err
+				}
+				updated, err := s.UpdateVerifiedIdentity(ctx, req.DID, req.Handle, req.PDSURL)
+				if err == nil {
+					s.syncRenamedSessions(ctx, existingUser.Handle, updated)
+				}
+				return updated, err
+			}
 			return existingUser, nil
 		}
 		// For other errors (validation, handle conflict, etc.), return the error
 		return nil, err
 	}
 
+	if before.Handle != "" {
+		s.syncRenamedSessions(ctx, before.Handle, createdUser)
+	}
 	return createdUser, nil
+}
+
+func (s *userService) purgeFormerHandle(ctx context.Context, oldHandle, handle string) error {
+	if oldHandle != handle && s.identityResolver != nil {
+		if err := s.identityResolver.Purge(ctx, oldHandle); err != nil {
+			return fmt.Errorf("purge former account handle: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *userService) syncRenamedSessions(ctx context.Context, oldHandle string, current *User) {
+	if s.sessionHandles != nil && oldHandle != current.Handle {
+		if _, err := s.sessionHandles.UpdateHandleByDID(ctx, current.DID, current.Handle); err != nil {
+			slog.Warn("failed to sync renamed account sessions", "did", current.DID, "error", err)
+		}
+	}
+}
+
+// PromoteHydratedAuthor accepts the account signal separately from the pair.
+// An incomplete document or unverified handle permits only a source change.
+// A lookup outage must instead leave the profile eligible for redrive.
+func (s *userService) PromoteHydratedAuthor(ctx context.Context, did string) (*User, error) {
+	ctx, err := s.CaptureIdentity(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	erased, err := s.IsAccountDeleted(ctx, did)
+	if err != nil || erased {
+		return nil, err
+	}
+	prior, err := s.userRepo.GetByDID(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	var current *identity.Identity
+	if s.uncachedIdentityResolver != nil {
+		current, err = s.accountIdentity(ctx, did)
+		switch {
+		case err == nil:
+			if err := s.purgeFormerHandle(ctx, prior.Handle, current.Handle); err != nil {
+				return nil, err
+			}
+		case ctx.Err() == nil && (errors.Is(err, errMissingAccountEndpoint) || errors.Is(err, identity.ErrHandleUnverified)):
+			current = nil
+		default:
+			return nil, err
+		}
+	}
+	if err := s.writeAuthorPromotion(ctx, did, current); err != nil {
+		return nil, err
+	}
+	updated, err := s.userRepo.GetByDID(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	s.syncRenamedSessions(ctx, prior.Handle, updated)
+	return updated, nil
+}
+
+// Both a profile and an authenticated login prove account activity. Without
+// an accepted pair (including a rolled-back collision), update only the source
+// of an existing hydrated row. Never insert or reuse caller-supplied evidence.
+func (s *userService) writeAuthorPromotion(ctx context.Context, did string, current *identity.Identity) error {
+	writer, ok := s.userRepo.(interface {
+		PromoteHydratedAuthor(context.Context, string, string, string) error
+	})
+	if !ok {
+		return fmt.Errorf("%T cannot promote a hydrated author", s.userRepo)
+	}
+	if current != nil {
+		err := writer.PromoteHydratedAuthor(ctx, did, current.Handle, current.PDSURL)
+		err = s.recordConflict(ctx, did, current.PDSURL, err)
+		if !errors.Is(err, ErrHandleAlreadyTaken) {
+			return err
+		}
+	}
+	return writer.PromoteHydratedAuthor(ctx, did, "", "")
 }
 
 // GetUserByDID retrieves a user by their DID
@@ -730,7 +859,21 @@ func (s *userService) IndexAuthenticatedUser(ctx context.Context, did, handle, p
 			slog.String("did", did))
 	}
 
-	return s.indexUserRecord(ctx, did, handle, pdsURL, IndexSourceAccount)
+	if s.uncachedIdentityResolver != nil {
+		var release func()
+		ctx, release, err = s.BeginDiscovery(ctx, did)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	err = s.indexUserRecord(ctx, did, handle, pdsURL, IndexSourceAccount)
+	if errors.Is(err, ErrAccountIdentity) || errors.Is(err, ErrHandleAlreadyTaken) {
+		// Login succeeded independently of the observation. Report its failure
+		// even when we can still promote the existing row after reinstatement.
+		return errors.Join(err, s.writeAuthorPromotion(ctx, did, nil))
+	}
+	return err
 }
 
 // IndexHydratedAuthor indexes a DID seen only as the author of a record, under
@@ -778,6 +921,9 @@ func (s *userService) indexGatedUser(ctx context.Context, did, handle, pdsURL st
 			return fmt.Errorf("checking the erasure marker for %s before indexing: %w", did, err)
 		}
 		if erased {
+			if RequiresAccountIdentity(ctx) {
+				return ErrLifetimeChanged
+			}
 			// Nil, not an error. Every caller is a firehose consumer, and the
 			// connector dead-letters what a handler returns — so refusing with
 			// an error would turn each erased account into a permanent stream of
@@ -807,10 +953,12 @@ func (s *userService) indexUserRecord(ctx context.Context, did, handle, pdsURL s
 		Handle: handle,
 		PDSURL: pdsURL,
 	}, source)
+	if errors.Is(err, ErrLifetimeChanged) && !RequiresAccountIdentity(ctx) {
+		return nil
+	}
 	if err != nil {
-		// Check if it's a handle conflict (user exists with different handle)
-		// In this case, update the handle instead
-		if !errors.Is(err, ErrHandleAlreadyTaken) {
+		// A conflict cannot authorize a retry with the caller's handle.
+		if s.uncachedIdentityResolver != nil || !errors.Is(err, ErrHandleAlreadyTaken) {
 			return err
 		}
 		// User exists but handle changed - update it
@@ -859,35 +1007,15 @@ func (s *userService) backfillProfile(ctx context.Context, did, pdsURL string) {
 	ctx, cancel := context.WithTimeout(ctx, profileBackfillTimeout)
 	defer cancel()
 
-	input, err := FetchProfileRecord(ctx, s.profileBackfillClient, pdsURL, did)
+	input, err := InitializeProfile(ctx, s.profileBackfillClient, s.userRepo, did, pdsURL, false)
 	if err != nil {
-		slog.Warn("profile backfill: failed to fetch profile record (run cmd/backfill-profiles to reconcile)",
+		slog.Warn("profile backfill: failed to initialize profile (run cmd/backfill-profiles to reconcile)",
 			slog.String("did", did),
 			slog.String("pds_url", pdsURL),
 			slog.String("error", err.Error()))
 		return
 	}
 	if input == nil {
-		return // user has no profile record — nothing to apply
-	}
-
-	// Re-check emptiness before writing: a concurrent firehose profile event may
-	// have landed while we were fetching, and the firehose is the source of truth.
-	current, err := s.userRepo.GetByDID(ctx, did)
-	if err != nil {
-		slog.Warn("profile backfill: failed to re-check user before storing fetched profile",
-			slog.String("did", did),
-			slog.String("error", err.Error()))
-		return
-	}
-	if current.DisplayName != "" || current.Description != "" || current.AvatarCID != "" || current.BannerCID != "" {
-		return // firehose delivered a profile while we were fetching — keep it
-	}
-
-	if _, err := s.userRepo.UpdateProfile(ctx, did, *input); err != nil {
-		slog.Warn("profile backfill: failed to store fetched profile",
-			slog.String("did", did),
-			slog.String("error", err.Error()))
 		return
 	}
 
@@ -999,7 +1127,35 @@ func (s *userService) UpdateProfile(ctx context.Context, did string, input Updat
 		input.Description = &description
 	}
 
-	return s.userRepo.UpdateProfile(ctx, did, input)
+	proof, fresh := ProfileVerification(ctx)
+	if !fresh {
+		return s.userRepo.UpdateProfile(ctx, did, input)
+	}
+	before, ok := LookupSnapshot(ctx)
+	if !ok || before.DID != did || proof.DID != did {
+		return nil, ErrIdentityChanged
+	}
+	_, handle, err := s.normalizeHandleUpdate(did, proof.Handle)
+	if err != nil {
+		return nil, err
+	}
+	if before.Handle != "" {
+		if err := s.purgeFormerHandle(ctx, before.Handle, handle); err != nil {
+			return nil, err
+		}
+	}
+	proof.Handle = handle
+	updated, err := s.userRepo.UpdateProfile(WithProfileVerification(ctx, &proof), did, input)
+	if err != nil {
+		// Ordered delivery owns the fallback, including whether discovery
+		// was in scope and whether to restart after a collision.
+		if _, ordered := PendingProfile(ctx); ordered {
+			return nil, err
+		}
+		return nil, s.recordConflict(ctx, did, proof.PDSURL, err)
+	}
+	s.syncRenamedSessions(ctx, before.Handle, updated)
+	return updated, nil
 }
 
 func (s *userService) validateCreateRequest(req CreateUserRequest) error {
@@ -1112,11 +1268,19 @@ func (s *userService) DeleteAccount(ctx context.Context, did string) error {
 	// We fetch the user first to include handle in the audit log
 	user, err := s.userRepo.GetByDID(ctx, did)
 	if err != nil {
-		// If user not found, return that error
-		if errors.Is(err, ErrUserNotFound) {
+		if !errors.Is(err, ErrUserNotFound) {
+			return fmt.Errorf("failed to get user for deletion: %w", err)
+		}
+		lookup, err := s.CaptureIdentity(ctx, did)
+		if err != nil {
+			return err
+		}
+		before, ok := LookupSnapshot(lookup)
+		if !ok || before.Version == 0 {
 			return ErrUserNotFound
 		}
-		return fmt.Errorf("failed to get user for deletion: %w", err)
+		ctx = lookup
+		user = &User{Handle: before.Handle}
 	}
 
 	// Perform the deletion

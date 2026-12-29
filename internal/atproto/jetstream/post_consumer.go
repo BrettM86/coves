@@ -48,7 +48,8 @@ type PostEventConsumer struct {
 	// identityResolver is used only when relay scheduling delivers a post
 	// before its author's profile. The identity is admitted only when its PDS
 	// passes bridgeTrust.
-	identityResolver identity.Resolver
+	identityResolver        identity.Resolver
+	identityRefreshFailures *identityRefreshFailureDebounce
 
 	// The collaborators author-owned post ingestion needs
 	// (docs/POSTS.md §5.3-§5.6). All four are read by the
@@ -100,6 +101,11 @@ func WithPostIdentityResolver(resolver identity.Resolver) PostEventConsumerOptio
 	return func(c *PostEventConsumer) { c.identityResolver = resolver }
 }
 
+// WithPostIdentityRefreshFailureTTL sets the retry delay for author verification timeouts.
+func WithPostIdentityRefreshFailureTTL(ttl time.Duration) PostEventConsumerOption {
+	return func(c *PostEventConsumer) { c.identityRefreshFailures.ttl = ttl }
+}
+
 // WithPostNotifications makes the consumer write eligible mentions when it
 // indexes a new postv2 record.
 func WithPostNotifications(repository notifications.Repository) PostEventConsumerOption {
@@ -127,10 +133,11 @@ func NewPostEventConsumer(
 	opts ...PostEventConsumerOption,
 ) *PostEventConsumer {
 	c := &PostEventConsumer{
-		postRepo:      postRepo,
-		communityRepo: communityRepo,
-		userService:   userService,
-		db:            db,
+		identityRefreshFailures: newIdentityRefreshFailureDebounce(identity.DefaultNegativeCacheTTL),
+		postRepo:                postRepo,
+		communityRepo:           communityRepo,
+		userService:             userService,
+		db:                      db,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -517,6 +524,15 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 	if err != nil {
 		return false, fmt.Errorf("check post author erasure before updating: %w", err)
 	}
+	if in.authorBridged {
+		if err := lockBanSubjectTx(ctx, tx, in.authorDID); err != nil {
+			return false, err
+		}
+		if !c.bridgeTrust.pairedActor(ctx, tx, in.authorDID) {
+			in.authorBridged = false
+			in.bridgedAsOf = nil
+		}
+	}
 	if c.notifications != nil {
 		err = tx.QueryRowContext(ctx,
 			`SELECT COALESCE(content_facets::text, ''), created_at
@@ -645,6 +661,10 @@ func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.
 	// this post or commits first.
 	if err := lockBanSubjectTx(ctx, tx, post.AuthorDID); err != nil {
 		return false, err
+	}
+	if authorBridged && !c.bridgeTrust.pairedActor(ctx, tx, post.AuthorDID) {
+		authorBridged = false
+		post.BridgedUpvoteCount, post.BridgedDownvoteCount, post.BridgedStatsAsOf, post.Score = 0, 0, nil, 0
 	}
 
 	// 1. Insert the post (idempotent with RETURNING clause)

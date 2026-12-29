@@ -94,8 +94,8 @@ func TestFirstSignIn_ShownOnceForANewRow(t *testing.T) {
 }
 
 // TestFirstSignInMigration_OnlyRowsCreatedAfterItAreEligible rolls the clone
-// back to 111, writes users rows of every kind through the real write paths,
-// applies 112, and writes the same kinds again. Rows that existed before the
+// back to 111, seeds the predecessor rows, applies all pending migrations,
+// and writes the same kinds through current writers. Rows that existed before the
 // migration are never shown the flow and are not written by it; rows created
 // after it are.
 func TestFirstSignInMigration_OnlyRowsCreatedAfterItAreEligible(t *testing.T) {
@@ -146,7 +146,23 @@ func TestFirstSignInMigration_OnlyRowsCreatedAfterItAreEligible(t *testing.T) {
 	preExisting := make(map[string]string, len(writers))
 	xminBefore := make(map[string]string, len(writers))
 	for _, writer := range writers {
-		did := writeRow(t, "firstpre", writer.write)
+		// Schema 111 predates account_identities, which current writers require.
+		did := writeRow(t, "firstpre", func(t *testing.T, did, handle string) {
+			t.Helper()
+			source := users.IndexSourceAccount
+			var version sql.NullString
+			var accepted sql.NullTime
+			switch writer.kind {
+			case "author hydration":
+				source = users.IndexSourceAuthorHydration
+			case "sign-up with terms":
+				version = sql.NullString{String: "2026-10-01", Valid: true}
+				accepted = sql.NullTime{Time: termsAcceptedAt, Valid: true}
+			}
+			_, err := db.ExecContext(ctx, `INSERT INTO users (did, handle, pds_url, index_source, terms_version, terms_accepted_at)
+				VALUES ($1, $2, $3, $4, $5, $6)`, did, handle, testPDSURL(), source, version, accepted)
+			require.NoError(t, err)
+		})
 		preExisting[writer.kind] = did
 		xminBefore[writer.kind] = readUsersXmin(t, db, did)
 	}

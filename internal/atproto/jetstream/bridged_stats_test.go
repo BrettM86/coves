@@ -45,6 +45,15 @@ func insertBridgedUserOnPDS(t *testing.T, db *sql.DB, did, handle, pdsURL string
 	require.NoError(t, err)
 }
 
+// Seed a verified pair even for off-domain controls so rejection tests the
+// bridge policy, not simply the absence of proof.
+func seedVerifiedActor(t *testing.T, db *sql.DB, did, handle, pdsURL string) {
+	t.Helper()
+	insertBridgedUserOnPDS(t, db, did, handle, pdsURL)
+	_, err := postgres.NewUserRepository(db).UpdateVerifiedIdentity(t.Context(), did, handle, pdsURL)
+	require.NoError(t, err)
+}
+
 func insertBridgedCommunity(t *testing.T, db *sql.DB, did, handle, ownerDID string) {
 	t.Helper()
 	insertBridgedCommunityOnPDS(t, db, did, handle, ownerDID, bridgedTestPDS)
@@ -95,7 +104,7 @@ func readCommentRow(t *testing.T, db *sql.DB, uri string) (up, down, bridgedUp, 
 func setupCommentThread(t *testing.T, db *sql.DB) (postURI, postCID string) {
 	t.Helper()
 	insertBridgedUser(t, db, bridgedTestAuthor, "brauthor.test")
-	insertBridgedUser(t, db, bridgedTestCommenter, "brcommenter.bridge.test")
+	seedVerifiedActor(t, db, bridgedTestCommenter, "brcommenter.bridge.test", bridgedTestPDS)
 	insertBridgedCommunity(t, db, bridgedTestCommunity, "brcommunity.test", bridgedTestAuthor)
 
 	pc := NewPostEventConsumer(
@@ -214,7 +223,7 @@ func TestCommentConsumer_Create_UntrustedCommenter_BridgedStatsIgnored(t *testin
 
 	postURI, postCID := setupCommentThread(t, db)
 	// Override the commenter to a non-bridge PDS -> provenance gate denies bridgedStats.
-	insertBridgedUserOnPDS(t, db, bridgedTestCommenter, "brcommenter.test", bridgedTestNativePDS)
+	seedVerifiedActor(t, db, bridgedTestCommenter, "brcommenter.test", bridgedTestNativePDS)
 	cc := newCommentConsumer(db)
 	ctx := context.Background()
 	uri := "at://" + bridgedTestCommenter + "/social.coves.community.comment/unt1"
@@ -348,7 +357,7 @@ func TestCommentConsumer_BridgedStats_TrustRequiresOnDomainCommenterHandle(t *te
 			t.Parallel()
 			db := testkit.DB(t)
 			postURI, postCID := setupCommentThread(t, db)
-			insertBridgedUserOnPDS(t, db, bridgedTestCommenter, tc.createHandle, bridgedTestPDS)
+			seedVerifiedActor(t, db, bridgedTestCommenter, tc.createHandle, bridgedTestPDS)
 			cc := newCommentConsumer(db)
 			ctx := context.Background()
 			uri := "at://" + bridgedTestCommenter + "/social.coves.community.comment/actortrust"
@@ -356,7 +365,7 @@ func TestCommentConsumer_BridgedStats_TrustRequiresOnDomainCommenterHandle(t *te
 			require.NoError(t, cc.HandleEvent(ctx, commentCommitEvent("create", "actortrust", "bafcactortrust1",
 				commentRecord("hi", postURI, postCID, postURI, postCID, bridgedStatsRecord(5, 1, asOfEarly)))))
 			if tc.updateHandle != "" {
-				insertBridgedUserOnPDS(t, db, bridgedTestCommenter, tc.updateHandle, bridgedTestPDS)
+				seedVerifiedActor(t, db, bridgedTestCommenter, tc.updateHandle, bridgedTestPDS)
 				require.NoError(t, cc.HandleEvent(ctx, commentCommitEvent("update", "actortrust", "bafcactortrust2",
 					commentRecord("edited", postURI, postCID, postURI, postCID, bridgedStatsRecord(12, 3, asOfLate)))))
 			}

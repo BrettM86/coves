@@ -366,7 +366,9 @@ func TestCommunityProfile_HydratedAuthorRowDoesNotBlockReindexAfterDelete(t *tes
 	ctx := t.Context()
 	name := testkit.UniqueIDWithPrefix(t, "hydcomm")
 	community := fixtures.DID(name)
-	resolver := fixedResolver{id: identity.Identity{Handle: name + ".communities.example.net", PDSURL: untrustedPDS}}
+	resolver := &mockIdentityResolverForUser{identities: map[string]*identity.Identity{
+		community: {DID: community, Handle: name + ".communities.example.net", PDSURL: untrustedPDS},
+	}}
 
 	communityRepository := postgres.NewCommunityRepository(db, credentialciphertest.Fixed())
 	communityConsumer := NewCommunityEventConsumer(communityRepository, originTestInstance, true, resolver,
@@ -374,7 +376,7 @@ func TestCommunityProfile_HydratedAuthorRowDoesNotBlockReindexAfterDelete(t *tes
 	userRepository := postgres.NewUserRepository(db)
 	postConsumer := NewPostEventConsumer(
 		postgres.NewPostRepository(db), communityRepository,
-		users.NewUserService(userRepository, nil, untrustedPDS, nil, ""), db,
+		users.NewUserService(userRepository, resolver, untrustedPDS, nil, "", users.WithUncachedIdentityResolver(resolver)), db,
 		WithPostIdentityResolver(resolver),
 		WithAdmissions(postgres.NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t))),
 		WithDeletedAccounts(postgres.NewDeletedAccountRepository(db)),

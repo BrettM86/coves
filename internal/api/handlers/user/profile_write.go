@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"Coves/internal/atproto/pds"
+	"Coves/internal/core/users"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 )
@@ -93,10 +94,16 @@ func mergeProfileRecord(existing *pds.RecordResponse, changes profileChanges) (m
 	return profile, swapRecord
 }
 
-// commitProfileRecord writes the profile record with putRecord guarded by
-// swapRecord, then writes it through to the users table when an indexer is
-// set and advances revGate to the commit rev. On failure it writes the error
-// response and returns false.
+// ProfileWriteOwner binds the account and application snapshot before the
+// external write. Only this indexer is installed by the server.
+type ProfileWriteOwner interface {
+	ProfileIndexer
+	PrepareProfile(context.Context, string, users.ProfileCommit) (context.Context, users.ProfileProgress, error)
+	IndexProfileWrite(context.Context, string, string, string, string, map[string]any, users.UpdateProfileInput) error
+}
+
+// Only the remote save decides the response. A missing precondition leaves
+// indexing to Jetstream; never recapture it after the PDS responds.
 func commitProfileRecord(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -107,6 +114,18 @@ func commitProfileRecord(
 	profile map[string]interface{},
 	swapRecord string,
 ) (*pds.RecordCommit, bool) {
+	owner, guarded := indexer.(ProfileWriteOwner)
+	prepared := ctx
+	if guarded {
+		lookup, cancel := context.WithTimeout(ctx, detachedWriteTimeout)
+		var prepareErr error
+		prepared, _, prepareErr = owner.PrepareProfile(lookup, userDID, users.ProfileCommit{})
+		cancel()
+		if prepareErr != nil {
+			slog.Warn("profile preflight failed; leaving indexing to Jetstream")
+			indexer = nil
+		}
+	}
 	commit, err := pdsClient.PutRecordWithCommit(ctx, CovesProfileCollection, "self", profile, swapRecord)
 	if err != nil {
 		if !errors.Is(err, pds.ErrNoCommit) || commit == nil || commit.URI == "" || commit.CID == "" {
@@ -120,35 +139,26 @@ func commitProfileRecord(
 		}
 	}
 
-	// Write the committed record through to the users table so the user's
-	// next read sees it, then advance the Jetstream rev gate to the commit rev.
-	// Jetstream orders profile events by that gate, so its copy of this commit
-	// is then skipped as already applied, and an older rev still in a lagging
-	// feed or a redrive cannot revert the profile. Because Jetstream may skip
-	// the commit, the write-through mirrors the whole record the way the
-	// consumer does. A failure is logged and not returned: the record is
-	// already on the PDS, and Jetstream will index it; the gate is advanced
-	// only after a successful write-through, so a failed one leaves the commit
-	// for Jetstream to apply. A write with no commit rev (ErrNoCommit) leaves
-	// the gate alone. The record is committed, so a client disconnecting now
-	// must not cancel the write-through.
-	if indexer != nil {
-		indexCtx, cancel := detachedWriteContext(ctx)
-		defer cancel()
-		if _, indexErr := indexer.UpdateProfile(indexCtx, userDID, profileIndexInput(profile)); indexErr != nil {
-			slog.Warn("failed to write profile update through to the users table; Jetstream will index it",
-				slog.String("did", userDID),
-				slog.String("error", indexErr.Error()),
-			)
-		} else if revGate != nil && commit.CommitRev != "" {
-			profileURI := fmt.Sprintf("at://%s/%s/self", userDID, CovesProfileCollection)
-			if gateErr := revGate.Advance(indexCtx, profileURI, commit.CommitRev); gateErr != nil {
-				slog.Warn("failed to advance the profile rev gate after the write-through; an older Jetstream rev may still be applied",
-					slog.String("did", userDID),
-					slog.String("error", gateErr.Error()),
-				)
-			}
+	if indexer == nil {
+		return commit, true
+	}
+	indexCtx, cancel := detachedWriteContext(prepared)
+	defer cancel()
+	input := profileIndexInput(profile)
+	if guarded {
+		if commit.URI != "at://"+userDID+"/"+CovesProfileCollection+"/self" {
+			return commit, true
 		}
+		err = owner.IndexProfileWrite(indexCtx, userDID, hostURL, commit.CommitRev, commit.CID, profile, input)
+	} else {
+		// Standalone indexers have no shared account or profile store.
+		_, err = indexer.UpdateProfile(indexCtx, userDID, input)
+		if err == nil && revGate != nil && commit.CommitRev != "" {
+			err = revGate.Advance(indexCtx, commit.URI, commit.CommitRev)
+		}
+	}
+	if err != nil && !errors.Is(err, users.ErrProfileAlreadyApplied) {
+		slog.Warn("profile write-through failed; leaving indexing to Jetstream")
 	}
 	return commit, true
 }

@@ -565,10 +565,18 @@ func (s *PostgresOAuthStore) CleanupExpiredAuthRequests(ctx context.Context) (in
 // sessions in sync with the user's current handle.
 // Returns the number of sessions updated.
 func (s *PostgresOAuthStore) UpdateHandleByDID(ctx context.Context, did, newHandle string) (int64, error) {
+	// A newer account commit may have already synced its sessions. Lock the
+	// matching owner through fan-out, in the same row order as erasure, on
+	// one connection. Only sessions predating first indexing lack an owner;
+	// an erased or reinstated account without evidence is not a first login.
 	query := `
 		UPDATE oauth_sessions
 		SET handle = $2, updated_at = NOW()
 		WHERE did = $1 AND expires_at > NOW()
+		AND (EXISTS (SELECT FROM account_identities WHERE did = $1 AND handle = $2 FOR SHARE)
+			OR (NOT EXISTS (SELECT FROM account_identities WHERE did = $1)
+				AND NOT EXISTS (SELECT FROM deleted_accounts WHERE did = $1)
+				AND NOT EXISTS (SELECT FROM account_reinstatements WHERE did = $1)))
 	`
 
 	result, err := s.db.ExecContext(ctx, query, did, newHandle)

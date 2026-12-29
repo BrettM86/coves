@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	indigoIdentity "github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -60,6 +61,11 @@ func (r *baseResolver) ResolveDeclaredIdentity(ctx context.Context, didStr strin
 		if errors.Is(err, indigoIdentity.ErrDIDNotFound) {
 			return nil, &ErrNotFound{Identifier: didStr, Reason: err.Error()}
 		}
+		// Indigo rejects a mismatched document before returning it and
+		// exposes no sentinel. Keep this distinct from a directory outage.
+		if err.Error() == "document ID did not match DID" {
+			err = ErrIdentitySubjectMismatch
+		}
 		return nil, &ErrResolutionFailed{Identifier: didStr, Reason: err.Error(), Err: err}
 	}
 	ident := indigoIdentity.ParseIdentity(doc)
@@ -68,4 +74,42 @@ func (r *baseResolver) ResolveDeclaredIdentity(ctx context.Context, didStr strin
 		declared.DeclaredHandle = handle.String()
 	}
 	return declared, nil
+}
+
+// VerifyAccount keeps a failed reverse lookup distinct from a negative
+// answer. Indigo's LookupDID turns both into handle.invalid. Use the same
+// configured directory for both legs, without changing ordinary cache reads.
+// Return the document separately: a reverse lookup failure cannot turn a
+// declaration into a verified handle or erase a newly observed move.
+func VerifyAccount(ctx context.Context, resolver Resolver, did string) (*Identity, *DeclaredIdentity, error) {
+	r, ok := resolver.(*baseResolver)
+	if !ok {
+		answer, err := resolver.Resolve(ctx, did)
+		if answer == nil {
+			return nil, nil, err
+		}
+		handle, _ := VerifiedHandle(answer, did)
+		return answer, &DeclaredIdentity{DID: answer.DID, DeclaredHandle: handle, PDSURL: answer.PDSURL}, err
+	}
+	doc, err := r.ResolveDeclaredIdentity(ctx, did)
+	if err != nil {
+		return nil, nil, err
+	}
+	answer := &Identity{DID: doc.DID, PDSURL: doc.PDSURL, Handle: InvalidHandle, ResolvedAt: time.Now().UTC(), Method: MethodHTTPS}
+	if doc.DID != did || doc.DeclaredHandle == "" {
+		return answer, doc, nil
+	}
+	handle := syntax.Handle(doc.DeclaredHandle).Normalize()
+	subject, err := r.directory.ResolveHandle(ctx, handle)
+	switch {
+	case errors.Is(err, indigoIdentity.ErrHandleNotFound), errors.Is(err, indigoIdentity.ErrInvalidHandle), errors.Is(err, indigoIdentity.ErrHandleReservedTLD):
+		return answer, doc, nil
+	case err != nil:
+		// The document still settles host eligibility even when its handle
+		// lookup failed. Never expose a verified handle on this path.
+		return answer, doc, &ErrResolutionFailed{Identifier: did, Reason: err.Error(), Err: err}
+	case subject.String() == did:
+		answer.Handle = handle.String()
+	}
+	return answer, doc, nil
 }

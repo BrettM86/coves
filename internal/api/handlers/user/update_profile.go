@@ -123,9 +123,8 @@ func (h *UpdateProfileHandler) WithProfileIndexer(indexer ProfileIndexer) *Updat
 	return h
 }
 
-// WithProfileRevGate makes the handler advance the rev gate to the commit rev
-// of each profile it writes through, so Jetstream does not apply an older rev
-// over it.
+// WithProfileRevGate applies only to standalone indexers. A ProfileWriteOwner
+// always claims its own bound atomically with the projection.
 func (h *UpdateProfileHandler) WithProfileRevGate(gate ProfileRevGate) *UpdateProfileHandler {
 	h.profileRevGate = gate
 	return h
@@ -388,14 +387,9 @@ func (h *UpdateProfileHandler) ingestProfileImage(w http.ResponseWriter, ctx con
 func profileIndexInput(record map[string]interface{}) users.UpdateProfileInput {
 	avatarCID := profileBlobCID(record["avatar"])
 	bannerCID := profileBlobCID(record["banner"])
-	input := users.UpdateProfileInput{AvatarCID: &avatarCID, BannerCID: &bannerCID}
-	if displayName, ok := record["displayName"].(string); ok {
-		input.DisplayName = &displayName
-	}
-	if description, ok := record["description"].(string); ok {
-		input.Description = &description
-	}
-	return input
+	displayName, _ := record["displayName"].(string)
+	description, _ := record["description"].(string)
+	return users.UpdateProfileInput{DisplayName: &displayName, Description: &description, AvatarCID: &avatarCID, BannerCID: &bannerCID}
 }
 
 // profileBlobCID returns the canonical CID of a profile image blob in the form

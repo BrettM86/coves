@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"Coves/internal/atproto/embedblobs"
-	"Coves/internal/core/communities"
 	"Coves/internal/core/emailverification"
 	"Coves/internal/core/imageproxy"
 	"Coves/internal/core/users"
@@ -26,6 +25,53 @@ type postgresUserRepo struct {
 // NewUserRepository creates a new PostgreSQL user repository
 func NewUserRepository(db *sql.DB) users.UserRepository {
 	return &postgresUserRepo{db: db}
+}
+
+// PromoteHydratedAuthor cannot insert a missing row. A profile is an account
+// signal even without a verified replacement pair. Neither change should date
+// the profile before the consumer has actually applied it.
+func (r *postgresUserRepo) PromoteHydratedAuthor(ctx context.Context, did, handle, pdsURL string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin author promotion: %w", err)
+	}
+	defer tx.Rollback()
+	a, err := lockAccount(ctx, tx, did, false)
+	if err != nil {
+		return err
+	}
+	if a.Erased {
+		return users.ErrLifetimeChanged
+	}
+	if a.stale || !a.observed {
+		handle = ""
+	}
+	if handle != "" {
+		if err := a.accept(ctx, tx, handle, pdsURL, true, true); err != nil {
+			return err
+		}
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE users SET index_source = 'account',
+		handle = CASE WHEN $2 = '' THEN handle ELSE $2 END,
+		pds_url = CASE WHEN $2 = '' THEN pds_url ELSE $3 END
+		WHERE did = $1 AND ($2 <> '' OR index_source = 'author_hydration')`, did, handle, pdsURL)
+	if err != nil {
+		if strings.Contains(err.Error(), "users_handle_key") {
+			return users.ErrHandleAlreadyTaken
+		}
+		return fmt.Errorf("promote author: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count promoted authors: %w", err)
+	}
+	if handle != "" && n != 1 {
+		return fmt.Errorf("project verified promotion: expected one user, updated %d", n)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit author promotion: %w", err)
+	}
+	return nil
 }
 
 // Create inserts a new user into the users table.
@@ -53,14 +99,36 @@ func (r *postgresUserRepo) Create(ctx context.Context, user *users.User) (*users
 		return nil, fmt.Errorf("failed to start user create transaction: %w", err)
 	}
 	defer tx.Rollback()
-	// The ban subject lock on the DID, taken before any write. Community
-	// indexing (communityRepo.Create) and moderation LockSubject hold it while
-	// they read the DID's account activity, so a users row, or its upgrade to
-	// an account row below, commits either before that read sees it or after
-	// the community or the moderation decision commits. Of the other activity
-	// writers, the firehose post, comment and vote consumers take it too.
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+communities.BanSubjectLockKeySQL+`)`, user.DID); err != nil {
-		return nil, fmt.Errorf("failed to lock user DID: %w", err)
+	a, err := lockAccount(ctx, tx, user.DID, false)
+	if err != nil {
+		return nil, err
+	}
+	if a.observed {
+		if a.stale {
+			if users.RequiresAccountIdentity(ctx) || a.Handle == "" || (!a.HasUser && !a.Paired) {
+				return nil, users.ErrIdentityChanged
+			}
+			user.Handle, user.PDSURL = a.Handle, a.endpoint
+		} else if err := a.accept(ctx, tx, user.Handle, user.PDSURL, true, true); err != nil {
+			return nil, err
+		}
+		query = `INSERT INTO users(did,handle,pds_url,index_source) VALUES($1,$2,$3,$4)
+		 ON CONFLICT(did) DO UPDATE SET handle=excluded.handle,pds_url=excluded.pds_url,
+		 index_source=CASE WHEN users.index_source='account' THEN users.index_source ELSE excluded.index_source END,
+		 updated_at=CASE WHEN (users.handle,users.pds_url) IS DISTINCT FROM (excluded.handle,excluded.pds_url) THEN now() ELSE users.updated_at END
+		 RETURNING ` + accountColumns
+		// The service uses the returned profile to decide whether to backfill.
+		accepted, err := scanAccount(tx.QueryRowContext(ctx, query, user.DID, user.Handle, user.PDSURL, source))
+		if err != nil {
+			if strings.Contains(err.Error(), "users_handle_key") {
+				return nil, users.ErrHandleAlreadyTaken
+			}
+			return nil, fmt.Errorf("project accepted account: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit account projection: %w", err)
+		}
+		return accepted, nil
 	}
 
 	// An account indexing a DID first seen only as an author makes the row an
@@ -87,6 +155,11 @@ func (r *postgresUserRepo) Create(ctx context.Context, user *users.User) (*users
 		}
 	}
 
+	if !a.Erased && !a.HasUser {
+		if err := a.accept(ctx, tx, user.Handle, user.PDSURL, false, true); err != nil {
+			return nil, err
+		}
+	}
 	var origin, originUsername, originURL, originSoftware sql.NullString
 	err = tx.QueryRowContext(ctx, query, user.DID, user.Handle, user.PDSURL, source).
 		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
@@ -112,17 +185,20 @@ func (r *postgresUserRepo) Create(ctx context.Context, user *users.User) (*users
 	return user, nil
 }
 
+const accountColumns = userUpdateReturnColumns + `, terms_version, terms_accepted_at, EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did)`
+
 // GetByDID retrieves a user by their DID
 func (r *postgresUserRepo) GetByDID(ctx context.Context, did string) (*users.User, error) {
-	user := &users.User{}
-	query := `SELECT did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source, terms_version, terms_accepted_at, EXISTS(SELECT 1 FROM aggregators ag WHERE ag.did = users.did) FROM users WHERE did = $1`
+	return scanAccount(r.db.QueryRowContext(ctx, `SELECT `+accountColumns+` FROM users WHERE did=$1`, did))
+}
 
+func scanAccount(row *sql.Row) (*users.User, error) {
+	user := &users.User{}
 	var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware, termsVersion sql.NullString
 	var termsAcceptedAt sql.NullTime
-	err := r.db.QueryRowContext(ctx, query, did).
-		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
-			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource,
-			&termsVersion, &termsAcceptedAt, &user.Aggregator)
+	err := row.Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
+		&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource,
+		&termsVersion, &termsAcceptedAt, &user.Aggregator)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, users.ErrUserNotFound
@@ -244,22 +320,14 @@ func (r *postgresUserRepo) queryOriginUsernameDIDs(ctx context.Context, query, u
 
 // UpdateHandle updates the handle for a user with the given DID
 func (r *postgresUserRepo) UpdateHandle(ctx context.Context, did, newHandle string) (*users.User, error) {
-	return r.updateReturningUser(ctx, `
-		UPDATE users
-		SET handle = $2, updated_at = NOW()
-		WHERE did = $1
-		RETURNING `+userUpdateReturnColumns, did, newHandle)
+	return r.updateReturningUser(ctx, did, newHandle, "")
 }
 
 // UpdateVerifiedIdentity sets the handle and PDS URL for a user with the given
 // DID in one UPDATE, with UpdateHandle's ErrUserNotFound and
 // ErrHandleAlreadyTaken mapping.
 func (r *postgresUserRepo) UpdateVerifiedIdentity(ctx context.Context, did, handle, pdsURL string) (*users.User, error) {
-	return r.updateReturningUser(ctx, `
-		UPDATE users
-		SET handle = $2, pds_url = $3, updated_at = NOW()
-		WHERE did = $1
-		RETURNING `+userUpdateReturnColumns, did, handle, pdsURL)
+	return r.updateReturningUser(ctx, did, handle, pdsURL)
 }
 
 // userUpdateReturnColumns is the RETURNING list updateReturningUser scans.
@@ -268,10 +336,44 @@ const userUpdateReturnColumns = `did, handle, pds_url, created_at, updated_at, d
 // updateReturningUser runs a single-row users UPDATE that returns
 // userUpdateReturnColumns. No row is ErrUserNotFound; a users_handle_key
 // violation is ErrHandleAlreadyTaken.
-func (r *postgresUserRepo) updateReturningUser(ctx context.Context, query string, args ...any) (*users.User, error) {
+func (r *postgresUserRepo) updateReturningUser(ctx context.Context, did, handle, endpoint string) (*users.User, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("start identity update: %w", err)
+	}
+	defer tx.Rollback()
+	a, err := lockAccount(ctx, tx, did, false)
+	if err != nil {
+		return nil, err
+	}
+	paired := endpoint != ""
+	if !paired {
+		endpoint = a.endpoint
+	}
+	if err := a.accept(ctx, tx, handle, endpoint, paired, a.HasUser); err != nil {
+		return nil, err
+	}
+	// An event can finish before account creation. It may establish the
+	// pair, but cannot create a user or take another user's handle.
+	if a.observed && !a.HasUser && paired {
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM users WHERE handle=$1)`, handle).Scan(&taken); err != nil {
+			return nil, fmt.Errorf("check account handle: %w", err)
+		}
+		if taken {
+			return nil, users.ErrHandleAlreadyTaken
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit pre-account identity: %w", err)
+		}
+		return nil, nil
+	}
+	query := `UPDATE users SET handle=$2, pds_url=COALESCE(NULLIF($3,''),pds_url),
+	 updated_at=CASE WHEN handle=$2 AND pds_url=$3 THEN updated_at ELSE NOW() END
+	 WHERE did=$1 RETURNING ` + userUpdateReturnColumns
 	user := &users.User{}
 	var displayName, description, avatarCID, bannerCID, origin, originUsername, originURL, originSoftware sql.NullString
-	err := r.db.QueryRowContext(ctx, query, args...).
+	err = tx.QueryRowContext(ctx, query, did, handle, endpoint).
 		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
 			&displayName, &description, &avatarCID, &bannerCID, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource)
 
@@ -284,6 +386,9 @@ func (r *postgresUserRepo) updateReturningUser(ctx context.Context, query string
 			return nil, users.ErrHandleAlreadyTaken
 		}
 		return nil, fmt.Errorf("failed to update handle: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit identity update: %w", err)
 	}
 
 	user.DisplayName = displayName.String
@@ -472,8 +577,9 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	// erasure starts or sees the marker. Profile updates (UpdateProfile) also
 	// take the shared lock before writing users or blob_references, so they
 	// wait for the whole erasure rather than interleave with steps 10a-13.
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock("+ErasureLockKeySQL+")", did); err != nil {
-		return fmt.Errorf("failed to take erasure lock for did=%s: %w", did, err)
+	account, err := lockAccount(ctx, tx, did, true)
+	if err != nil {
+		return err
 	}
 
 	// 0. Record the erasure marker (migration 036).
@@ -498,6 +604,12 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 		ON CONFLICT (did) DO UPDATE SET deleted_at = NOW()
 	`, did); err != nil {
 		return fmt.Errorf("failed to record deletion marker for did=%s: %w", did, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM account_identities WHERE did=$1`, did); err != nil {
+		return fmt.Errorf("erase account evidence: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM account_discoveries WHERE did=$1`, did); err != nil {
+		return fmt.Errorf("erase pending discoveries: %w", err)
 	}
 
 	// Delete in correct order to avoid foreign key violations
@@ -820,7 +932,7 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	if err != nil {
 		return fmt.Errorf("failed to check rows affected for did=%s: %w", did, err)
 	}
-	if rowsAffected == 0 {
+	if rowsAffected == 0 && (account.Version == 0 || account.HasUser) {
 		return users.ErrUserNotFound
 	}
 
@@ -936,6 +1048,17 @@ func queryStringColumn(ctx context.Context, tx *sql.Tx, query, did string) ([]st
 	return values, rows.Err()
 }
 
+// UntouchedProfileSQL is shared by candidate selection and the conditional
+// UPDATE. Before migration 128 even an empty string is evidence of a write;
+// the record-seen and user update timestamps are not.
+const UntouchedProfileSQL = `NOT EXISTS (SELECT FROM profile_applications WHERE did = users.did)
+	AND display_name IS NULL AND description IS NULL AND avatar_cid IS NULL AND banner_cid IS NULL
+	AND origin IS NULL AND origin_username IS NULL AND origin_url IS NULL AND origin_software IS NULL
+	AND NOT EXISTS (SELECT FROM jetstream_record_revs g
+		WHERE record_uri = 'at://' || users.did || '/` + users.ProfileCollection + `/self'
+		AND NOT EXISTS (SELECT FROM account_reinstatements r JOIN profile_progress p USING(did)
+			WHERE r.did = users.did AND (p.completed_rev IN ('', g.rev) OR p.origin_rev >= g.rev OR p.live_after_delete)))`
+
 // UpdateProfile updates a user's profile fields (display name, description, avatar, banner, origin).
 // Nil values in the input mean "don't change this field" - only non-nil values are updated.
 // Empty string values will clear the field in the database.
@@ -947,10 +1070,86 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 		return nil, &users.InvalidDIDError{DID: did, Reason: "must start with 'did:'"}
 	}
 
-	// Build dynamic UPDATE query based on which fields are provided
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("failed to start profile update transaction: %w", err)
+	}
+	defer tx.Rollback()
 	setClauses := []string{"updated_at = NOW()"}
 	args := []interface{}{}
-	argNum := 1
+	// Take the shared erasure lock before either users or blob references.
+	// Origin admission also requires the current pair under the subject lock:
+	// a verified but colliding handle did not become this account's handle.
+	source, before, initializing := users.ProfileInitialization(ctx)
+	condition := ""
+	commit, ordered := users.PendingProfile(ctx)
+	if ordered {
+		project, err := claimProfile(ctx, tx, did, commit)
+		if err != nil {
+			return nil, err
+		}
+		if !project {
+			if err := tx.Commit(); err != nil {
+				return nil, fmt.Errorf("commit profile tombstone: %w", err)
+			}
+			return nil, nil
+		}
+		if commit.Delete {
+			setClauses = append(setClauses, "coves_profile_record_seen_at = NULL")
+		} else {
+			setClauses = append(setClauses, "index_source = 'account'")
+		}
+		if proof, fresh := users.ProfileVerification(ctx); fresh {
+			setClauses = append(setClauses, "handle = $1", "pds_url = $2")
+			args = append(args, proof.Handle, proof.PDSURL)
+		}
+	} else if initializing {
+		// Erasure → subject → DID state → profile condition → user/blobs.
+		// getRecord has no revision to claim. Keep the predicate on UPDATE
+		// so a row lock wait also rechecks a concurrent edit or clear.
+		a, err := lockAccount(ctx, tx, did, false)
+		if err != nil {
+			return nil, err
+		}
+		if !a.observed || a.stale || !a.HasUser || a.endpoint != source {
+			return nil, users.ErrIdentityChanged
+		}
+		// A retained delete can advance the bound while leaving every field empty.
+		progress, err := readProfileProgress(ctx, tx, did)
+		if err != nil {
+			return nil, err
+		}
+		if progress != before {
+			return nil, users.ErrProfileAlreadyApplied
+		}
+		condition = " AND " + UntouchedProfileSQL
+	} else if users.RequiresAccountIdentity(ctx) {
+		a, err := lockAccount(ctx, tx, did, false)
+		if err != nil {
+			return nil, err
+		}
+		if proof, fresh := users.ProfileVerification(ctx); fresh {
+			if !a.observed || !a.HasUser || !users.MatchesAdmission(ctx, did, proof.Handle, proof.PDSURL) {
+				return nil, users.ErrIdentityChanged
+			}
+			if err := a.accept(ctx, tx, proof.Handle, proof.PDSURL, true, true); err != nil {
+				return nil, err
+			}
+			setClauses = append(setClauses, "handle = $1", "pds_url = $2")
+			args = append(args, proof.Handle, proof.PDSURL)
+		} else if !a.Paired || !users.MatchesAdmission(ctx, did, a.Handle, a.endpoint) {
+			if a.observed {
+				return nil, users.ErrIdentityChanged
+			}
+			empty := ""
+			input.Origin, input.OriginUsername, input.OriginURL, input.OriginSoftware = &empty, &empty, &empty, &empty
+		}
+	} else if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared("+ErasureLockKeySQL+")", did); err != nil {
+		return nil, fmt.Errorf("failed to take shared erasure lock for profile update: %w", err)
+	}
+
+	// Build dynamic UPDATE query based on which fields are provided
+	argNum := len(args) + 1
 
 	if input.DisplayName != nil {
 		setClauses = append(setClauses, fmt.Sprintf("display_name = $%d", argNum))
@@ -1004,40 +1203,28 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 	query := fmt.Sprintf(`
 		UPDATE users
 		SET %s
-		WHERE did = $%d
+		WHERE did = $%d%s
 		RETURNING did, handle, pds_url, created_at, updated_at, display_name, description, avatar_cid, banner_cid, origin, origin_username, origin_url, origin_software, index_source`,
-		strings.Join(setClauses, ", "), argNum)
+		strings.Join(setClauses, ", "), argNum, condition)
 
 	user := &users.User{}
 	var displayNameVal, descriptionVal, avatarCIDVal, bannerCIDVal, origin, originUsername, originURL, originSoftware sql.NullString
-
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return nil, fmt.Errorf("failed to start profile update transaction: %w", err)
-	}
-	defer func() {
-		if err := tx.Rollback(); err != nil && err != sql.ErrTxDone {
-			slog.Error("failed to rollback profile update transaction", slog.String("error", err.Error()))
-		}
-	}()
-
-	// Account erasure deletes blob_references before the users row under the
-	// exclusive erasure lock. Taking the shared lock before touching either
-	// keeps a profile write from deadlocking with an erasure in progress, or
-	// committing a reference between its two deletes that would outlive the
-	// account; after an erasure the UPDATE below finds no user.
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared("+ErasureLockKeySQL+")", did); err != nil {
-		return nil, fmt.Errorf("failed to take shared erasure lock for profile update: %w", err)
-	}
 
 	err = tx.QueryRowContext(ctx, query, args...).
 		Scan(&user.DID, &user.Handle, &user.PDSURL, &user.CreatedAt, &user.UpdatedAt,
 			&displayNameVal, &descriptionVal, &avatarCIDVal, &bannerCIDVal, &origin, &originUsername, &originURL, &originSoftware, &user.IndexSource)
 
 	if errors.Is(err, sql.ErrNoRows) {
+		if initializing {
+			return nil, users.ErrProfileAlreadyApplied
+		}
 		return nil, users.ErrUserNotFound
 	}
 	if err != nil {
+		var violation *pq.Error
+		if errors.As(err, &violation) && violation.Constraint == "users_handle_key" {
+			return nil, users.ErrHandleAlreadyTaken
+		}
 		return nil, fmt.Errorf("failed to update profile: %w", err)
 	}
 
@@ -1048,10 +1235,32 @@ func (r *postgresUserRepo) UpdateProfile(ctx context.Context, did string, input 
 	user.Origin, user.OriginUsername, user.OriginURL, user.OriginSoftware =
 		origin.String, originUsername.String, originURL.String, originSoftware.String
 
-	subjectURI := "at://" + did + "/" + users.ProfileCollection + "/self"
-	if err := NewBlobReferenceRepository(r.db).ReplaceSubjectTx(ctx, tx, did, subjectURI,
-		embedblobs.ProfileReferences(user.AvatarCID, user.BannerCID)); err != nil {
-		return nil, fmt.Errorf("failed to replace profile blob references: %w", err)
+	// Serialize application metadata behind the users row. A concurrent
+	// writer's metadata may not have been visible to the UPDATE snapshot,
+	// so a conflicting initialization must still roll the transaction back.
+	if initializing {
+		var applied string
+		err := tx.QueryRowContext(ctx, `INSERT INTO profile_applications(did, source) VALUES ($1, 'backfill')
+			ON CONFLICT (did) DO NOTHING RETURNING did`, did).Scan(&applied)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, users.ErrProfileAlreadyApplied
+		}
+		if err != nil {
+			return nil, fmt.Errorf("record profile initialization: %w", err)
+		}
+	} else if input.DisplayName != nil || input.Description != nil || input.AvatarCID != nil || input.BannerCID != nil ||
+		input.Origin != nil || input.OriginUsername != nil || input.OriginURL != nil || input.OriginSoftware != nil {
+		if err := recordProfileApplication(ctx, tx, did, commit, ordered); err != nil {
+			return nil, err
+		}
+	}
+
+	if !commit.OriginOnly {
+		subjectURI := "at://" + did + "/" + users.ProfileCollection + "/self"
+		if err := NewBlobReferenceRepository(r.db).ReplaceSubjectTx(ctx, tx, did, subjectURI,
+			embedblobs.ProfileReferences(user.AvatarCID, user.BannerCID)); err != nil {
+			return nil, fmt.Errorf("failed to replace profile blob references: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit profile update transaction: %w", err)
@@ -1080,12 +1289,20 @@ func (r *postgresUserRepo) CreateAccountWithTerms(ctx context.Context, user *use
 		return nil, fmt.Errorf("failed to start account create transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	erased, err := erasureGateTx(ctx, tx, user.DID)
+	a, err := lockAccount(ctx, tx, user.DID, false)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check account erasure: %w", err)
+		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+communities.BanSubjectLockKeySQL+`)`, user.DID); err != nil {
-		return nil, fmt.Errorf("failed to lock user DID: %w", err)
+	handle, endpoint := user.Handle, user.PDSURL
+	if a.stale || (!a.observed && a.Version != 0) {
+		if a.Handle == "" || (!a.HasUser && !a.Paired) || users.RequiresAccountIdentity(ctx) {
+			return nil, users.ErrIdentityChanged
+		}
+		handle, endpoint = a.Handle, a.endpoint
+	} else if !a.Erased {
+		if err := a.accept(ctx, tx, handle, endpoint, a.observed, true); err != nil {
+			return nil, err
+		}
 	}
 
 	created := &users.User{}
@@ -1102,7 +1319,7 @@ func (r *postgresUserRepo) CreateAccountWithTerms(ctx context.Context, user *use
 			terms_accepted_at = EXCLUDED.terms_accepted_at,
 			updated_at = NOW()
 		RETURNING did, handle, pds_url, created_at, updated_at, index_source, terms_version, terms_accepted_at`,
-		user.DID, user.Handle, user.PDSURL, termsVersion, acceptedAt.UTC().Truncate(time.Microsecond)).
+		user.DID, handle, endpoint, termsVersion, acceptedAt.UTC().Truncate(time.Microsecond)).
 		Scan(&created.DID, &created.Handle, &created.PDSURL, &created.CreatedAt, &created.UpdatedAt,
 			&created.IndexSource, &storedTermsVersion, &storedAcceptedAt)
 	if err != nil {
@@ -1112,7 +1329,7 @@ func (r *postgresUserRepo) CreateAccountWithTerms(ctx context.Context, user *use
 		}
 		return nil, fmt.Errorf("failed to write account row with terms: %w", err)
 	}
-	if emailVerified && !erased {
+	if emailVerified && !a.Erased {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO user_verifications (did, method, verified_at)
 			VALUES ($1, $2, $3)

@@ -78,10 +78,14 @@ func (r *scriptedRefreshResolver) ResolveDID(context.Context, string) (*identity
 
 func (r *scriptedRefreshResolver) Purge(context.Context, string) error { return nil }
 
-// ResolveDeclaredIdentity is never reached by identity refresh, which verifies
-// through Resolve alone.
+// Document reads do not count as handle verification attempts.
 func (r *scriptedRefreshResolver) ResolveDeclaredIdentity(_ context.Context, did string) (*identity.DeclaredIdentity, error) {
-	return nil, &identity.ErrResolutionFailed{Identifier: did, Reason: "identity refresh does not read declared documents"}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answer == nil {
+		return nil, &identity.ErrNotFound{Identifier: did, Reason: "no scripted document"}
+	}
+	return &identity.DeclaredIdentity{DID: r.answer.DID, DeclaredHandle: r.answer.Handle, PDSURL: r.answer.PDSURL}, nil
 }
 
 // purgeRecordingResolver is the caching resolver; it records every purge so a
@@ -203,6 +207,20 @@ func TestUserConsumer_IdentityRefreshTimeoutIsDebouncedButStillPurgesAndDefers(t
 		"a second identity event within the TTL after a timeout must not reach the network: a handle domain that hangs would otherwise cost the serial user lane 5 seconds per event")
 	assert.Equal(t, 2, fixture.cachingResolver.purgeCount(debouncedUserDID),
 		"the cached DID answer must be purged on every identity event, debounced or not")
+}
+
+func TestEndpointReadAfterInvalidHandle(t *testing.T) {
+	fresh := &boundedDocument{independentDocument: freshBridgeAnswers(), t: t}
+	fresh.identities[debouncedUserDID].Handle = identity.InvalidHandle
+	fixture := newDebouncedUserConsumer(fresh)
+	for _, endpoint := range []string{trustedBridgePDS, untrustedPDS} {
+		fresh.reads = 0
+		fresh.document.PDSURL = endpoint
+		fresh.identities[debouncedUserDID].PDSURL = endpoint
+		require.ErrorIs(t, fixture.consumer.HandleEvent(t.Context(), debounceIdentityEvent()), ErrUnresolvedReference)
+		assert.Positive(t, fresh.reads, "handle.invalid must not suppress the document read for %s", endpoint)
+	}
+	assert.Empty(t, fixture.service.updatedHandles)
 }
 
 func TestUserConsumer_IdentityRefreshFastFailureIsNotDebounced(t *testing.T) {
@@ -445,15 +463,16 @@ func TestUserConsumer_IdentityRefreshTimeoutThroughRealResolverIsDebounced(t *te
 				"the event that actually ran the resolution did real work and must spend its attempt")
 			require.GreaterOrEqual(t, time.Since(started), identityResolveTimeout,
 				"the first event must take the timeout path, not a fast failure")
-			require.Equal(t, int64(1), plc.requests.Load())
+			before := plc.requests.Load()
+			require.Positive(t, before)
 			require.Equal(t, hang.wantHandleRequests, handleDomain.requests.Load())
 
 			fixture.advance(time.Second)
 			err = fixture.consumer.HandleEvent(context.Background(), debounceIdentityEvent())
 			require.ErrorIs(t, err, ErrUnresolvedReference, "a debounced refresh must still be redrivable rather than dropped")
 			assert.ErrorIs(t, err, errRedriveDeferred,
-				"the timeout must be recorded so the next event within the TTL defers without resolving")
-			assert.Equal(t, int64(1), plc.requests.Load(), "a debounced refresh must not reach the PLC directory")
+				"the timeout must defer the handle check within the TTL")
+			assert.Greater(t, plc.requests.Load(), before, "handle backoff must not suppress a fresh PLC read")
 			assert.Equal(t, hang.wantHandleRequests, handleDomain.requests.Load(),
 				"a debounced refresh must not reach the handle domain")
 			assert.Equal(t, 2, fixture.cachingResolver.purgeCount(debouncedUserDID),

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"Coves/internal/atproto/identity"
+	"Coves/internal/core/users"
 )
 
 // identityRefreshFailureDebounceMaxEntries bounds memory: an attacker can mint
@@ -190,15 +192,17 @@ func RefreshIdentityHandle(
 	writeHandle func(context.Context, string) error,
 ) (verifiedHandle string, changed bool, err error) {
 	return refreshIdentity(ctx, did, lock, cachingResolver, uncachedResolver, failureDebounce, readStoredHandle,
-		func(ctx context.Context, handle, _ string) error { return writeHandle(ctx, handle) }, false)
+		func(ctx context.Context, handle, _ string) error { return writeHandle(ctx, handle) }, nil)
 }
+
+type endpointRecorder func(*identity.DeclaredIdentity, bool) error
 
 // RefreshVerifiedIdentity is RefreshIdentityHandle for a row that also stores
 // the PDS URL: writeIdentity receives the verified handle and the PDS URL of
 // the same fresh resolution, and runs on every successful verification, also
 // when the handle is unchanged, so the stored PDS URL can follow the identity.
-// The callback must compare against the stored values itself and skip the
-// write when neither the handle nor the PDS URL changed.
+// Even an unchanged pair advances the account version. recordEndpoint
+// accepts independent DID evidence when verification cannot supply a pair.
 // When the resolution has no PDS URL, it runs only on a handle change and
 // receives an empty pdsURL, which the caller must not store.
 // changed still reports a handle change only, and the stored handle's cached
@@ -211,14 +215,14 @@ func RefreshVerifiedIdentity(
 	failureDebounce *identityRefreshFailureDebounce,
 	readStoredHandle func(context.Context) (string, error),
 	writeIdentity func(ctx context.Context, handle, pdsURL string) error,
+	recordEndpoint endpointRecorder,
 ) (verifiedHandle string, changed bool, err error) {
 	return refreshIdentity(ctx, did, lock, cachingResolver, uncachedResolver, failureDebounce, readStoredHandle,
-		writeIdentity, true)
+		writeIdentity, recordEndpoint)
 }
 
 // refreshIdentity checks the wiring and runs refreshIdentityHandleLocked inside
-// the DID's refresh lock. writeUnchangedHandle selects RefreshVerifiedIdentity's
-// write-on-every-verification behavior.
+// the DID's refresh lock. Only accounts supply a document recorder.
 func refreshIdentity(
 	ctx context.Context,
 	did string,
@@ -227,7 +231,7 @@ func refreshIdentity(
 	failureDebounce *identityRefreshFailureDebounce,
 	readStoredHandle func(context.Context) (string, error),
 	writeIdentity func(ctx context.Context, handle, pdsURL string) error,
-	writeUnchangedHandle bool,
+	recordEndpoint endpointRecorder,
 ) (verifiedHandle string, changed bool, err error) {
 	if lock == nil {
 		return "", false, fmt.Errorf("identity refresh lock is not configured for %s", did)
@@ -244,7 +248,7 @@ func refreshIdentity(
 	err = lock.WithDIDLock(ctx, did, func(ctx context.Context) error {
 		var refreshErr error
 		verifiedHandle, changed, refreshErr = refreshIdentityHandleLocked(ctx, did, cachingResolver, uncachedResolver,
-			failureDebounce, readStoredHandle, writeIdentity, writeUnchangedHandle)
+			failureDebounce, readStoredHandle, writeIdentity, recordEndpoint)
 		return refreshErr
 	})
 	if err != nil {
@@ -266,29 +270,82 @@ func refreshIdentityHandleLocked(
 	failureDebounce *identityRefreshFailureDebounce,
 	readStoredHandle func(context.Context) (string, error),
 	writeIdentity func(ctx context.Context, handle, pdsURL string) error,
-	writeUnchangedHandle bool,
+	recordEndpoint endpointRecorder,
 ) (verifiedHandle string, changed bool, err error) {
 	if err := cachingResolver.Purge(ctx, did); err != nil {
 		return "", false, fmt.Errorf("purge cached DID %s: %w", did, err)
 	}
-	if failureDebounce.recentlyFailed(did) {
-		return "", false, deferRedrive(fmt.Errorf("%w: identity refresh for %s debounced after a recent resolution timeout",
-			ErrUnresolvedReference, did))
+	debounced := failureDebounce.recentlyFailed(did)
+	writeUnchangedHandle := recordEndpoint != nil
+	var storedHandle string
+	if writeUnchangedHandle {
+		storedHandle, err = readStoredHandle(ctx)
+		if err != nil {
+			return "", false, fmt.Errorf("capture account for %s: %w", did, err)
+		}
 	}
-
 	resolveCtx, cancel := context.WithTimeout(ctx, identityResolveTimeout)
 	defer cancel()
-	resolved, resolveErr := uncachedResolver.Resolve(resolveCtx, did)
-	if resolveErr == nil {
-		verifiedHandle, err = identity.VerifiedHandle(resolved, did)
+	var resolved *identity.Identity
+	var first *identity.DeclaredIdentity
+	var resolveErr error
+	if !debounced {
+		if writeUnchangedHandle {
+			resolved, first, resolveErr = identity.VerifyAccount(resolveCtx, uncachedResolver, did)
+		} else {
+			resolved, resolveErr = uncachedResolver.Resolve(resolveCtx, did)
+		}
+		if resolveErr == nil {
+			verifiedHandle, err = identity.VerifiedHandle(resolved, did)
+		}
+	}
+	timedOut := ctx.Err() == nil && errors.Is(resolveCtx.Err(), context.DeadlineExceeded)
+	// Keep the independent document read outside the handle's timeout. A
+	// slow domain cannot prevent a move even during the retry delay.
+	var document *identity.DeclaredIdentity
+	if writeUnchangedHandle {
+		resolver, ok := uncachedResolver.(identity.UncachedResolver)
+		if !ok {
+			return "", false, errors.New("account refresh requires a document resolver")
+		}
+		lookupErr := errors.Join(resolveErr, resolveCtx.Err())
+		docCtx, stop := context.WithTimeout(ctx, identityResolveTimeout)
+		defer stop()
+		var readErr error
+		document, readErr = resolver.ResolveDeclaredIdentity(docCtx, did)
+		if readErr != nil {
+			document = nil
+		}
+		if !debounced && resolveErr == nil && err == nil {
+			if readErr != nil {
+				resolveErr = readErr
+			} else if document != nil && document.PDSURL == "" && resolved.PDSURL == "" {
+				switch {
+				case document.DID != did:
+					err = identity.ErrIdentitySubjectMismatch
+				case !strings.EqualFold(document.DeclaredHandle, verifiedHandle):
+					err = errors.New("account handle changed during verification")
+				}
+			} else {
+				err = users.CheckAccountIdentity(did, document, resolved)
+			}
+		}
+		if (debounced || resolveErr != nil || err != nil) && !errors.Is(readErr, identity.ErrIdentitySubjectMismatch) {
+			fallback, retain := users.EndpointFallback(did, first, document, resolved, lookupErr)
+			if writeErr := recordEndpoint(fallback, retain); writeErr != nil {
+				return "", false, writeErr
+			}
+		}
+	}
+	if debounced {
+		return "", false, deferRedrive(fmt.Errorf("%w: identity refresh for %s debounced after a recent resolution timeout", ErrUnresolvedReference, did))
 	}
 	// Only identityResolveTimeout stalls the lane. A deadline or cancellation
 	// from the caller's own context says nothing about the identity. The check
 	// covers both failures because a hanging handle domain does not fail Resolve:
 	// indigo spends the timeout on the well-known fetch and then reports
 	// handle.invalid with a nil error, which VerifiedHandle rejects.
-	if (resolveErr != nil || err != nil) &&
-		ctx.Err() == nil && errors.Is(resolveCtx.Err(), context.DeadlineExceeded) {
+	if (resolveErr != nil || err != nil) && timedOut {
 		failureDebounce.recordFailure(did)
 	}
 	if resolveErr != nil {
@@ -308,9 +365,11 @@ func refreshIdentityHandleLocked(
 	}
 	failureDebounce.clear(did)
 
-	storedHandle, err := readStoredHandle(ctx)
-	if err != nil {
-		return verifiedHandle, false, fmt.Errorf("read stored handle for %s: %w", did, err)
+	if !writeUnchangedHandle {
+		storedHandle, err = readStoredHandle(ctx)
+		if err != nil {
+			return verifiedHandle, false, fmt.Errorf("read stored handle for %s: %w", did, err)
+		}
 	}
 	handleChanged := storedHandle != verifiedHandle
 	// A resolution with no PDS URL (a DID document without a PDS service
@@ -318,12 +377,17 @@ func refreshIdentityHandleLocked(
 	if !handleChanged && (!writeUnchangedHandle || resolved.PDSURL == "") {
 		return verifiedHandle, false, nil
 	}
-	if handleChanged {
+	if handleChanged && storedHandle != "" {
 		if err := cachingResolver.Purge(ctx, storedHandle); err != nil {
 			return verifiedHandle, false, fmt.Errorf("purge cached handle %s: %w", storedHandle, err)
 		}
 	}
 	if err := writeIdentity(ctx, verifiedHandle, resolved.PDSURL); err != nil {
+		if recordEndpoint != nil && (errors.Is(err, users.ErrHandleAlreadyTaken) || errors.Is(err, ErrVerifiedHandleInvalid)) {
+			if writeErr := recordEndpoint(document, false); writeErr != nil {
+				return verifiedHandle, false, writeErr
+			}
+		}
 		return verifiedHandle, false, fmt.Errorf("update handle for %s: %w", did, err)
 	}
 	return verifiedHandle, handleChanged, nil

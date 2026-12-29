@@ -86,12 +86,10 @@ func main() {
 	// missed, or they genuinely have no profile record (distinguished below by
 	// what their PDS returns).
 	rows, err := db.QueryContext(ctx, `
-		SELECT did, pds_url
-		FROM users
-		WHERE COALESCE(display_name, '') = ''
-		  AND COALESCE(description, '') = ''
-		  AND COALESCE(avatar_cid, '') = ''
-		  AND COALESCE(banner_cid, '') = ''
+		SELECT did, account_identities.pds_url
+		FROM users JOIN account_identities USING (did)
+		WHERE NOT EXISTS (SELECT FROM deleted_accounts WHERE did = users.did)
+		  AND `+postgres.UntouchedProfileSQL+`
 		ORDER BY did
 	`)
 	if err != nil {
@@ -144,7 +142,7 @@ func main() {
 	close(work)
 	wg.Wait()
 
-	log.Printf("Done: %d profiles %s, %d users have no profile record, %d failed (re-run to retry failures)",
+	log.Printf("Done: %d profiles %s, %d absent or no longer eligible, %d failed (re-run to retry failures)",
 		stats.updated.Load(), updatedVerb(*dryRun), stats.noRecord.Load(), stats.failed.Load())
 	if stats.failed.Load() > 0 {
 		os.Exit(1)
@@ -217,7 +215,7 @@ func processUser(
 	fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	input, err := users.FetchProfileRecord(fetchCtx, client, u.pdsURL, u.did)
+	input, err := users.InitializeProfile(fetchCtx, client, userRepo, u.did, u.pdsURL, dryRun)
 	if err != nil {
 		log.Printf("FAIL %s (%s): %v", u.did, u.pdsURL, err)
 		stats.failed.Add(1)
@@ -232,12 +230,6 @@ func processUser(
 		log.Printf("WOULD UPDATE %s: displayName=%v avatar=%v banner=%v description=%v",
 			u.did, input.DisplayName != nil, input.AvatarCID != nil, input.BannerCID != nil, input.Description != nil)
 		stats.updated.Add(1)
-		return
-	}
-
-	if _, err := userRepo.UpdateProfile(fetchCtx, u.did, *input); err != nil {
-		log.Printf("FAIL %s: profile fetched but database update failed: %v", u.did, err)
-		stats.failed.Add(1)
 		return
 	}
 

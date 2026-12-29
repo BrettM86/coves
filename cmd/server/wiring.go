@@ -596,7 +596,7 @@ func (a *application) buildRepositories() {
 		accountRestriction, postgresRepo.WithLocalInstanceDomain(a.cfg.Instance.Domain),
 	}
 	if a.classificationRepo != nil {
-		a.classificationRepo.WithScoreAlertBridgeTrust(a.bridgeTrust.TrustsActor)
+		a.classificationRepo.WithScoreAlertBridgeTrust(a.bridgeTrust.TrustsActor, a.bridgeTrust.TrustsPDS)
 		communityOptions = append(communityOptions, postgresRepo.WithCommunityClassification(a.classificationEvaluation))
 	}
 	a.communityRepo = postgresRepo.NewCommunityRepository(a.db, a.credentialCipher, communityOptions...)
@@ -732,12 +732,20 @@ func (a *application) buildServices(ctx context.Context) error {
 			return posts.NewCommunityRepoFactory(a.communityService, pds.PrivateHostOptions(a.allowPrivateHosts())...)
 		}),
 		moderation.RoleRecordDeleteQueueConfig{})
+	var sessionHandles users.SessionHandleUpdater
+	if a.oauthStore != nil {
+		if store := a.oauthStore.UnwrapPostgresStore(); store != nil {
+			sessionHandles = store
+		}
+	}
 	a.userService = users.NewUserService(
 		a.userRepo,
 		a.identityResolver,
 		a.cfg.PDS.URL,
 		a.buildSignupTickets(),
 		a.cfg.PDS.AdminPassword,
+		users.WithUncachedIdentityResolver(a.uncachedIdentityResolver),
+		users.WithSessionHandleUpdater(sessionHandles),
 		// The backfill dials a PDS URL taken from the indexed user's record —
 		// firehose-discovered users bring that value from another instance — so
 		// the guard stays on in production and the hatch opens only in dev,

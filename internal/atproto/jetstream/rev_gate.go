@@ -41,10 +41,10 @@ import (
 //     row lock for the full duration of apply, so there is no check→write
 //     window for a concurrent feed to interleave in; an apply failure rolls
 //     the claim back un-advanced so retries/redrives replay the event.
-//     Exception: the user consumer's PROFILE path keeps the older
-//     check→write→advance protocol (RevGate.Status before the write,
-//     RevGate.Advance after) because its write is an idempotent last-write-
-//     wins profile update where a brief unguarded window is acceptable.
+//     Profiles instead use pattern 1 in postgres.claimProfile after taking
+//     the account locks. The URI claim, projection, application metadata and
+//     blob changes commit together. A revisionless delivery may initialize
+//     an untouched profile but may not advance or bypass an existing bound.
 //
 // Events with an empty rev bypass the gate, preserving previous behavior.
 // In practice only synthetic test events are rev-less: real Jetstream frames
@@ -176,8 +176,8 @@ func commitRecordURI(did string, commit *CommitEvent) string {
 // RevGate carries the gate's own DB handle for the consumers that write
 // through repository methods and therefore cannot join their writes into one
 // transaction with the gate. applyGated uses it to open the claim transaction
-// held across apply; Status/Advance expose the non-transactional
-// check→write→advance flavor still used by the user consumer's profile path.
+// held across apply; Status/Advance expose the non-transactional checks.
+// The profile owner instead claims the URI on its own account transaction.
 // A nil *RevGate disables gating entirely (tests, deployments consuming a
 // single feed).
 type RevGate struct {

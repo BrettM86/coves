@@ -33,41 +33,76 @@ func TestUserRepo_CreateAccountWithTerms_ExistingRow(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			db := testkit.DB(t)
-			repo := NewUserRepository(db)
-			ctx := context.Background()
+		for _, observation := range []string{"fresh verified", "stale verified", "unverified"} {
+			t.Run(tc.name+"/"+observation, func(t *testing.T) {
+				t.Parallel()
+				db := testkit.DB(t)
+				repo := NewUserRepository(db)
+				ctx := context.Background()
 
-			label := testkit.UniqueIDWithPrefix(t, "terms")
-			did := "did:plc:" + label
-			_, err := repo.Create(ctx, &users.User{
-				DID:         did,
-				Handle:      label + ".test.coves.dev",
-				PDSURL:      "https://old.pds.test",
-				IndexSource: tc.seededSource,
+				label := testkit.UniqueIDWithPrefix(t, "terms")
+				did := "did:plc:" + label
+				seed, err := repo.Create(ctx, &users.User{
+					DID:         did,
+					Handle:      label + ".test.coves.dev",
+					PDSURL:      "https://old.pds.test",
+					IndexSource: tc.seededSource,
+				})
+				require.NoError(t, err, "seeding the existing row")
+
+				newHandle := label + ".coves.social"
+				const newEndpoint = "https://pds.coves.social"
+				wantHandle, wantEndpoint := seed.Handle, seed.PDSURL
+				lookup := ctx
+				if observation != "unverified" {
+					// Match writeAccountWithTerms: capture before the verified result.
+					owner := users.NewUserService(repo, nil, "", nil, "").(interface {
+						CaptureIdentity(context.Context, string) (context.Context, error)
+					})
+					lookup, err = owner.CaptureIdentity(ctx, did)
+					require.NoError(t, err)
+					wantHandle, wantEndpoint = newHandle, newEndpoint
+					if observation == "stale verified" {
+						wantHandle, wantEndpoint = label+".winner.test", "https://winner.pds.test"
+						_, err = repo.UpdateVerifiedIdentity(ctx, did, wantHandle, wantEndpoint)
+						require.NoError(t, err)
+					}
+				}
+				var beforeVersion int64
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT version FROM account_identities WHERE did=$1`, did).Scan(&beforeVersion))
+				accepted, err := repo.CreateAccountWithTerms(lookup, &users.User{
+					DID:    did,
+					Handle: newHandle,
+					PDSURL: newEndpoint,
+				}, "2026-11-14", acceptedAt, false)
+				require.NoError(t, err, "CreateAccountWithTerms over an existing row")
+				assert.Equal(t, wantHandle, accepted.Handle)
+				assert.Equal(t, wantEndpoint, accepted.PDSURL)
+				var handle, endpoint string
+				var paired bool
+				var version int64
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT handle,pds_url,paired,version FROM account_identities WHERE did=$1`, did).Scan(&handle, &endpoint, &paired, &version))
+				assert.Equal(t, wantHandle, handle)
+				assert.Equal(t, wantEndpoint, endpoint)
+				assert.Equal(t, observation != "unverified", paired)
+				if observation == "fresh verified" {
+					assert.NotEqual(t, beforeVersion, version)
+				} else {
+					assert.Equal(t, beforeVersion, version)
+				}
+
+				got, err := repo.GetByDID(ctx, did)
+				require.NoError(t, err)
+				assert.Equal(t, "2026-11-14", got.TermsVersion, "terms_version after CreateAccountWithTerms")
+				if assert.NotNil(t, got.TermsAcceptedAt, "terms_accepted_at after CreateAccountWithTerms") {
+					assert.True(t, got.TermsAcceptedAt.UTC().Truncate(time.Microsecond).Equal(acceptedAt),
+						"terms_accepted_at = %v, want %v", got.TermsAcceptedAt, acceptedAt)
+				}
+				assert.Equal(t, users.IndexSourceAccount, got.IndexSource, "index source after CreateAccountWithTerms")
+				assert.Equal(t, wantHandle, got.Handle, "handle after CreateAccountWithTerms")
+				assert.Equal(t, wantEndpoint, got.PDSURL, "pds_url after CreateAccountWithTerms")
 			})
-			require.NoError(t, err, "seeding the existing row")
-
-			newHandle := label + ".coves.social"
-			_, err = repo.CreateAccountWithTerms(ctx, &users.User{
-				DID:    did,
-				Handle: newHandle,
-				PDSURL: "https://pds.coves.social",
-			}, "2026-11-14", acceptedAt, false)
-			require.NoError(t, err, "CreateAccountWithTerms over an existing row")
-
-			got, err := repo.GetByDID(ctx, did)
-			require.NoError(t, err)
-			assert.Equal(t, "2026-11-14", got.TermsVersion, "terms_version after CreateAccountWithTerms")
-			if assert.NotNil(t, got.TermsAcceptedAt, "terms_accepted_at after CreateAccountWithTerms") {
-				assert.True(t, got.TermsAcceptedAt.UTC().Truncate(time.Microsecond).Equal(acceptedAt),
-					"terms_accepted_at = %v, want %v", got.TermsAcceptedAt, acceptedAt)
-			}
-			assert.Equal(t, users.IndexSourceAccount, got.IndexSource, "index source after CreateAccountWithTerms")
-			assert.Equal(t, newHandle, got.Handle, "handle after CreateAccountWithTerms")
-			assert.Equal(t, "https://pds.coves.social", got.PDSURL, "pds_url after CreateAccountWithTerms")
-		})
+		}
 	}
 }
 

@@ -24,12 +24,18 @@ func newPostV2HydrationFixture(
 	resolved *identity.Identity,
 ) pv2Fixture {
 	t.Helper()
-	f := newPV2Fixture(t, db)
 	resolver := &mockIdentityResolverForUser{identities: map[string]*identity.Identity{
 		pv2Other: resolved,
 	}}
+	return postHydrationWithResolver(t, db, resolver)
+}
+
+func postHydrationWithResolver(t *testing.T, db *sql.DB, resolver identity.UncachedResolver) pv2Fixture {
+	t.Helper()
+	f := newPV2Fixture(t, db)
 	userService := users.NewUserService(
 		postgres.NewUserRepository(db), resolver, bridgedTestNativePDS, nil, "",
+		users.WithUncachedIdentityResolver(resolver),
 	)
 	f.consumer = NewPostEventConsumer(
 		postgres.NewPostRepository(db),
@@ -41,6 +47,39 @@ func newPostV2HydrationFixture(
 		WithPostIdentityResolver(resolver),
 	)
 	return f
+}
+
+func TestPostV2Hydration_ReverseTimeoutDebouncedPerAuthor(t *testing.T) {
+	ctx, db := t.Context(), testkit.DB(t)
+	const other = "did:plc:anotherauthor"
+	_, err := db.ExecContext(ctx, `INSERT INTO account_identities(did,handle,pds_url) VALUES($1,'','https://old.example.com')`, pv2Other)
+	require.NoError(t, err)
+	fresh := &independentDocument{
+		mockIdentityResolverForUser: &mockIdentityResolverForUser{
+			resolveErr: context.DeadlineExceeded,
+			identities: map[string]*identity.Identity{other: {DID: other, Handle: "another.example.com", PDSURL: bridgedTestNativePDS}},
+		},
+		document: identity.DeclaredIdentity{DID: pv2Other, DeclaredHandle: "slow.example.com", PDSURL: "https://old.example.com"},
+	}
+	f := postHydrationWithResolver(t, db, fresh)
+	post := func(did, key string) {
+		t.Helper()
+		require.NoError(t, f.consumer.HandleEvent(ctx, pv2Event(did, "create", key, testkit.TID(), "bafyrei"+key, time.Now().UnixMicro(),
+			pv2Record(pv2Community, "author hydration", "the post still indexes"))))
+		require.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM posts WHERE uri=$1`, pv2URI(did, key)))
+	}
+	post(pv2Other, "slowfirst")
+	require.Equal(t, 1, fresh.calls)
+	fresh.document.PDSURL = "https://moved.example.com"
+	post(pv2Other, "slowsecond")
+	assert.Equal(t, 1, fresh.calls, "the second post must not repeat reverse verification")
+	assert.Zero(t, countRows(t, db, `SELECT count(*) FROM users WHERE did=$1`, pv2Other))
+	assert.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM account_identities WHERE did=$1 AND pds_url='https://moved.example.com' AND handle='' AND NOT paired`, pv2Other))
+
+	fresh.resolveErr = nil
+	fresh.document = identity.DeclaredIdentity{DID: other, DeclaredHandle: "another.example.com", PDSURL: bridgedTestNativePDS}
+	post(other, "anotherfirst")
+	assert.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM users WHERE did=$1 AND handle='another.example.com'`, other))
 }
 
 func TestPostV2Hydration_UnknownAuthor_IndexesResolvedIdentity(t *testing.T) {

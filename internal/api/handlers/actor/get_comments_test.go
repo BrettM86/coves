@@ -69,6 +69,7 @@ func (m *mockCommentService) SearchComments(ctx context.Context, req comments.Se
 
 // mockUserServiceForComments implements users.UserService for testing getComments
 type mockUserServiceForComments struct {
+	users.HydratedAuthorPromoter
 	resolveHandleToDIDFunc func(ctx context.Context, handle string) (string, error)
 	// resolveActorIdentifierToDIDFunc answers ResolveActorIdentifierToDID; when
 	// nil the call falls back to ResolveHandleToDID so handle-only tests keep

@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,73 @@ const (
 // are ~59 chars (CIDv1 base32); anything past this is not a plausible CID.
 const maxBlobCIDLength = 256
 
+type initializationKey struct{}
+
+type initialization struct {
+	source string
+	before ProfileProgress
+}
+
+// ProfileInitialization reports the getRecord source and pre-fetch progress.
+// The repository must also require a matching LookupSnapshot under lock.
+func ProfileInitialization(ctx context.Context) (string, ProfileProgress, bool) {
+	initial, ok := ctx.Value(initializationKey{}).(initialization)
+	return initial.source, initial.before, ok
+}
+
+// InitializeProfile returns the applied (or dry-run) fields, nil on absence or
+// lost eligibility. This is a new lookup after indexing, not a continuation of
+// the discovery that created the account: capture its own version before I/O.
+func InitializeProfile(ctx context.Context, client *http.Client, repo UserRepository, did, source string, dryRun bool) (*UpdateProfileInput, error) {
+	var before AccountSnapshot
+	initial := initialization{source: source}
+	if store, ok := repo.(interface {
+		AccountSnapshot(context.Context, string) (AccountSnapshot, error)
+		ProfileProgress(context.Context, string) (ProfileProgress, error)
+	}); ok {
+		var err error
+		before, err = store.AccountSnapshot(ctx, did)
+		if err != nil {
+			return nil, err
+		}
+		if !before.HasUser || before.Version == 0 {
+			return nil, nil
+		}
+		initial.before, err = store.ProfileProgress(ctx, did)
+		if err != nil {
+			return nil, err
+		}
+	}
+	input, err := FetchProfileRecord(ctx, client, source, did)
+	if err != nil || input == nil {
+		return nil, err
+	}
+	current, err := repo.GetByDID(ctx, did)
+	if errors.Is(err, ErrUserNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current.PDSURL != source || current.DisplayName != "" || current.Description != "" || current.AvatarCID != "" || current.BannerCID != "" {
+		return nil, nil
+	}
+	if dryRun {
+		return input, nil
+	}
+	ctx = context.WithValue(ctx, snapshotKey{}, before)
+	ctx = context.WithValue(ctx, initializationKey{}, initial)
+	if _, err := repo.UpdateProfile(ctx, did, *input); err != nil {
+		if errors.Is(err, ErrIdentityChanged) || errors.Is(err, ErrLifetimeChanged) || errors.Is(err, ErrProfileAlreadyApplied) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("store initial profile: %w", err)
+	}
+	return input, nil
+}
+
+var ErrProfileAlreadyApplied = errors.New("profile already applied")
+
 // FetchProfileRecord fetches a user's social.coves.actor.profile/self record directly
 // from their PDS via com.atproto.repo.getRecord and converts it to an UpdateProfileInput.
 //
@@ -52,6 +120,24 @@ const maxBlobCIDLength = 256
 // has no profile record or the record carries no profile fields — "nothing to apply"
 // is a normal outcome, not an error.
 func FetchProfileRecord(ctx context.Context, client *http.Client, pdsURL, did string) (*UpdateProfileInput, error) {
+	parsed, err := getCurrentProfile(ctx, client, pdsURL, did)
+	if err != nil || parsed == nil {
+		return nil, err
+	}
+	input := parseProfileRecord(parsed.Value)
+	if input.DisplayName == nil && input.Description == nil && input.AvatarCID == nil && input.BannerCID == nil {
+		return nil, nil // record exists but carries nothing we index
+	}
+	return &input, nil
+}
+
+type currentProfile struct {
+	URI   string         `json:"uri"`
+	CID   string         `json:"cid"`
+	Value map[string]any `json:"value"`
+}
+
+func getCurrentProfile(ctx context.Context, client *http.Client, pdsURL, did string) (*currentProfile, error) {
 	if client == nil {
 		return nil, fmt.Errorf("http client is required")
 	}
@@ -100,21 +186,14 @@ func FetchProfileRecord(ctx context.Context, client *http.Client, pdsURL, did st
 		return nil, fmt.Errorf("PDS getRecord returned status %d: %s", resp.StatusCode, strconv.Quote(detail))
 	}
 
-	var parsed struct {
-		Value map[string]interface{} `json:"value"`
-	}
+	var parsed currentProfile
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("failed to parse getRecord response: %w", err)
 	}
 	if parsed.Value == nil {
 		return nil, fmt.Errorf("getRecord response missing record value")
 	}
-
-	input := parseProfileRecord(parsed.Value)
-	if input.DisplayName == nil && input.Description == nil && input.AvatarCID == nil && input.BannerCID == nil {
-		return nil, nil // record exists but carries nothing we index
-	}
-	return &input, nil
+	return &parsed, nil
 }
 
 // parseProfileRecord extracts indexable profile fields from a social.coves.actor.profile

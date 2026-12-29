@@ -1,6 +1,9 @@
 package jetstream
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"log"
 	"time"
 
@@ -100,6 +103,27 @@ func (b *BridgeTrust) TrustsCommunity(handle, pdsURL string) bool {
 // as stored by the indexer. A nil gate trusts nothing.
 func (b *BridgeTrust) TrustsActor(handle, pdsURL string) bool {
 	return b.TrustsPDS(pdsURL) && handleUnderPDSRegistrableDomain(handle, pdsURL)
+}
+
+// A preflight failure must not abort indexing. Before granting a benefit,
+// repeat the check inside the write transaction under the author's subject
+// lock. A subsequent move then has to wait until the record commits.
+func (b *BridgeTrust) pairedActor(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, did string,
+) bool {
+	if b == nil {
+		return false
+	}
+	var handle, endpoint string
+	err := q.QueryRowContext(ctx, `SELECT handle,pds_url FROM account_identities WHERE did=$1 AND paired`, did).Scan(&handle, &endpoint)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("bridge provenance lookup failed: %v", err)
+		}
+		return false
+	}
+	return b.TrustsActor(handle, endpoint)
 }
 
 // normalizePDSHost delegates to bridgedvotes.NormalizeHost, the shared trust and

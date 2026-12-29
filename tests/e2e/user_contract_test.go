@@ -345,17 +345,8 @@ func TestActorProfileIngestion(t *testing.T) {
 // endpoints as a third-party client meets it. It carries NO ingestion marker —
 // markers are for pipeline proofs (§3.4a).
 //
-// The authenticated half — social.coves.actor.updateProfile, which is how the
-// mobile app writes the record this contract's sibling writes directly — is
-// proven at T1. When this was written T2 could not sign in;
-// testkit.AppView.SignIn (§3.4b) now makes a signed-in contract possible, and
-// it is not yet written. That half lives in
-// internal/api/handlers/user/update_profile_test.go, which asserts (among the
-// size caps and MIME allowlist) that the record handed to the PDS embeds the
-// uploaded blob ref in the shape the consumer above parses. What this adds is
-// the part no handler test can see: that the shipped binary really routes these
-// NSIDs, really guards the write one, and really serves an indexed profile back
-// by every identifier a client holds.
+// TestProfileWriteThroughContract covers signed-in updateProfile edits.
+// Here a third-party client replaces the entire record directly on the PDS.
 func TestActorProfileAPIContract(t *testing.T) {
 	p := newPipeline(t)
 	account := p.IndexedAccount(t, "ua")
@@ -419,40 +410,23 @@ func TestActorProfileAPIContract(t *testing.T) {
 		require.True(t, testkit.IsStatus(err, http.StatusNotFound))
 	})
 
-	t.Run("a profile write that omits a field leaves it alone", func(t *testing.T) {
-		// PINS A DESIGN CHOICE THAT IS NOT OBVIOUS AND IS EASY TO GET WRONG.
-		//
-		// handleProfileUpdate builds users.UpdateProfileInput from whichever keys
-		// the record HAPPENS to carry: an absent displayName leaves the pointer
-		// nil, and a nil pointer means "do not touch" rather than "clear". So a
-		// record is not a snapshot of the profile — writing {description: "x"}
-		// to rkey self does not remove the display name, even though the record
-		// in the repo no longer has one.
-		//
-		// That makes the AppView's view and the PDS record disagree, which is
-		// worth knowing about rather than discovering. It is the correct choice
-		// for the AppView's own client (updateProfile always sends the full set)
-		// and the surprising one for a third-party client doing a partial
-		// putRecord. Clearing a field requires writing it EMPTY, which is
-		// exactly what handleProfileDelete does and what the ingestion
-		// contract's delete step observes.
+	t.Run("a direct putRecord clears an omitted display name", func(t *testing.T) {
+		standing := account.GetRecord(t, profileCollection, "self")
+		require.Equal(t, displayName, standing.Value["displayName"])
 		onlyDescription := "description only " + testkit.UniqueID(t)
 		account.PutRecord(t, profileCollection, "self", map[string]any{
 			"$type": profileCollection, "description": onlyDescription,
 		})
-		p.Await(t, "the field-omitting update to be indexed", func() (bool, error) {
-			view, err := p.Profile(context.Background(), account.DID)
-			if err != nil {
-				return false, err
-			}
-			return view.Description == onlyDescription, nil
-		})
+		replacement := account.GetRecord(t, profileCollection, "self")
+		require.Equal(t, onlyDescription, replacement.Value["description"])
+		require.NotContains(t, replacement.Value, "displayName")
 
-		view, err := p.Profile(ctx, account.DID)
-		require.NoError(t, err)
-		require.Equal(t, displayName, view.DisplayName,
-			"a profile record with no displayName cleared the stored one: the consumer now treats "+
-				"a record as a full snapshot, which silently erases fields for any client that "+
-				"writes partial records")
+		var indexed ProfileView
+		p.Await(t, "the replacement description to be indexed", func() (bool, error) {
+			var err error
+			indexed, err = p.Profile(t.Context(), account.DID)
+			return indexed.Description == onlyDescription, err
+		})
+		require.Empty(t, indexed.DisplayName, "the index retained a name absent from the replacement record")
 	})
 }

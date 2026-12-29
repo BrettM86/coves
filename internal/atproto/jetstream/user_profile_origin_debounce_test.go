@@ -10,10 +10,76 @@ import (
 	"time"
 
 	"Coves/internal/atproto/identity"
+	"Coves/internal/core/users"
+	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type backoffDocument struct {
+	independentDocument
+	bounded bool
+	cancel  context.CancelFunc
+}
+
+func (r *backoffDocument) ResolveDeclaredIdentity(ctx context.Context, did string) (*identity.DeclaredIdentity, error) {
+	deadline, ok := ctx.Deadline()
+	r.bounded = ok && time.Until(deadline) <= identityResolveTimeout
+	if r.cancel != nil {
+		r.cancel()
+		return nil, ctx.Err()
+	}
+	return r.independentDocument.ResolveDeclaredIdentity(ctx, did)
+}
+
+func TestOrderedProfileHandleBackoff(t *testing.T) {
+	for _, scenario := range []string{"promotion", "origin", "caller cancellation", "ignored key"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// A projected legacy user is known even without an owner version.
+			repo := &promotionProjection{}
+			repo.user = users.User{DID: debouncedUserDID, Handle: bridgedHandle, PDSURL: trustedBridgePDS, IndexSource: users.IndexSourceAccount}
+			fresh := &backoffDocument{independentDocument: freshBridgeAnswers()}
+			fresh.document.PDSURL = "https://second.tdpl.io"
+			event := originProfileEvent("update")
+			event.Commit.Rev = testkit.TID()
+			switch scenario {
+			case "promotion":
+				repo.user.IndexSource = users.IndexSourceAuthorHydration
+				event.Commit.Record = map[string]any{"displayName": "plain"}
+			case "caller cancellation":
+				fresh.cancel = cancel
+			case "ignored key":
+				event.Commit.RKey = "other"
+			}
+			cached := freshBridgeAnswers().mockIdentityResolverForUser
+			service := users.NewUserService(repo, cached, "", nil, "", users.WithUncachedIdentityResolver(fresh))
+			feed := NewUserEventConsumer(service, cached, WithUserRevGate(NewRevGate(nil)), WithUserUncachedIdentityResolver(fresh), WithUserBridgeTrust(NewBridgeTrust([]string{trustedBridgePDS})))
+			feed.identityRefreshFailures.recordFailure(event.Did)
+			err := feed.HandleEvent(ctx, event)
+			assert.Zero(t, fresh.calls, "reverse verification must wait")
+			assert.Zero(t, cached.calls)
+			assert.Empty(t, repo.user.DisplayName)
+			if scenario == "ignored key" {
+				require.NoError(t, err)
+				assert.False(t, fresh.bounded)
+				assert.Zero(t, repo.version)
+				return
+			}
+			require.True(t, fresh.bounded, "known profile needs a bounded uncached document read")
+			if scenario == "caller cancellation" {
+				require.ErrorIs(t, err, context.Canceled)
+				assert.Zero(t, repo.version)
+				return
+			}
+			require.ErrorIs(t, err, ErrUnresolvedReference)
+			require.ErrorIs(t, err, errRedriveDeferred)
+			assert.Equal(t, "https://second.tdpl.io", repo.user.PDSURL)
+		})
+	}
+}
 
 func originProfileEvent(operation string) *JetstreamEvent {
 	return &JetstreamEvent{
@@ -30,7 +96,7 @@ func originProfileEvent(operation string) *JetstreamEvent {
 }
 
 // TestUserConsumer_ProfileOriginTimeoutIsDebouncedAndDeferred drives a profile
-// carrying origin fields through identity.NewUncachedResolver against local
+// with or without origin fields through identity.NewUncachedResolver against local
 // servers whose handle domain hangs. Any account can assert origin fields, so
 // each such event forces a fresh resolution; without the debounce shared with
 // identity refresh, every event and every redrive would cost the serial user
@@ -43,19 +109,30 @@ func TestUserConsumer_ProfileOriginTimeoutIsDebouncedAndDeferred(t *testing.T) {
 	// The handle sits under the bridge PDS host's registrable domain, so the
 	// identity passes the document checks and reaches handle verification.
 	const bridgePDS = "https://pds.originhang.test"
+	const failureTTL = time.Minute
 	deliveries := []struct {
 		name      string
 		known     bool
+		plain     bool
 		operation string
 	}{
 		{name: "known bridged user", known: true, operation: "update"},
 		{name: "unknown identity discovery", known: false, operation: "create"},
+		{name: "discovery without origin", plain: true, operation: "create"},
 	}
 	for _, delivery := range deliveries {
 		t.Run(delivery.name, func(t *testing.T) {
 			t.Parallel()
 
-			handleDomain := newHangableServer(t, true, nil)
+			recovered := make(chan struct{})
+			handleDomain := newHangableServer(t, false, func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				case <-recovered:
+					_, _ = fmt.Fprint(w, debouncedUserDID)
+				}
+			})
 			plc := newHangableServer(t, false, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/"+debouncedUserDID {
 					w.WriteHeader(http.StatusNotFound)
@@ -71,6 +148,7 @@ func TestUserConsumer_ProfileOriginTimeoutIsDebouncedAndDeferred(t *testing.T) {
 			}))
 			config.PLCURL = plc.server.URL
 			fixture := newDebouncedUserConsumer(identity.NewUncachedResolver(config),
+				WithUserIdentityRefreshFailureTTL(failureTTL),
 				WithUserBridgeTrust(NewBridgeTrust([]string{bridgePDS})))
 			if delivery.known {
 				fixture.service.users[debouncedUserDID].PDSURL = bridgePDS
@@ -78,9 +156,13 @@ func TestUserConsumer_ProfileOriginTimeoutIsDebouncedAndDeferred(t *testing.T) {
 				delete(fixture.service.users, debouncedUserDID)
 			}
 
+			event := originProfileEvent(delivery.operation)
+			if delivery.plain {
+				event.Commit.Record = map[string]any{"displayName": "Bridge Name"}
+			}
 			started := time.Now()
-			err := fixture.consumer.HandleEvent(context.Background(), originProfileEvent(delivery.operation))
-			require.ErrorIs(t, err, ErrUnresolvedReference, "a timed-out fresh resolution on a trusted host must be redrivable")
+			err := fixture.consumer.HandleEvent(context.Background(), event)
+			assert.ErrorIs(t, err, ErrUnresolvedReference, "a timed-out fresh resolution on a trusted host must be redrivable")
 			require.NotErrorIs(t, err, errRedriveDeferred,
 				"the event that actually ran the resolution did real work and must spend its attempt")
 			require.GreaterOrEqual(t, time.Since(started), identityResolveTimeout,
@@ -90,7 +172,7 @@ func TestUserConsumer_ProfileOriginTimeoutIsDebouncedAndDeferred(t *testing.T) {
 			require.Equal(t, int64(1), handleDomain.requests.Load())
 
 			fixture.advance(time.Second)
-			err = fixture.consumer.HandleEvent(context.Background(), originProfileEvent(delivery.operation))
+			err = fixture.consumer.HandleEvent(context.Background(), event)
 			require.ErrorIs(t, err, ErrUnresolvedReference, "a debounced profile must still be redrivable rather than dropped")
 			assert.ErrorIs(t, err, errRedriveDeferred,
 				"the timeout must be recorded so the next event within the TTL defers without resolving")
@@ -99,6 +181,17 @@ func TestUserConsumer_ProfileOriginTimeoutIsDebouncedAndDeferred(t *testing.T) {
 			assert.Empty(t, fixture.service.updatedCalls, "no profile write may happen without a verified resolution")
 			if !delivery.known {
 				assert.NotContains(t, fixture.service.users, debouncedUserDID, "an unverified identity must not be discovered")
+			}
+			close(recovered)
+			fixture.advance(failureTTL)
+			require.NoError(t, fixture.consumer.HandleEvent(t.Context(), event))
+			row := fixture.service.users[debouncedUserDID]
+			require.NotNil(t, row)
+			assert.Equal(t, "Bridge Name", row.DisplayName)
+			if delivery.plain {
+				assert.Equal(t, handle, row.Handle)
+				assert.Equal(t, bridgePDS, row.PDSURL)
+				assert.Empty(t, row.Origin)
 			}
 		})
 	}

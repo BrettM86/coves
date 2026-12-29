@@ -116,11 +116,13 @@ func (r *barrierIdentityResolver) ResolveDeclaredIdentity(_ context.Context, did
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	script := r.scripts[did]
-	if len(script) == 0 {
+	if len(script) == 0 || r.calls[did] == 0 {
 		return nil, &identity.ErrNotFound{Identifier: did, Reason: "no scripted document"}
 	}
+	// Refresh verifies first. Read that step's document without advancing the script.
+	step := script[min(r.calls[did]-1, len(script)-1)]
 	return &identity.DeclaredIdentity{
-		DID: did, DeclaredHandle: script[len(script)-1].handle, PDSURL: testkit.Endpoints().PDS.BaseURL,
+		DID: did, DeclaredHandle: step.handle, PDSURL: testkit.Endpoints().PDS.BaseURL,
 	}, nil
 }
 

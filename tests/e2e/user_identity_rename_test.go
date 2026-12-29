@@ -11,40 +11,59 @@ import (
 	"Coves/tests/testkit"
 )
 
-// TestUserIdentityRenameThroughPipeline exercises the shipped user consumer,
-// local PLC and local handle verification after an indexed PDS account renames.
+// Reassign an abandoned handle, then edit its former owner's profile. Both
+// handle and DID queries must follow the two repositories independently.
 func TestUserIdentityRenameThroughPipeline(t *testing.T) {
 	p := newPipeline(t)
-	account := p.IndexedAccount(t, "idrename")
-	oldHandle := account.Handle
-	newHandle := p.PDS.Endpoint.Handle(testkit.UniqueIDWithPrefix(t, "idrenamed"))
-
-	ctx, cancel := context.WithTimeout(context.Background(), contractBudget)
-	defer cancel()
-	before, err := p.Profile(ctx, oldHandle)
-	if err != nil || before.DID != account.DID {
-		t.Fatalf("getProfile by original handle before rename = %+v, %v; want indexed DID %s", before, err, account.DID)
+	a, b := p.IndexedAccount(t, "idrename"), p.IndexedAccount(t, "idreuse")
+	first := ProfileView{DID: a.DID, Handle: a.Handle, DisplayName: "First owner", Description: "First repository"}
+	second := ProfileView{DID: b.DID, Handle: b.Handle, DisplayName: "Second owner", Description: "Second repository"}
+	write := func(account *testkit.Account, view ProfileView) {
+		t.Helper()
+		account.PutRecord(t, profileCollection, "self", map[string]any{
+			"$type": profileCollection, "displayName": view.DisplayName, "description": view.Description,
+		})
 	}
-	if err := account.XRPC().Procedure(ctx, "com.atproto.identity.updateHandle",
-		map[string]string{"handle": newHandle}, nil); err != nil {
-		t.Fatalf("rename indexed account on the PDS: %v", err)
+	await := func(want ProfileView) {
+		t.Helper()
+		for _, actor := range []string{want.DID, want.Handle} {
+			p.Await(t, fmt.Sprintf("getProfile(%s) = %+v", actor, want), func() (bool, error) {
+				view, err := p.Profile(t.Context(), actor)
+				if err != nil {
+					return testkit.PendingIfNotFound(err)
+				}
+				return view == want, nil
+			})
+		}
 	}
-
-	p.Await(t, fmt.Sprintf("getProfile by DID to return the renamed handle %s", newHandle), func() (bool, error) {
-		view, err := p.Profile(context.Background(), account.DID)
-		if err != nil {
+	rename := func(account *testkit.Account, want ProfileView) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), contractBudget)
+		defer cancel()
+		if err := account.XRPC().Procedure(ctx, "com.atproto.identity.updateHandle", map[string]string{"handle": want.Handle}, nil); err != nil {
+			t.Fatalf("rename %s on the PDS: %v", account.DID, err)
+		}
+		await(want)
+		p.Await(t, fmt.Sprintf("getProfile(%s) to return 404", account.Handle), func() (bool, error) {
+			_, err := p.Profile(t.Context(), account.Handle)
+			if testkit.IsStatus(err, http.StatusNotFound) {
+				return true, nil
+			}
 			return false, err
-		}
-		return view.DID == account.DID && view.Handle == newHandle, nil
-	})
-	p.Await(t, fmt.Sprintf("getProfile by abandoned handle %s to return 404", oldHandle), func() (bool, error) {
-		_, err := p.Profile(context.Background(), oldHandle)
-		if err == nil {
-			return false, nil
-		}
-		if testkit.IsStatus(err, http.StatusNotFound) {
-			return true, nil
-		}
-		return false, err
-	})
+		})
+	}
+	write(a, first)
+	write(b, second)
+	await(first)
+	await(second)
+	first.Handle = p.PDS.Endpoint.Handle(testkit.UniqueIDWithPrefix(t, "idrenamed"))
+	rename(a, first)
+	second.Handle = a.Handle
+	rename(b, second)
+	await(first)
+
+	first.DisplayName, first.Description = "First edited", "After handle reuse"
+	write(a, first)
+	await(first)
+	await(second)
 }

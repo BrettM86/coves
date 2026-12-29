@@ -16,6 +16,8 @@ import (
 	"Coves/internal/core/accountstatus"
 	"Coves/internal/core/userblocks"
 	"Coves/internal/core/users"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
 // CovesProfileCollection is the atProto collection for Coves user profiles.
@@ -199,11 +201,26 @@ func (c *UserEventConsumer) handleIdentityEvent(ctx context.Context, event *Jets
 
 	// Only filters unknown DIDs. The handle compared against is read again
 	// inside the refresh lock, since another refresh may change it meanwhile.
-	if _, err := c.userService.GetUserByDID(ctx, did); err != nil {
+	if owner, ok := c.userService.(accountOwner); ok {
+		lookup, err := owner.CaptureIdentity(ctx, did)
+		if err != nil {
+			return fmt.Errorf("check account identity: %w", err)
+		}
+		if snapshot, ok := users.LookupSnapshot(lookup); ok && snapshot.Version == 0 && snapshot.Claim == 0 && !snapshot.HasUser {
+			return nil
+		}
+	} else if _, err := c.userService.GetUserByDID(ctx, did); err != nil {
 		if errors.Is(err, users.ErrUserNotFound) {
 			return nil
 		}
 		return fmt.Errorf("failed to check if user exists: %w", err)
+	}
+	erased, err := c.userService.IsAccountDeleted(ctx, did)
+	if err != nil {
+		return fmt.Errorf("check erasure before identity refresh: %w", err)
+	}
+	if erased {
+		return nil
 	}
 
 	refresh, err := c.RefreshUserHandle(ctx, did)
@@ -218,12 +235,18 @@ func (c *UserEventConsumer) handleIdentityEvent(ctx context.Context, event *Jets
 	return nil
 }
 
+type accountOwner interface {
+	CaptureIdentity(context.Context, string) (context.Context, error)
+	BeginDiscovery(context.Context, string) (context.Context, func(), error)
+	RecordEndpoint(context.Context, *identity.DeclaredIdentity, bool) error
+}
+
 // RefreshUserHandle runs the locked handle refresh an identity event runs for
 // an indexed user: RefreshVerifiedIdentity with the stored handle re-read
 // inside the lock and the verified handle and PDS URL written together through
 // the user service when either differs from the stored row (a resolution with
 // no PDS URL writes only a changed handle and keeps the stored PDS URL; a
-// refresh matching the stored row writes nothing, so updated_at and the
+// refresh matching the stored row advances only the version and proof, so updated_at and the
 // profile recency guard are untouched), then, on a handle change, the new
 // handle carried into the user's OAuth sessions. A failed session update is
 // logged and does not fail the refresh. The error chain keeps its cause:
@@ -234,9 +257,27 @@ func (c *UserEventConsumer) handleIdentityEvent(ctx context.Context, event *Jets
 func (c *UserEventConsumer) RefreshUserHandle(ctx context.Context, did string) (IdentityHandleRefresh, error) {
 	var refresh IdentityHandleRefresh
 	var storedPDSURL string
+	var lookup context.Context
+	owner, _ := c.userService.(accountOwner)
 	verifiedHandle, changed, err := RefreshVerifiedIdentity(ctx, did, c.identityRefreshLock,
 		c.identityResolver, c.uncachedIdentityResolver, c.identityRefreshFailures,
 		func(ctx context.Context) (string, error) {
+			if owner != nil {
+				var err error
+				lookup, err = owner.CaptureIdentity(ctx, did)
+				if err != nil {
+					return "", err
+				}
+				if before, ok := users.LookupSnapshot(lookup); ok {
+					if before.Version == 0 && before.Claim == 0 && !before.HasUser {
+						return "", fmt.Errorf("%w: discovery ended", ErrUnresolvedReference)
+					}
+					if before.Version != 0 || !before.HasUser {
+						refresh.StoredHandle = before.Handle
+						return before.Handle, nil
+					}
+				}
+			}
 			user, readErr := c.userService.GetUserByDID(ctx, did)
 			if readErr != nil {
 				return "", fmt.Errorf("failed to read stored user: %w", readErr)
@@ -246,11 +287,16 @@ func (c *UserEventConsumer) RefreshUserHandle(ctx context.Context, did string) (
 			return user.Handle, nil
 		},
 		func(ctx context.Context, handle, pdsURL string) error {
-			if handle == refresh.StoredHandle && pdsURL == storedPDSURL {
+			if lookup != nil {
+				ctx = lookup
+			} else if handle == refresh.StoredHandle && pdsURL == storedPDSURL {
 				return nil
 			}
 			var updateErr error
 			if pdsURL == "" {
+				if before, ok := users.LookupSnapshot(ctx); ok && !before.HasUser {
+					return fmt.Errorf("%w: no endpoint for pending account", ErrUnresolvedReference)
+				}
 				// No PDS URL in the resolution: keep the stored one.
 				_, updateErr = c.userService.UpdateHandle(ctx, did, handle)
 			} else {
@@ -262,10 +308,17 @@ func (c *UserEventConsumer) RefreshUserHandle(ctx context.Context, did string) (
 				case errors.As(updateErr, &invalidHandle):
 					return markRefreshError(fmt.Errorf("%w: failed to update handle: %w", ErrPermanentEvent, updateErr),
 						ErrVerifiedHandleInvalid)
-				case errors.Is(updateErr, users.ErrHandleAlreadyTaken):
+				case errors.Is(updateErr, users.ErrHandleAlreadyTaken), errors.Is(updateErr, users.ErrIdentityChanged), errors.Is(updateErr, users.ErrLifetimeChanged):
 					return fmt.Errorf("%w: failed to update handle: %w", ErrUnresolvedReference, updateErr)
 				}
 				return updateErr
+			}
+			return nil
+		}, func(document *identity.DeclaredIdentity, transient bool) error {
+			if owner != nil && lookup != nil {
+				if err := owner.RecordEndpoint(lookup, document, transient); err != nil {
+					return endpointWriteError(err)
+				}
 			}
 			return nil
 		})
@@ -337,52 +390,98 @@ func (c *UserEventConsumer) handleCommitEvent(ctx context.Context, event *Jetstr
 // virtual bridge users enter the AppView without opening the door to indexing every
 // profile on the network.
 func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *JetstreamEvent) error {
-	// Profile handling requires userService
-	if c.userService == nil {
+	commit := event.Commit
+	if c.userService == nil || commit.Collection != CovesProfileCollection || commit.RKey != "self" {
 		return nil
 	}
+	if commit.Operation != "delete" && ((commit.Operation != "create" && commit.Operation != "update") || commit.Record == nil) {
+		return nil
+	}
+	if _, fenced := c.userService.(accountOwner); fenced || c.revGate != nil {
+		if err := requireDIDShaped("profile DID", event.Did); err != nil {
+			return err
+		}
+		if _, err := syntax.ParseTID(commit.Rev); commit.Rev != "" && err != nil {
+			return fmt.Errorf("%w: invalid profile revision: %w", ErrPermanentEvent, err)
+		}
+	}
+	if owner, ok := c.userService.(profileOwner); ok && c.revGate != nil {
+		err := c.applyOrderedProfile(ctx, owner, event)
+		switch {
+		case errors.Is(err, ErrUnresolvedReference) && !errors.Is(err, users.ErrProfileAlreadyApplied):
+			return err
+		case errors.Is(err, users.ErrLifetimeChanged) && commit.Operation == "delete" && commit.Rev != "":
+			// Erasure invalidates payloads and lookups, not revision bounds.
+			return fmt.Errorf("%w: retry profile delete: %w", ErrUnresolvedReference, err)
+		case errors.Is(err, users.ErrLifetimeChanged), errors.Is(err, users.ErrProfileAlreadyApplied):
+			return nil
+		case errors.Is(err, users.ErrIdentityChanged):
+			return fmt.Errorf("%w: retry ordered profile: %w", ErrUnresolvedReference, err)
+		default:
+			return err
+		}
+	}
 
+	// Unfenced services do not provide an atomic profile writer.
 	// Only process users who exist in our database, except trusted bridge
 	// profiles whose first event is the profile itself.
 	var discoveredIdentity *identity.Identity
 	existingUser, err := c.userService.GetUserByDID(ctx, event.Did)
+	resolveDeadline := time.Now().Add(identityResolveTimeout)
 	if err != nil {
 		if errors.Is(err, users.ErrUserNotFound) {
 			existingUser = nil // freshly discovered identity: recency guard below must not apply
 			if event.Commit.Operation != "create" && event.Commit.Operation != "update" {
 				return nil
 			}
+			if owner, ok := c.userService.(accountOwner); ok {
+				var release func()
+				ctx, release, err = owner.BeginDiscovery(ctx, event.Did)
+				if errors.Is(err, users.ErrLifetimeChanged) {
+					return nil
+				}
+				if err != nil {
+					return fmt.Errorf("capture profile discovery identity: %w", err)
+				}
+				defer release()
+			}
 			_, carriesOrigin := userProfileOriginFromRecord(event.Commit.Record)
 			var resolved *identity.Identity
 			var resolveErr error
-			if carriesOrigin {
-				resolved, resolveErr = c.resolveFreshUserProfileIdentity(ctx, event.Did)
-				if errors.Is(resolveErr, errProfileOriginNotAdmitted) {
+			if carriesOrigin || c.uncachedIdentityResolver != nil {
+				resolved, resolveErr = c.resolveFreshUserProfileIdentity(ctx, event.Did, resolveDeadline)
+				if errors.Is(resolveErr, errProfileOriginNotAdmitted) || (!carriesOrigin && errors.Is(resolveErr, identity.ErrHandleUnverified)) {
 					return nil
 				}
-			} else {
-				if c.identityResolver == nil {
-					return nil
-				}
-				resolveCtx, cancel := context.WithTimeout(ctx, identityResolveTimeout)
-				defer cancel()
-				resolved, resolveErr = c.identityResolver.Resolve(resolveCtx, event.Did)
-			}
-			if resolveErr != nil {
-				if carriesOrigin {
+				if resolveErr != nil {
 					return resolveErr
 				}
-				return fmt.Errorf("%w: failed to resolve unknown profile identity %s: %w", ErrUnresolvedReference, event.Did, resolveErr)
+			} else {
+				resolver, ok := c.identityResolver.(identity.UncachedResolver)
+				if !ok {
+					return nil
+				}
+				resolveCtx, cancel := context.WithDeadline(ctx, resolveDeadline)
+				defer cancel()
+				resolved, resolveErr = resolver.Resolve(resolveCtx, event.Did)
+				if resolveErr != nil {
+					return fmt.Errorf("%w: failed to resolve unknown profile identity %s: %w", ErrUnresolvedReference, event.Did, resolveErr)
+				}
+				if resolved == nil || resolved.DID != event.Did || !c.bridgeTrust.TrustsActor(resolved.Handle, resolved.PDSURL) {
+					return nil
+				}
+				declared, err := resolver.ResolveDeclaredIdentity(resolveCtx, event.Did)
+				if err != nil {
+					return classifyFreshProfileResolveError(event.Did, "read profile identity document", err)
+				}
+				if err := users.CheckAccountIdentity(event.Did, declared, resolved); err != nil {
+					return fmt.Errorf("%w: check profile identity: %w", ErrUnresolvedReference, err)
+				}
 			}
-			// Only a verified handle under the trusted bridge's domain proves
-			// bridge provenance; the resolved PDS URL alone is self-asserted.
-			// Every rejection is a policy outcome and writes no dead letter.
-			verifiedHandle, verifyErr := identity.VerifiedHandle(resolved, event.Did)
-			if verifyErr != nil || !c.bridgeTrust.TrustsActor(verifiedHandle, resolved.PDSURL) {
-				return nil
-			}
-			if indexErr := c.userService.IndexUser(ctx, event.Did, verifiedHandle, resolved.PDSURL); indexErr != nil {
-				return fmt.Errorf("failed to index trusted bridge profile identity %s: %w", event.Did, indexErr)
+			indexCtx, cancel := context.WithDeadline(users.RequireAccountIdentity(ctx, resolved), resolveDeadline)
+			defer cancel()
+			if indexErr := c.userService.IndexUser(indexCtx, event.Did, resolved.Handle, resolved.PDSURL); indexErr != nil {
+				return c.profileIndexError(ctx, indexCtx, event.Did, indexErr)
 			}
 			discoveredIdentity = resolved
 		} else {
@@ -397,9 +496,21 @@ func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *Jets
 	// recency guard; freshness only governs the profile fields below.
 	if existingUser != nil && existingUser.IndexSource == users.IndexSourceAuthorHydration &&
 		(event.Commit.Operation == "create" || event.Commit.Operation == "update") {
-		if indexErr := c.userService.IndexUser(ctx, existingUser.DID, existingUser.Handle, existingUser.PDSURL); indexErr != nil {
-			return fmt.Errorf("failed to promote hydrated author %s to an account: %w", event.Did, indexErr)
+		if c.identityRefreshFailures.recentlyFailed(event.Did) {
+			return deferRedrive(fmt.Errorf("%w: author promotion debounced for %s", ErrUnresolvedReference, event.Did))
 		}
+		indexCtx, cancel := context.WithDeadline(ctx, resolveDeadline)
+		defer cancel()
+		promoted, indexErr := c.userService.PromoteHydratedAuthor(indexCtx, event.Did)
+		if indexErr != nil {
+			return c.profileIndexError(ctx, indexCtx, event.Did, indexErr)
+		}
+		if promoted == nil {
+			return nil // erased
+		}
+		// Use the accepted endpoint for origin admission but retain the
+		// pre-promotion timestamp for the recency check.
+		existingUser.PDSURL = promoted.PDSURL
 	}
 
 	// REV GATE: the exact cross-feed ordering guard. rev is the repo's own
@@ -455,7 +566,7 @@ func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *Jets
 		} else if discoveredIdentity != nil {
 			storedPDSURL = discoveredIdentity.PDSURL
 		}
-		opErr = c.handleProfileUpdate(ctx, event.Did, event.Commit, storedPDSURL, discoveredIdentity)
+		opErr = c.handleProfileUpdate(ctx, event.Did, event.Commit, storedPDSURL, discoveredIdentity, resolveDeadline, false)
 	case "delete":
 		opErr = c.handleProfileDelete(ctx, event.Did)
 	default:
@@ -467,10 +578,33 @@ func (c *UserEventConsumer) handleProfileCommit(ctx context.Context, event *Jets
 	return c.revGate.Advance(ctx, uri, event.Commit.Rev)
 }
 
+func endpointWriteError(err error) error {
+	if errors.Is(err, users.ErrIdentityChanged) || errors.Is(err, users.ErrLifetimeChanged) || errors.Is(err, users.ErrHandleAlreadyTaken) {
+		return fmt.Errorf("%w: record account endpoint: %w", ErrUnresolvedReference, err)
+	}
+	return fmt.Errorf("record account endpoint: %w", err)
+}
+
+func (c *UserEventConsumer) profileIndexError(ctx, indexCtx context.Context, did string, err error) error {
+	if errors.Is(err, users.ErrLifetimeChanged) {
+		return nil // The profile belongs to the erased lifetime.
+	}
+	if errors.Is(err, users.ErrIdentityChanged) {
+		return fmt.Errorf("%w: repeat profile admission: %w", ErrUnresolvedReference, err)
+	}
+	if errors.Is(err, users.ErrAccountIdentity) || errors.Is(err, users.ErrHandleAlreadyTaken) {
+		if ctx.Err() == nil && (errors.Is(indexCtx.Err(), context.DeadlineExceeded) || errors.Is(err, users.ErrVerificationDeadline)) {
+			c.identityRefreshFailures.recordFailure(did)
+		}
+		return classifyFreshProfileResolveError(did, "index profile identity", err)
+	}
+	return fmt.Errorf("index profile account %s: %w", did, err)
+}
+
 // handleProfileUpdate processes profile create/update operations
 // Extracts displayName, description, avatar, banner, and origin from the record.
 // discoveredIdentity is already freshly verified when discovery indexed this DID.
-func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string, commit *CommitEvent, storedPDSURL string, discoveredIdentity *identity.Identity) error {
+func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string, commit *CommitEvent, storedPDSURL string, discoveredIdentity *identity.Identity, resolveDeadline time.Time, sourceOnly bool) error {
 	if commit.Record == nil {
 		slog.Warn("received nil record in profile commit (profile update silently dropped)",
 			slog.String("did", did),
@@ -478,20 +612,11 @@ func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string,
 		return nil
 	}
 
-	// Profile records are complete snapshots: missing or unusable image blobs
-	// clear the previously stored CID rather than keeping it.
+	// Complete snapshots clear omitted text as well as unusable images.
 	avatarCID, bannerCID := "", ""
-	input := users.UpdateProfileInput{AvatarCID: &avatarCID, BannerCID: &bannerCID}
-
-	// Extract displayName
-	if dn, ok := commit.Record["displayName"].(string); ok {
-		input.DisplayName = &dn
-	}
-
-	// Extract description
-	if desc, ok := commit.Record["description"].(string); ok {
-		input.Description = &desc
-	}
+	name, _ := commit.Record["displayName"].(string)
+	description, _ := commit.Record["description"].(string)
+	input := users.UpdateProfileInput{DisplayName: &name, Description: &description, AvatarCID: &avatarCID, BannerCID: &bannerCID}
 
 	// Extract avatar CID from blob ref structure
 	if avatarMap, ok := commit.Record["avatar"].(map[string]interface{}); ok {
@@ -507,9 +632,35 @@ func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string,
 		}
 	}
 	rawOrigin, carriesOrigin := userProfileOriginFromRecord(commit.Record)
-	origin, err := c.admitUserProfileOrigin(ctx, did, storedPDSURL, rawOrigin, carriesOrigin, discoveredIdentity)
+	origin, ctx, err := c.admitUserProfileOrigin(ctx, did, storedPDSURL, rawOrigin, carriesOrigin && !sourceOnly, discoveredIdentity, resolveDeadline)
 	if err != nil {
 		return err
+	}
+	if pending, ok := users.PendingProfile(ctx); ok {
+		// A move invalidates even an exact record match. Keep the new route
+		// independently of any profile progress made during confirmation.
+		proof, verified := users.ProfileVerification(ctx)
+		moved := verified && pending.ConfirmedAt != "" && proof.PDSURL != pending.ConfirmedAt
+		if moved || (pending.OriginOnly && (origin.Origin == "" || !verified || pending.ConfirmedAt == "")) {
+			if verified {
+				pending.RejectedDocument = &identity.DeclaredIdentity{
+					DID: proof.DID, DeclaredHandle: proof.Handle, PDSURL: proof.PDSURL,
+				}
+				pending.RetainPair = true
+			}
+			owner, ok := c.userService.(profileOwner)
+			if !ok {
+				return users.ErrIdentityChanged
+			}
+			err := owner.CheckProfileMismatch(ctx, did, pending)
+			if err != nil && pending.RejectedDocument != nil && !errors.Is(err, users.ErrProfileAlreadyApplied) {
+				return endpointWriteError(err)
+			}
+			return err
+		}
+		if pending.OriginOnly {
+			input = users.UpdateProfileInput{}
+		}
 	}
 	input.Origin = &origin.Origin
 	input.OriginUsername = &origin.OriginUsername
@@ -522,6 +673,16 @@ func (c *UserEventConsumer) handleProfileUpdate(ctx context.Context, did string,
 
 	_, err = c.userService.UpdateProfile(ctx, did, input)
 	if err != nil {
+		// The projection rolled back. Its ordering decision does not
+		// invalidate independent routing evidence on the original fence.
+		if owner, ok := c.userService.(profileOwner); ok {
+			if _, ordered := users.PendingProfile(ctx); ordered {
+				err = keepProfileRoute(ctx, owner, err)
+			}
+		}
+		if errors.Is(err, users.ErrIdentityChanged) || errors.Is(err, users.ErrHandleAlreadyTaken) {
+			return fmt.Errorf("%w: repeat profile admission: %w", ErrUnresolvedReference, err)
+		}
 		return fmt.Errorf("failed to update user profile: %w", err)
 	}
 
@@ -559,6 +720,14 @@ func userProfileOriginFromRecord(record map[string]interface{}) (userProfileOrig
 // described another DID. The caller drops the fields without a redrive.
 var errProfileOriginNotAdmitted = errors.New("profile origin not admitted")
 
+type profileRejection struct {
+	error
+	document *identity.DeclaredIdentity
+	retain   bool
+}
+
+func (r *profileRejection) Unwrap() error { return r.error }
+
 // resolveFreshUserProfileIdentity never consults the caching resolver. It reads
 // the DID document first and settles admission from it before any handle
 // network call: the document must describe did, name a trusted bridge PDS, and
@@ -571,7 +740,7 @@ var errProfileOriginNotAdmitted = errors.New("profile origin not admitted")
 // handle domain once; that timeout is recorded whatever the outcome. The whole
 // lookup runs under identityResolveTimeout; timeouts share the identity refresh
 // failure debounce and follow RefreshIdentityHandle's rules.
-func (c *UserEventConsumer) resolveFreshUserProfileIdentity(ctx context.Context, did string) (*identity.Identity, error) {
+func (c *UserEventConsumer) resolveFreshUserProfileIdentity(ctx context.Context, did string, resolveDeadline time.Time) (result *identity.Identity, resultErr error) {
 	if c.uncachedIdentityResolver == nil {
 		return nil, fmt.Errorf("uncached identity resolver is not configured for profile origin of %s", did)
 	}
@@ -579,10 +748,9 @@ func (c *UserEventConsumer) resolveFreshUserProfileIdentity(ctx context.Context,
 		return nil, fmt.Errorf("identity refresh failure debounce is not configured for profile origin of %s", did)
 	}
 	if c.identityRefreshFailures.recentlyFailed(did) {
-		return nil, deferRedrive(fmt.Errorf("%w: profile identity resolution for %s debounced after a recent resolution timeout",
-			ErrUnresolvedReference, did))
+		return nil, c.deferProfileVerification(ctx, did, resolveDeadline)
 	}
-	resolveCtx, cancel := context.WithTimeout(ctx, identityResolveTimeout)
+	resolveCtx, cancel := context.WithDeadline(ctx, resolveDeadline)
 	defer cancel()
 	// Same condition as RefreshIdentityHandle: only identityResolveTimeout, not
 	// the caller's context, records a failure.
@@ -597,11 +765,41 @@ func (c *UserEventConsumer) resolveFreshUserProfileIdentity(ctx context.Context,
 		recordIfTimedOut()
 		return nil, classifyFreshProfileResolveError(did, "read profile identity document", err)
 	}
-	if declared == nil {
-		return nil, fmt.Errorf("%w: read profile identity document %s: no document", ErrUnresolvedReference, did)
+	if docErr := users.ValidateAccountDocument(did, declared); docErr != nil {
+		if errors.Is(docErr, identity.ErrIdentitySubjectMismatch) {
+			return nil, fmt.Errorf("%w: profile identity document for %s describes another DID", errProfileOriginNotAdmitted, did)
+		}
+		return nil, classifyFreshProfileResolveError(did, "read profile identity document", docErr)
 	}
-	if declared.DID != did {
-		return nil, fmt.Errorf("%w: profile identity document for %s describes another DID", errProfileOriginNotAdmitted, did)
+	// A failed first verification can still establish routing, but an
+	// unrelated, out-of-scope profile must not create durable evidence.
+	// A skipped check, like a transient failure, cannot disprove an
+	// unchanged pair. The owner still invalidates it on a move or rename.
+	fallback, retain := declared, true
+	inScope := c.bridgeTrust.TrustsActor(declared.DeclaredHandle, declared.PDSURL)
+	if before, ok := users.LookupSnapshot(ctx); ok && (before.Version != 0 || inScope) {
+		defer func() {
+			if resultErr == nil || errors.Is(resultErr, identity.ErrIdentitySubjectMismatch) {
+				return
+			}
+			// The verifying read can itself move the DID out of scope.
+			if before.Version == 0 && errors.Is(resultErr, errProfileOriginNotAdmitted) {
+				return
+			}
+			if commit, ordered := users.PendingProfile(ctx); ordered && before.HasUser && errors.Is(resultErr, errProfileOriginNotAdmitted) {
+				// If a move invalidates getRecord, persist the endpoint alone
+				// below and let the stale fence force a new confirmation.
+				if commit.OriginOnly || commit.ConfirmedAt == "" || commit.ConfirmedAt == fallback.PDSURL {
+					resultErr = &profileRejection{resultErr, fallback, retain}
+					return
+				}
+			}
+			if owner, ok := c.userService.(accountOwner); ok {
+				if err := owner.RecordEndpoint(ctx, fallback, retain); err != nil {
+					resultErr = endpointWriteError(err)
+				}
+			}
+		}()
 	}
 	if !c.bridgeTrust.TrustsPDS(declared.PDSURL) {
 		return nil, fmt.Errorf("%w: profile identity %s is hosted outside bridge trust", errProfileOriginNotAdmitted, did)
@@ -609,28 +807,42 @@ func (c *UserEventConsumer) resolveFreshUserProfileIdentity(ctx context.Context,
 	// The PDS in a DID document is self-asserted; only the bridge's own DNS can
 	// vouch for a handle under its zone. A handle outside the bridge PDS host's
 	// registrable domain is treated like an untrusted host.
-	if !handleUnderPDSRegistrableDomain(declared.DeclaredHandle, declared.PDSURL) {
+	if !inScope {
 		return nil, fmt.Errorf("%w: profile identity %s declares a handle outside its bridge PDS domain",
 			errProfileOriginNotAdmitted, did)
 	}
 
-	resolved, err := c.uncachedIdentityResolver.Resolve(resolveCtx, did)
+	resolved, latest, err := identity.VerifyAccount(resolveCtx, c.uncachedIdentityResolver, did)
+	fallback, retain = users.EndpointFallback(did, declared, latest, resolved, errors.Join(err, resolveCtx.Err()))
 	// Indigo reports a handle domain that hung past the deadline as
 	// handle.invalid with a nil error, and the document it verified may differ
 	// from the one admitted above. The timeout is recorded before any outcome,
 	// not-admitted included, so a swapped document cannot stall every event.
 	recordIfTimedOut()
-	if err != nil {
-		return nil, classifyFreshProfileResolveError(did, "resolve profile identity", err)
-	}
 	// The document is fetched again for verification and may have changed in
 	// between, so the verified answer is held to the same checks.
-	if resolved != nil && resolved.DID == did && !c.bridgeTrust.TrustsPDS(resolved.PDSURL) {
-		return nil, fmt.Errorf("%w: profile identity %s is hosted outside bridge trust", errProfileOriginNotAdmitted, did)
+	if latest != nil {
+		if docErr := users.ValidateAccountDocument(did, latest); docErr != nil {
+			if errors.Is(docErr, identity.ErrIdentitySubjectMismatch) {
+				return nil, fmt.Errorf("%w: verify profile identity %s: %w", errProfileOriginNotAdmitted, did, docErr)
+			}
+			return nil, classifyFreshProfileResolveError(did, "read verifying document", docErr)
+		}
+		if !c.bridgeTrust.TrustsPDS(latest.PDSURL) {
+			return nil, fmt.Errorf("%w: profile identity %s is hosted outside bridge trust", errProfileOriginNotAdmitted, did)
+		}
+	}
+	if err != nil {
+		return nil, classifyFreshProfileResolveError(did, "resolve profile identity", err)
 	}
 	verifiedHandle, err := identity.VerifiedHandle(resolved, did)
 	if errors.Is(err, identity.ErrIdentitySubjectMismatch) {
 		return nil, fmt.Errorf("%w: verify profile identity %s: %w", errProfileOriginNotAdmitted, did, err)
+	}
+	// A deadline-induced handle.invalid is not a conclusive rejection, even
+	// for discovery without origin fields. Preserve the timeout for redrive.
+	if resolveCtx.Err() != nil {
+		return nil, classifyFreshProfileResolveError(did, "verify profile identity", resolveCtx.Err())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: verify profile identity %s: %w", ErrUnresolvedReference, did, err)
@@ -639,6 +851,9 @@ func (c *UserEventConsumer) resolveFreshUserProfileIdentity(ctx context.Context,
 	if !handleUnderPDSRegistrableDomain(verifiedHandle, resolved.PDSURL) {
 		return nil, fmt.Errorf("%w: profile identity %s has a verified handle outside its bridge PDS domain",
 			errProfileOriginNotAdmitted, did)
+	}
+	if err := users.CheckAccountIdentity(did, declared, resolved); err != nil {
+		return nil, fmt.Errorf("%w: check profile identity: %w", ErrUnresolvedReference, err)
 	}
 	return resolved, nil
 }
@@ -679,25 +894,38 @@ func handleUnderPDSRegistrableDomain(handle, pdsURL string) bool {
 // admitUserProfileOrigin defaults to clearing all four fields unless the stored
 // and freshly resolved PDS hosts are trusted. Discovery supplies its one fresh
 // resolution, so the update does not resolve the same DID twice.
-func (c *UserEventConsumer) admitUserProfileOrigin(ctx context.Context, did, storedPDSURL string, raw userProfileOrigin, present bool, discoveredIdentity *identity.Identity) (userProfileOrigin, error) {
+func (c *UserEventConsumer) admitUserProfileOrigin(ctx context.Context, did, storedPDSURL string, raw userProfileOrigin, present bool, discoveredIdentity *identity.Identity, resolveDeadline time.Time) (userProfileOrigin, context.Context, error) {
 	if !present || !c.bridgeTrust.TrustsPDS(storedPDSURL) {
-		return userProfileOrigin{}, nil
+		return userProfileOrigin{}, ctx, nil
 	}
 	resolved := discoveredIdentity
 	if resolved == nil {
 		var err error
-		resolved, err = c.resolveFreshUserProfileIdentity(ctx, did)
+		if owner, ok := c.userService.(accountOwner); ok {
+			ctx, err = owner.CaptureIdentity(ctx, did)
+			if err != nil {
+				return userProfileOrigin{}, ctx, fmt.Errorf("capture profile identity: %w", err)
+			}
+		}
+		resolved, err = c.resolveFreshUserProfileIdentity(ctx, did, resolveDeadline)
+		var rejection *profileRejection
+		if errors.As(err, &rejection) {
+			return userProfileOrigin{}, users.WithProfileRejection(ctx, rejection.document, rejection.retain), nil
+		}
 		if errors.Is(err, errProfileOriginNotAdmitted) {
-			return userProfileOrigin{}, nil
+			return userProfileOrigin{}, ctx, nil
 		}
 		if err != nil {
-			return userProfileOrigin{}, err
+			return userProfileOrigin{}, ctx, err
+		}
+		if before, ok := users.LookupSnapshot(ctx); ok && before.HasUser {
+			ctx = users.WithProfileVerification(ctx, resolved)
 		}
 	}
-	if !c.bridgeTrust.TrustsPDS(resolved.PDSURL) {
-		return userProfileOrigin{}, nil
+	if !c.bridgeTrust.TrustsActor(resolved.Handle, resolved.PDSURL) {
+		return userProfileOrigin{}, ctx, nil
 	}
-	return sanitizeUserProfileOrigin(raw), nil
+	return sanitizeUserProfileOrigin(raw), users.RequireAccountIdentity(ctx, resolved), nil
 }
 
 // canonicalProfileBlobCID returns the canonical form of a profile image CID, so

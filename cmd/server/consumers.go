@@ -320,6 +320,7 @@ func (a *application) buildPostConsumer() *jetstream.PostEventConsumer {
 	options := []jetstream.PostEventConsumerOption{
 		jetstream.WithPostBridgeTrust(a.bridgeTrust),
 		jetstream.WithPostIdentityResolver(a.identityResolver),
+		jetstream.WithPostIdentityRefreshFailureTTL(a.cfg.Identity.NegativeCacheTTL),
 		jetstream.WithAdmissions(a.admissionRepo),
 		jetstream.WithPostCommunityCommentRemovals(a.communityCommentRemovals),
 		jetstream.WithPostCommunityContentLabels(a.communityContentLabels),

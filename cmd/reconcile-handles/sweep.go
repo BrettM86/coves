@@ -261,7 +261,8 @@ func selectBridgedRows(ctx context.Context, db *sql.DB, trust *jetstream.BridgeT
 		kind  string
 		query string
 	}{
-		{kindUser, `SELECT did, handle, COALESCE(pds_url, '') FROM users ORDER BY did`},
+		{kindUser, `SELECT did, handle, pds_url FROM users u WHERE NOT EXISTS
+			(SELECT FROM deleted_accounts d WHERE d.did=u.did) ORDER BY did`},
 		{kindCommunity, `SELECT did, handle, COALESCE(pds_url, '') FROM communities ORDER BY did`},
 	} {
 		rows, err := selectTrustedRows(ctx, db, trust, table.kind, table.query)

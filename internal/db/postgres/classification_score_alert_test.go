@@ -14,6 +14,7 @@ import (
 	"Coves/internal/atproto/embedblobs"
 	"Coves/internal/classifier/cloudflare/cloudflaretest"
 	"Coves/internal/core/classification"
+	"Coves/tests/testkit"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -584,6 +585,13 @@ func TestClassificationSexualMinorsIsAskedOnlyWithAnImage(t *testing.T) {
 	assert.Equal(t, "sexual_minors", alerts[0].QuestionKey)
 }
 
+// The general worker fixture seeds only users. Scope reads the account owner.
+func (f *classificationFixture) verifyAlertAuthor(t *testing.T, did, handle, endpoint string) {
+	t.Helper()
+	_, err := NewUserRepository(f.db).UpdateVerifiedIdentity(t.Context(), did, handle, endpoint)
+	require.NoError(t, err)
+}
+
 func TestScoreAlertScope(t *testing.T) {
 	f := newClassificationFixture(t, nil)
 	ctx := t.Context()
@@ -595,7 +603,9 @@ func TestScoreAlertScope(t *testing.T) {
 		_, err := f.db.ExecContext(ctx, query, args...)
 		require.NoError(t, err)
 	}
-	exec("UPDATE users SET pds_url='https://pds.bridge.test' WHERE did=$1", bridge)
+	f.verifyAlertAuthor(t, author, "custom.test", testkit.Endpoints().PDS.BaseURL)
+	f.verifyAlertAuthor(t, aggregator, "aggregator.test", testkit.Endpoints().PDS.BaseURL)
+	f.verifyAlertAuthor(t, bridge, "bridge.test", "https://pds.bridge.test")
 	exec("INSERT INTO aggregators (did,display_name,record_uri,record_cid) VALUES ($1,'Test','at://aggregate','cid')", aggregator)
 	trustsActor := func(handle, pds string) bool { return handle == "bridge.test" && pds == "https://pds.bridge.test" }
 	f.repo.WithScoreAlertBridgeTrust(trustsActor)
@@ -649,7 +659,9 @@ func TestScopedScoreAlertPersistence(t *testing.T) {
 			scores["hate_harassment"] = 0.8
 			f := newClassificationFixture(t, cloudflaretest.Canned(scores, classificationCannedInputTokens))
 			pds := &classificationImagePDS{}
-			post := f.imagePost(t, pds, f.author(t, "bridge"), "3lclsalert0001", "Alert lighthouse gulls")
+			bridge := f.author(t, "bridge")
+			f.verifyAlertAuthor(t, bridge, "bridge.test", "https://pds.bridge.test")
+			post := f.imagePost(t, pds, bridge, "3lclsalert0001", "Alert lighthouse gulls")
 			_, err := f.db.ExecContext(t.Context(), "UPDATE communities SET hosted_by_did=$1 WHERE did=$2", tc.host, f.community)
 			require.NoError(t, err)
 			_, err = f.db.ExecContext(t.Context(), "INSERT INTO community_hosting_records (host_did,community_did,record_uri) VALUES ($1,$2,$3)", tc.host, f.community, "at://"+tc.host+"/social.coves.community.hosting/"+f.community)
@@ -679,6 +691,7 @@ func TestScopedScoreAlertPartialResult(t *testing.T) {
 	f.repo.WithScoreAlertBridgeTrust(func(handle, _ string) bool { return handle == "bridge.test" })
 	pds := &classificationImagePDS{}
 	post := f.seedEightImagePost(t, pds, "custompartial", 421)
+	f.verifyAlertAuthor(t, "did:plc:custompartial", "custompartial.test", testkit.Endpoints().PDS.BaseURL)
 	_, err = f.db.ExecContext(t.Context(), "UPDATE communities SET hosted_by_did='did:web:external.test' WHERE did=$1", f.community)
 	require.NoError(t, err)
 	f.enqueue(t, post, classificationT0)

@@ -18,6 +18,7 @@ import (
 
 // MockUserService is a mock implementation of users.UserService
 type MockUserService struct {
+	users.HydratedAuthorPromoter
 	mock.Mock
 }
 

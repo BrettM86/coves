@@ -54,10 +54,6 @@ type UserRouteOptions struct {
 	// When set, GetProfile includes viewer.blocking in the response for authenticated viewers.
 	UserBlockRepo userblocks.Repository
 
-	// ProfileRevGate is advanced to the commit rev of each profile the profile
-	// write handlers write through, so Jetstream skips older revs of it.
-	ProfileRevGate user.ProfileRevGate
-
 	// MediaPipeline is required for profile image uploads.
 	MediaPipeline *media.Pipeline
 
@@ -141,10 +137,9 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 		// Use OAuth client for DPoP-authenticated PDS requests (production)
 		updateProfileHandler = user.NewUpdateProfileHandler(oauthClient, mediaPipeline)
 	}
-	updateProfileHandler.WithProfileIndexer(service)
-	if opts != nil && opts.ProfileRevGate != nil {
-		updateProfileHandler.WithProfileRevGate(opts.ProfileRevGate)
-	}
+	// Without the shared owner, leave both projections to Jetstream.
+	owner, _ := service.(user.ProfileWriteOwner)
+	updateProfileHandler.WithProfileIndexer(owner)
 	r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.actor.updateProfile", updateProfileHandler.ServeHTTP)
 
 	// social.coves.actor.importBlueskyProfile - procedure endpoint (authenticated)
@@ -157,10 +152,7 @@ func RegisterUserRoutesWithOptions(r chi.Router, service users.UserService, auth
 	} else {
 		importBlueskyProfileHandler = user.NewImportBlueskyProfileHandler(oauthClient, service)
 	}
-	importBlueskyProfileHandler.WithProfileIndexer(service)
-	if opts != nil && opts.ProfileRevGate != nil {
-		importBlueskyProfileHandler.WithProfileRevGate(opts.ProfileRevGate)
-	}
+	importBlueskyProfileHandler.WithProfileIndexer(owner)
 	r.With(authMiddleware.RequireAuth).Post("/xrpc/social.coves.actor.importBlueskyProfile", importBlueskyProfileHandler.ServeHTTP)
 
 	// social.coves.actor.dismissBlueskyProfileImport - procedure endpoint (authenticated)

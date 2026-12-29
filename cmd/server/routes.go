@@ -186,7 +186,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	// for a dev stack whose fixture domains resolve to the machine itself.
 	routes.RegisterAggregatorRoutes(r, app.aggregatorService, app.communityService,
 		app.userService, app.identityResolver,
-		aggregator.PrivateHostOptions(app.allowPrivateHosts())...)
+		append(aggregator.PrivateHostOptions(app.allowPrivateHosts()), aggregator.WithUncachedIdentityResolver(app.uncachedIdentityResolver))...)
 	routes.RegisterAggregatorAPIKeyRoutes(r, app.authMiddleware, app.apiKeyService, app.aggregatorService)
 	routes.RegisterMediaRoutes(r, app.dualAuth, app.mediaUploads, app.authorRepoFactory, app.apiKeyService, app.cfg.Media.UploadReadTimeout, app.cfg.Server.WriteTimeout)
 
@@ -203,7 +203,6 @@ func (a *application) userRouteOptions() *routes.UserRouteOptions {
 	options := &routes.UserRouteOptions{
 		UserBlockRepo:                    a.userBlockRepo,
 		MediaPipeline:                    a.mediaPipeline,
-		ProfileRevGate:                   a.revGate,
 		BlueskyProfileImagePreviewSource: a.cfg.Media.BlueskyProfileImagePreviewSource,
 	}
 	// Assigned only when built, so a nil service never becomes a non-nil

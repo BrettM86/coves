@@ -49,6 +49,10 @@ func (c *profileOriginCase) seed(t *testing.T, handle, pdsURL, displayName strin
 	}
 	input := users.UpdateProfileInput{DisplayName: &displayName}
 	if withOrigin {
+		// Model the verified bridge pair behind the previously admitted origin.
+		if _, err := c.service.UpdateVerifiedIdentity(ctx, c.did, handle, pdsURL); err != nil {
+			t.Fatalf("seed verified bridge identity: %v", err)
+		}
 		origin, username, url, software := "lemmy.world", "Alice_B", "https://lemmy.world/u/Alice_B", "lemmy"
 		input.Origin, input.OriginUsername, input.OriginURL, input.OriginSoftware = &origin, &username, &url, &software
 	}

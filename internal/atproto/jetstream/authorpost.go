@@ -933,35 +933,26 @@ func (c *PostEventConsumer) hydrateAuthorOpportunistically(ctx context.Context, 
 	hydrateCtx, cancel := context.WithTimeout(ctx, authorHydrationTimeout)
 	defer cancel()
 
-	resolved, err := c.identityResolver.Resolve(hydrateCtx, authorDID)
-	if err != nil || resolved == nil {
-		log.Printf("debug: could not resolve post author %s for hydration: %v", authorDID, err)
-		return
-	}
-	// identity.VerifiedHandle is the one predicate in the tree for "is this
-	// handle safe to store against this DID", and this is one of the four places
-	// that used to spell it out by hand. Two of the other three were missing the
-	// subject comparison entirely, which is why the shared form is the one this
-	// site had rather than the other way round.
-	//
-	// It answers what this site needs either way: the resolver returns a
-	// bidirectionally verified handle, or the reserved "handle.invalid" when
-	// verification failed, and indexing the latter would write a placeholder into
-	// a column with a uniqueness constraint — so the second unverifiable author
-	// would collide with the first.
-	//
-	// The two sentinels are NOT distinguished here, deliberately. Hydration is an
-	// enrichment that gives up quietly on every failure (§5.3: indexing the post
-	// is the obligation), so there is no classification for them to drive — the
-	// community consumer, which must decide between a redrive and a dead letter,
-	// is where telling them apart earns its keep.
-	verifiedHandle, err := identity.VerifiedHandle(resolved, authorDID)
-	if err != nil {
-		log.Printf("debug: not hydrating post author %s (unverified identity)", authorDID)
+	failures := c.identityRefreshFailures
+	if failures != nil && failures.recentlyFailed(authorDID) {
+		if owner, ok := c.userService.(interface {
+			RefreshKnownEndpoint(context.Context, string) error
+		}); ok {
+			if err := owner.RefreshKnownEndpoint(hydrateCtx, authorDID); err != nil {
+				log.Printf("debug: could not refresh post author endpoint (%T)", err)
+			}
+		}
 		return
 	}
 
-	if err := c.userService.IndexHydratedAuthor(hydrateCtx, resolved.DID, verifiedHandle, resolved.PDSURL); err != nil {
+	// The account service resolves the record's DID, not a cache result's DID.
+	if err := c.userService.IndexHydratedAuthor(hydrateCtx, authorDID, "", ""); err != nil {
+		// ErrVerificationDeadline also wraps DeadlineExceeded when the service
+		// reserves part of the hydration budget for the endpoint write.
+		if failures != nil && ctx.Err() == nil && errors.Is(err, users.ErrAccountIdentity) &&
+			(errors.Is(err, context.DeadlineExceeded) || errors.Is(hydrateCtx.Err(), context.DeadlineExceeded)) {
+			failures.recordFailure(authorDID)
+		}
 		log.Printf("debug: could not hydrate post author %s: %v", authorDID, err)
 	}
 }
@@ -982,40 +973,19 @@ func (c *PostEventConsumer) hydrateAuthorOpportunistically(ctx context.Context, 
 // a literal that must match what indigo returns.
 const invalidHandle = identity.InvalidHandle
 
-// authorIsTrustedBridge reports whether authorDID's indexed users row is a
-// trusted bridge actor (BridgeTrust.TrustsActor on its handle and PDS URL):
-// whether the author's records may assert bridgedStats and whether the
-// classification age limit applies to them. Default-deny: no BridgeTrust
-// wired, no users row for the author, or a failed lookup all report false.
-func (c *PostEventConsumer) authorIsTrustedBridge(ctx context.Context, authorDID string) bool {
-	if c.bridgeTrust == nil {
-		return false
-	}
-	author, err := c.userService.GetUserByDID(ctx, authorDID)
-	if err != nil || author == nil {
-		log.Printf("debug: author %s has no indexed row to prove bridge provenance (%v)", authorDID, err)
-		return false
-	}
-	return c.bridgeTrust.TrustsActor(author.Handle, author.PDSURL)
-}
-
-// authorBridged is authorIsTrustedBridge for a record that carries
+// authorBridged screens a record that carries
 // bridgedStats or will be enqueued for classification, and false without a
 // lookup otherwise.
 func (c *PostEventConsumer) authorBridged(ctx context.Context, authorDID string, hasBridgedStats bool) bool {
 	if !hasBridgedStats && c.classificationEnqueuer == nil {
 		return false
 	}
-	return c.authorIsTrustedBridge(ctx, authorDID)
+	return c.bridgeTrust.pairedActor(ctx, c.db, authorDID)
 }
 
 // trustedBridgedStats returns the bridged aggregate to apply for an author-repo
 // post, or a nil asOf meaning "leave the stored bridged columns alone".
-// authorBridged is authorIsTrustedBridge for the post's author.
-//
-// Default-deny at every step: no aggregate, an author that is not a trusted
-// bridge actor (see authorIsTrustedBridge), or an aggregate failing input
-// hygiene all return nothing to apply.
+// The transaction checks positive provenance again before applying it.
 func trustedBridgedStats(authorBridged bool, stats *BridgedStatsFromJetstream, uri string) (int, int, *time.Time) {
 	if stats == nil {
 		return 0, 0, nil
