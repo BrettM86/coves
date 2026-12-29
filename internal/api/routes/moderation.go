@@ -48,6 +48,21 @@ func RegisterModerationRoutes(r chi.Router, service moderation.Service, adminAut
 		"/xrpc/social.coves.moderation.restoreCommunity", restoreCommunity.HandleRestoreCommunity)
 }
 
+// RegisterServerBanRoutes keeps server rules private to instance admins.
+func RegisterServerBanRoutes(r chi.Router, adminAuth *middleware.InstanceAdminMiddleware, store handler.ServerBanStore) {
+	h := handler.ServerBanHandler{Store: store}
+	admin := r.With(adminAuth.RequireInstanceAdmin)
+	admin.Post("/xrpc/social.coves.moderation.banServer", h.HandleBanServer)
+	admin.Post("/xrpc/social.coves.moderation.unbanServer", h.HandleUnbanServer)
+	admin.Get("/xrpc/social.coves.moderation.listServerBans", h.HandleListServerBans)
+}
+
+// RegisterServerBanPreviewRoute restricts server membership previews to instance admins.
+func RegisterServerBanPreviewRoute(r chi.Router, adminAuth *middleware.InstanceAdminMiddleware, preview handler.PreviewServerBan) {
+	r.With(adminAuth.RequireInstanceAdmin).Get(
+		"/xrpc/social.coves.moderation.previewServerBan", preview.HandlePreviewServerBan)
+}
+
 // RegisterViewerAuthorityRoute registers social.coves.actor.getViewerAuthority.
 // It is AppView-served and authenticated, never PDS-proxied, so it stays out
 // of the PDS OAuth scopes.

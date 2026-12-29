@@ -9,6 +9,7 @@ import (
 	"Coves/internal/core/accountstatus"
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/posts"
+	"Coves/internal/core/users"
 	"Coves/internal/db/postgres"
 	"Coves/tests/fixtures"
 	"Coves/tests/fixtures/accountbanfixture"
@@ -173,4 +174,37 @@ func TestAccountStatusAndBanAreIndependentRestrictions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerBanVisibility(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+	ctx := t.Context()
+	community, author := moderationPostActors(t, db)
+	viewer := fixtures.DID("serverviewer")
+	fixtures.User(t, db, "viewer.example", viewer)
+	live := indexedModerationPost(t, db, moderation.PostV2Collection, community, author, "ordinary post", "")
+	removed := indexedModerationPost(t, db, moderation.PostV2Collection, community, author, "removed post", "")
+	removeIndexedModerationPost(t, newPostgresModerationService(t, db), removed)
+	check := func(did string, want ...string) {
+		t.Helper()
+		for _, r := range accountRestrictionPostReads(db, community, author, did) {
+			assert.ElementsMatch(t, want, r.read(t), "%s for %q", r.name, did)
+		}
+	}
+	check("", live.URI)
+	lift := fixtures.ServerBanAuthor(t, db, author)
+	check("")
+	check(viewer)
+	check(author, live.URI)
+	svc := users.NewUserService(postgres.NewUserRepository(db), nil, "", nil, "", users.WithAccountBans(postgres.NewAccountBanReader(db, fixtures.InstanceDID())))
+	profile, err := svc.GetProfileForViewer(ctx, author, viewer)
+	require.NoError(t, err)
+	assert.Equal(t, users.AccountStatusSuspended, profile.AccountStatus)
+	moderator := accountbanfixture.New(db)
+	moderator.Ban(t, author, nil)
+	lift()
+	check(viewer)
+	moderator.Unban(t, author)
+	check(viewer, live.URI)
 }

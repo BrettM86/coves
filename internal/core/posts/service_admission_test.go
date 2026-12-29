@@ -696,3 +696,13 @@ func TestService_ConcurrentIdenticalSubmissionsAdmitExactlyOne(t *testing.T) {
 	assert.Equal(t, 1, f.ledgerRows(t, f.base.community.DID),
 		"the race must leave exactly the winner's row: the unique key is the arbiter, not a second insert")
 }
+
+func TestServerBanRefusesPostByOwner(t *testing.T) {
+	t.Parallel()
+	f := newAdmissionFixtureWithAccountBans(t, func(db *sql.DB) accountbans.Reader { return postgres.NewAccountBanReader(db, fixtures.InstanceDID()) })
+	fixtures.ServerBanAuthor(t, f.base.db, f.base.author.DID)
+	_, err := f.submit(t, f.base.community.DID, "blocked owner")
+	assert.ErrorIs(t, err, posts.ErrAccountBanned)
+	assert.Zero(t, f.ledgerRows(t, f.base.community.DID))
+	assert.Empty(t, listRecordKeys(t, f.base.author, posts.PostV2Collection))
+}

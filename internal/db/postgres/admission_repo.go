@@ -59,7 +59,8 @@ import (
 // left a moment after the guard refused rather than the row it refused.
 
 type postgresAdmissionRepo struct {
-	db *sql.DB
+	admissionIdentity ServerIdentityLookup
+	db                *sql.DB
 	// accountBanAuthorityDID is the instance whose in-force account bans
 	// ListPendingSubjects excludes; empty means no exclusion.
 	accountBanAuthorityDID string

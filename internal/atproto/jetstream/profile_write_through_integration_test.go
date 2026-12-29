@@ -350,10 +350,10 @@ func TestProfileWriteThroughRevisionlessInitialization(t *testing.T) {
 		t.Run(tc.state+"/"+confirmation, func(t *testing.T) {
 			s := orderedStore(t)
 			rev := testkit.TID()
+			s.seed(t, users.IndexSourceAccount)
 			if tc.state == "legacy" {
 				testkit.MigrateDownTo(t, s.db, 128)
 			}
-			s.seed(t, users.IndexSourceAccount)
 			var completed string
 			switch tc.state {
 			case "legacy":

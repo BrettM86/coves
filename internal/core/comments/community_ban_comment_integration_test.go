@@ -196,6 +196,9 @@ func TestCreateComment_AccountBan(t *testing.T) {
 		setup        func(t *testing.T, accountDID string)
 		wantBanned   bool
 	}{
+		{"a server ban refuses the comment", fixtures.DID("serverbancomment"), rootURI, func(t *testing.T, accountDID string) {
+			t.Cleanup(fixtures.ServerBanAuthor(t, db, accountDID))
+		}, true},
 		{"a permanent account ban refuses the comment", fixtures.DID("acctbancommperm"), rootURI, func(t *testing.T, accountDID string) {
 			moderator.Ban(t, accountDID, nil)
 		}, true},

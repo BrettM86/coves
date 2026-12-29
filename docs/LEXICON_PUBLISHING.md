@@ -294,6 +294,12 @@ community bridged stats record `community/bridgedStats.json`, which a bridge wri
 bridged community's repo, key `self` (Tidepool's `docs/PRD_COMMUNITY_STATS.md`,
 not yet committed in Tidepool).
 
+Hold back the instance admin schemas `moderation/previewServerBan.json`,
+`moderation/banServer.json`, `moderation/unbanServer.json` and
+`moderation/listServerBans.json` pending a separate publication decision.
+The accompanying changes to `moderation/defs.json` and
+`moderation/listAdminActions.json` also await an explicit update decision.
+
 `goat lex publish` sweeps every schema in a directory operand, so the commands
 below name files, never the `actor`, `moderation` or `community` directory.
 `community/rules.json` shares the

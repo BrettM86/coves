@@ -2,6 +2,7 @@ package communities
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -209,6 +210,11 @@ func rosterRole(roster Roster, subjectDID string) string {
 // in-force instance ban or a stored takendown or suspended PDS restriction.
 func (a *roleAuthorizer) suspended(ctx context.Context, accountDID string) (bool, error) {
 	ban, err := a.cfg.AccountBans.ActiveBan(ctx, accountDID)
+	// Do not project or exercise a role before we can establish eligibility.
+	// The same check also runs on ordinary viewer reads, which remain usable.
+	if errors.Is(err, accountbans.ErrServerUnresolved) {
+		return true, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("reading the instance ban of %s: %w", accountDID, err)
 	}

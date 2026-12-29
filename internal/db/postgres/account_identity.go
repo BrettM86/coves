@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+
+	"Coves/internal/validation"
 
 	"github.com/lib/pq"
 
@@ -171,10 +174,10 @@ func (a accountState) accept(ctx context.Context, tx *sql.Tx, handle, endpoint s
 		return users.ErrLifetimeChanged
 	}
 	var version int64
-	err := tx.QueryRowContext(ctx, `INSERT INTO account_identities(did,handle,pds_url,paired,handle_reserved) VALUES($1,$2,$3,$4,$5)
+	err := tx.QueryRowContext(ctx, `INSERT INTO account_identities(did,handle,pds_url,paired,handle_reserved,handle_domain) VALUES($1,$2,$3,$4,$5,$6)
  ON CONFLICT(did) DO UPDATE SET handle=excluded.handle,pds_url=excluded.pds_url,paired=excluded.paired,
- handle_reserved=excluded.handle_reserved,version=excluded.version
- RETURNING version`, a.DID, handle, endpoint, paired, projected).Scan(&version)
+ handle_domain=excluded.handle_domain,handle_reserved=excluded.handle_reserved,version=excluded.version
+ RETURNING version`, a.DID, handle, endpoint, paired, projected, validation.HandleDomain(strings.ToLower(handle))).Scan(&version)
 	if err != nil {
 		var violation *pq.Error
 		if errors.As(err, &violation) && violation.Code == "23505" && violation.Constraint == "account_identity_handle" {

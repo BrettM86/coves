@@ -98,6 +98,34 @@ While a ban is in force, every viewer other than the account itself, signed in o
 
 Coves cannot refuse comments and votes the account writes straight to its PDS while banned, so the consumers record them hidden with `hide_reason` `account_ban` (migration 073) when the ban is in force at Coves index time on the consumer clock, in every community and before any pending community check. Like `community_ban` the marker is permanent: those comments stay placeholders for everyone and those votes stay out of tallies after an unban or lapse, and replays keep it. Only content Coves indexed before the ban or after it ended is served and counted again. Index-time classification holds the ban-subject advisory lock on the author's DID, which `banAccount` and `unbanAccount` also take, so a ban's commit and a classification serialize.
 
+## Instance server bans
+
+Instance admins can preview a rule with `social.coves.moderation.previewServerBan` using
+`kind` and either the reported actor DID (`actor`) or an exact `hostname`. Confirm
+the resolved server, affected account count and any shared bridge warning before applying it.
+A `pds` rule covers every account on the resolved PDS, including all origins on a shared
+bridge. An `activitypub` rule covers just the verified origin. A handle suffix alone
+does not identify the server. Hosts are case-insensitive and allow one trailing dot.
+Subdomains require separate rules.
+
+- POST `social.coves.moderation.banServer` with `kind`, `hostname` and a moderation
+  `reason` token such as `social.coves.moderation.defs#reasonSpam`.
+- GET `social.coves.moderation.listServerBans` for the instance's active `bans`, sorted by kind and hostname.
+- POST `social.coves.moderation.unbanServer` with the same kind and hostname. An admin
+  covered by a ban can still lift it. Other bans and removals remain in force.
+
+Each POST returns `outcome` of `applied` or `unchanged`. A repeated ban keeps the
+original reason. These local rules have no AT subject version or request key. After an
+uncertain response, check the active rules before retrying. A transition and its
+`ban-server` or `unban-server` action commit together. Only the local admin log
+(`listAdminActions`) includes these entries, with `action.server` in place of an AT
+subject. There is no public record, label or change to another instance's policy.
+
+Established matches hide existing content and refuse new participation. During
+identity resolution, participation waits when an active rule needs missing evidence.
+A confirmed move or lift restores otherwise eligible content. Interactions refused
+while the ban was active remain refused on replay.
+
 ## Account status restrictions
 
 An account whose PDS reports it `takendown` or `suspended` is restricted on this instance like an account under an in-force ban, for reads and community roles only. The users consumer handles `#account` events with `active` false and one of those two statuses, and activations (`active` true) of an account that has a stored restriction; other statuses are ignored, and an activation with nothing stored asks no PDS. Jetstream delivers `#account` for the whole network, and a takedown or suspension for a DID with no Coves presence (a `users` or `communities` row, or an authored post or comment) and no stored restriction is confirmed and stored like any other, at the cost of one PDS call per network takedown: content the account wrote before its takedown can still be indexed afterwards (the users, posts and comments connectors run independently, and the redrive lane can index an earlier commit later), and the stored restriction hides it. A failed confirmation for such a DID stores nothing and keeps no recheck row, so it is not retried. The event only triggers a check: the consumer asks the account's current PDS (`com.atproto.sync.getRepoStatus`, uncached identity resolution, SSRF-safe client, 5-second timeout) and applies only the confirmed answer, storing the status in `account_status_restrictions` (migration 074) or deleting the row. A 400 answer naming `RepoTakendown`, `RepoSuspended` or `RepoDeactivated` counts as that inactive status: `getRepoStatus` declares only `RepoNotFound`, but PDSes use these names from the sibling `com.atproto.sync` lexicons (`getRepo`, `getLatestCommit`). Any other error name, or these names under another status, is an error status. A forged or stale event cannot set or lift a restriction. Each DID's read, confirmation and write run under one per-DID lock.
@@ -197,7 +225,7 @@ Removing a post or comment adds no write-path refusal (decided 2026-09-20). `fee
 
 ## Idempotency and versions
 
-Every mutation carries an idempotency key and the `expectedVersion` from `getSubjectState`. Keys are scoped to actor DID plus authority DID and bound to a fingerprint of the whole request; reuse with a different body is IdempotencyConflict, and a replay returns the original result, not current state. `MODERATION_IDEMPOTENCY_RETENTION` (default 24h) sets how long keys live, and `MODERATION_IDEMPOTENCY_MAX_LIVE_KEYS` (default 1000) caps live keys per actor; a request over the cap is InvalidRequest. After a key expires, the monotonic version still stops an old retry from reversing newer state.
+Subject-state mutations carry an idempotency key and the `expectedVersion` from `getSubjectState`. Keys are scoped to actor DID plus authority DID and bound to a fingerprint of the whole request; reuse with a different body is IdempotencyConflict, and a replay returns the original result, not current state. `MODERATION_IDEMPOTENCY_RETENTION` (default 24h) sets how long keys live, and `MODERATION_IDEMPOTENCY_MAX_LIVE_KEYS` (default 1000) caps live keys per actor; a request over the cap is InvalidRequest. After a key expires, the monotonic version still stops an old retry from reversing newer state.
 
 ## Durability
 

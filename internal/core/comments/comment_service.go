@@ -491,7 +491,7 @@ func (s *commentService) buildThreadViews(
 		// so their children are still loaded under the placeholder.
 		parents := make([]string, 0, len(level))
 		for _, comment := range level {
-			if comment.ReplyCount > 0 {
+			if comment.ReplyCount+comment.ExcludedReplies > 0 {
 				parents = append(parents, comment.URI)
 			}
 		}
@@ -513,12 +513,12 @@ func (s *commentService) buildThreadViews(
 		var nextLevel []*Comment
 		for i, comment := range level {
 			replies := repliesByParent[comment.URI]
-			if comment.ReplyCount == 0 || len(replies) == 0 {
+			if len(replies) == 0 {
 				continue
 			}
 			nextLevel = append(nextLevel, replies...)
 			// Update HasMore based on actual reply count vs loaded count
-			levelViews[i].HasMore = comment.ReplyCount > len(replies)
+			levelViews[i].HasMore = comment.ReplyCount+comment.ExcludedReplies > len(replies)
 		}
 		nextViews, err := s.buildLevelViews(ctx, nextLevel, depth-1, viewerDID)
 		if err != nil {
@@ -528,7 +528,7 @@ func (s *commentService) buildThreadViews(
 		offset := 0
 		for i, comment := range level {
 			replies := repliesByParent[comment.URI]
-			if comment.ReplyCount == 0 || len(replies) == 0 {
+			if len(replies) == 0 {
 				continue
 			}
 			levelViews[i].Replies = nextViews[offset : offset+len(replies) : offset+len(replies)]
@@ -683,7 +683,7 @@ func (s *commentService) buildLevelViews(
 		threadViews = append(threadViews, &ThreadViewComment{
 			Comment: commentView,
 			Replies: nil,
-			HasMore: comment.ReplyCount > 0 && remainingDepth == 0,
+			HasMore: comment.ReplyCount+comment.ExcludedReplies > 0 && remainingDepth == 0,
 		})
 	}
 

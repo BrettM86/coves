@@ -1031,7 +1031,7 @@ func (r *ModerationRepository) ListActions(ctx context.Context, query moderation
 		) current_post ON TRUE
 		CROSS JOIN LATERAL (
 		    SELECT CASE WHEN
-		        -- An account subject (no collection) is public.
+		        -- DID targets need no content join. Local server actions are filtered below.
 		        a.subject_collection IS NULL
 		        OR EXISTS (SELECT 1 FROM comments c WHERE a.subject_collection = $18 AND c.uri = a.subject_uri)
 		        OR EXISTS (SELECT 1 FROM posts p WHERE a.subject_collection <> $18 AND p.uri = a.subject_uri)
@@ -1061,6 +1061,7 @@ func (r *ModerationRepository) ListActions(ctx context.Context, query moderation
 		      OR COALESCE(reversed.reason = ANY($15::text[]), FALSE)))
 		  AND (NOT $16::boolean OR a.scope_kind = 'community' OR a.action <> ALL($17::text[]))
 		  AND (NOT $19::boolean OR subject_access.access = $20::text)
+		  AND (a.subject_kind IS DISTINCT FROM 'server' OR a.authority_did = NULLIF($24::text, ''))
 		ORDER BY a.created_at DESC, a.id DESC
 		LIMIT $1
 	`, query.Limit, beforeCreatedAt, beforeID, query.SubjectURI, query.SubjectCollection,
@@ -1069,7 +1070,8 @@ func (r *ModerationRepository) ListActions(ctx context.Context, query moderation
 		query.ExcludeInstanceLabelActions, pq.Array(moderation.PublicExcludedActions()),
 		moderation.CommentCollection, query.ExcludeRestricted,
 		string(moderation.SubjectAccessPublic), string(moderation.SubjectAccessRestricted),
-		moderation.ActionRestore, pq.Array([]string{moderation.ActionLabel, moderation.ActionRetractLabel}))
+		moderation.ActionRestore, pq.Array([]string{moderation.ActionLabel, moderation.ActionRetractLabel}),
+		query.ServerAuthorityDID)
 	if err != nil {
 		return nil, fmt.Errorf("list moderation actions: %w", err)
 	}

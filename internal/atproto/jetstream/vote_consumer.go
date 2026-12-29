@@ -43,9 +43,10 @@ import (
 // VoteEventConsumer consumes vote-related events from Jetstream
 // Handles CREATE and DELETE operations for social.coves.feed.vote
 type VoteEventConsumer struct {
-	voteRepo    votes.Repository
-	userService users.UserService
-	db          *sql.DB // Direct DB access for atomic vote count updates
+	identityRefreshFailures *identityRefreshFailureDebounce
+	voteRepo                votes.Repository
+	userService             users.UserService
+	db                      *sql.DB // Direct DB access for atomic vote count updates
 	// deletedAccounts gates votes cast by an erased account, or whose SUBJECT
 	// lives in one. nil means no gate (notifications' gate still covers voters).
 	deletedAccounts DeletedAccountLookup
@@ -99,10 +100,11 @@ func NewVoteEventConsumer(
 	opts ...VoteEventConsumerOption,
 ) *VoteEventConsumer {
 	c := &VoteEventConsumer{
-		voteRepo:    voteRepo,
-		userService: userService,
-		db:          db,
-		now:         time.Now,
+		identityRefreshFailures: newIdentityRefreshFailureDebounce(0),
+		voteRepo:                voteRepo,
+		userService:             userService,
+		db:                      db,
+		now:                     time.Now,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -162,6 +164,11 @@ func (c *VoteEventConsumer) createVote(ctx context.Context, repoDID string, comm
 	// SECURITY: Validate this is a legitimate vote event
 	if err := c.validateVoteEvent(ctx, repoDID, voteRecord); err != nil {
 		log.Printf("🚨 SECURITY: Rejecting vote event: %v", err)
+		return err
+	}
+
+	_, err = c.identityRefreshFailures.checkServerBan(ctx, c.db, c.userService, c.accountBanAuthorityDID, repoDID)
+	if err != nil {
 		return err
 	}
 
@@ -466,6 +473,13 @@ func (c *VoteEventConsumer) indexVoteAndUpdateCounts(ctx context.Context, vote *
 		return false, err
 	}
 
+	// A move or origin update can commit while we wait for the
+	// subject lock. Classify from committed evidence under that lock.
+	serverBanned, err := postgres.ServerBan(ctx, tx, c.accountBanAuthorityDID, vote.VoterDID)
+	if err != nil {
+		return false, serverBanEventError(err)
+	}
+
 	// 1. ORDERING GATE: a vote is only indexed onto a subject that is present
 	// and live. The subject's deleted_at is read WITHOUT filtering on it because
 	// the three states need three different answers:
@@ -515,6 +529,13 @@ func (c *VoteEventConsumer) indexVoteAndUpdateCounts(ctx context.Context, vote *
 		var subjectDeletedAt sql.NullTime
 		err := tx.QueryRowContext(ctx, subjectStateQuery, vote.SubjectURI).Scan(&subjectDeletedAt)
 		if errors.Is(err, sql.ErrNoRows) {
+			// Refusal is final even if the subject arrives after the rule is lifted.
+			if serverBanned {
+				if err := tx.Commit(); err != nil {
+					return false, fmt.Errorf("commit refused vote revision: %w", err)
+				}
+				return false, nil
+			}
 			// ERASURE is the third reason a subject can be missing, and it is the
 			// one "no row" cannot distinguish on its own: account erasure (the
 			// migration-036 marker flow; the deletes live in user_repo.DeleteUser)
@@ -577,6 +598,14 @@ func (c *VoteEventConsumer) indexVoteAndUpdateCounts(ctx context.Context, vote *
 	`
 	if err := tx.QueryRowContext(ctx, checkQuery, vote.VoterDID, vote.SubjectURI, vote.URI).Scan(&existingDirection); err != nil && err != sql.ErrNoRows {
 		return false, fmt.Errorf("failed to check existing vote: %w", err)
+	}
+
+	// A refused replacement must not subtract the previous eligible vote.
+	if existingDirection.Valid && serverBanned {
+		if err := tx.Commit(); err != nil {
+			return false, fmt.Errorf("commit blocked vote revision: %w", err)
+		}
+		return false, nil
 	}
 
 	// If there's a stale vote, soft-delete it and adjust counts. The direction
@@ -651,9 +680,13 @@ func (c *VoteEventConsumer) indexVoteAndUpdateCounts(ctx context.Context, vote *
 		return false, err
 	}
 	indexTime := c.now().UTC()
-	hideReason, err := classifyIndexedVote(ctx, tx, vote.SubjectURI, vote.VoterDID, c.accountBanAuthorityDID, indexOrder, indexTime)
-	if err != nil {
-		return false, err
+	// Use the same server decision as the replacement guard above.
+	hideReason := sql.NullString{String: hideReasonAccountBan, Valid: true}
+	if !serverBanned {
+		hideReason, err = classifyIndexedVote(ctx, tx, vote.SubjectURI, vote.VoterDID, c.accountBanAuthorityDID, indexOrder, indexTime)
+		if err != nil {
+			return false, err
+		}
 	}
 	query := `
 		INSERT INTO votes (

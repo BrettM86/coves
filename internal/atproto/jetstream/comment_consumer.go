@@ -20,6 +20,7 @@ import (
 	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
 	"Coves/internal/core/richtext"
+	"Coves/internal/core/users"
 	"Coves/internal/db/postgres"
 
 	"github.com/lib/pq"
@@ -44,8 +45,10 @@ const (
 // CommentEventConsumer consumes comment-related events from Jetstream
 // Handles CREATE, UPDATE, and DELETE operations for social.coves.community.comment
 type CommentEventConsumer struct {
-	commentRepo comments.Repository
-	db          *sql.DB // Direct DB access for atomic count updates
+	identityRefreshFailures *identityRefreshFailureDebounce
+	serverIdentity          users.UserService
+	commentRepo             comments.Repository
+	db                      *sql.DB // Direct DB access for atomic count updates
 	// bridgeTrust gates whether a comment's user repo may assert bridgedStats.
 	// nil means default-deny (bridgedStats are ignored for every comment).
 	bridgeTrust     *BridgeTrust
@@ -252,9 +255,10 @@ func NewCommentEventConsumer(
 	opts ...CommentEventConsumerOption,
 ) *CommentEventConsumer {
 	c := &CommentEventConsumer{
-		commentRepo: commentRepo,
-		db:          db,
-		now:         time.Now,
+		identityRefreshFailures: newIdentityRefreshFailureDebounce(0),
+		commentRepo:             commentRepo,
+		db:                      db,
+		now:                     time.Now,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -317,6 +321,11 @@ func (c *CommentEventConsumer) createComment(ctx context.Context, repoDID string
 	// SECURITY: Validate this is a legitimate comment event
 	if err := c.validateCommentEvent(ctx, repoDID, commentRecord); err != nil {
 		log.Printf("🚨 SECURITY: Rejecting comment event: %v", err)
+		return err
+	}
+
+	_, err = c.identityRefreshFailures.checkServerBan(ctx, c.db, c.serverIdentity, c.accountBanAuthorityDID, repoDID)
+	if err != nil {
 		return err
 	}
 
@@ -398,7 +407,7 @@ func (c *CommentEventConsumer) createComment(ctx context.Context, repoDID string
 //
 // Like updatePost, this is idempotent. The connector retries a returned error
 // in-line, then dead-letters the event for the DeadLetterRedriver to replay, so
-// benign no-ops (missing row, soft-deleted row, superseded event) return nil
+// benign no-ops (soft-deleted row, superseded event) return nil
 // rather than an error that would be retried and dead-lettered for nothing.
 func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string, commit *CommitEvent, timeUS int64) error {
 	if commit.Record == nil {
@@ -438,11 +447,42 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 	).Scan(&storedRootURI, &storedRootCID, &storedParentURI, &storedParentCID, &storedDeletedAt, &storedAsOf, &storedIndexedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Comment not indexed yet: its CREATE event will index it when it arrives.
-		log.Printf("Update event for non-indexed comment: %s (will be indexed on CREATE)", uri)
+		// A live edit can overtake a create deferred for identity evidence.
+		// Preserve both events in revision order rather than losing the edit.
+		if commit.Rev != "" && c.accountBanAuthorityDID != "" {
+			status, gateErr := recordRevStatus(ctx, c.db, uri, commit.Rev)
+			if gateErr != nil {
+				return gateErr
+			}
+			// The create may have committed between the row read and this
+			// gate read. Only an equal or newer stored revision settles the edit.
+			if status != RevGateStale {
+				// Erased accounts and deleted roots cannot supply the missing
+				// create. Do not retain the edit payload for redrive.
+				var terminal bool
+				if err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM deleted_accounts WHERE did=$1)
+					OR EXISTS (SELECT 1 FROM deleted_community_post_roots WHERE root_uri=$2)`, repoDID, commentRecord.Reply.Root.URI).Scan(&terminal); err != nil {
+					return fmt.Errorf("check missing comment lifecycle: %w", err)
+				}
+				if !terminal {
+					// Match the create's retry budget while both events wait for
+					// server evidence. A missing create alone still costs a retry.
+					if _, err := c.identityRefreshFailures.checkServerBan(ctx, c.db, c.serverIdentity, c.accountBanAuthorityDID, repoDID); err != nil {
+						return err
+					}
+					return fmt.Errorf("%w: waiting for comment create", ErrUnresolvedReference)
+				}
+			}
+		}
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("failed to load stored comment for update: %w", err)
+	}
+
+	_, err = c.identityRefreshFailures.checkServerBan(ctx, c.db, c.serverIdentity, c.accountBanAuthorityDID, repoDID)
+	if err != nil {
+		return err
 	}
 
 	// RECENCY GUARD, for rev-less events only (old dead letters, synthetic
@@ -640,12 +680,19 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		log.Printf("INFO: dropping %s update under a deleted community post root: %s", CommentCollection, uri)
 		return nil
 	}
+	var serverBanned bool
 	if c.notifications != nil || bridged {
 		// The ban subject lock, before the comment row (lock order on
 		// lockBanSubjectTx in community_ban_hides.go), so the account-ban check
 		// of the edit fan-out below serializes with a ban or unban of the author.
 		if err := lockBanSubjectTx(ctx, tx, repoDID); err != nil {
 			return err
+		}
+		if c.notifications != nil {
+			serverBanned, err = postgres.ServerBan(ctx, tx, c.accountBanAuthorityDID, repoDID)
+			if err != nil {
+				return serverBanEventError(err)
+			}
 		}
 	}
 	if bridged && !c.bridgeTrust.pairedActor(ctx, tx, repoDID) {
@@ -696,7 +743,7 @@ func (c *CommentEventConsumer) updateComment(ctx context.Context, repoDID string
 		return err
 	}
 
-	if c.notifications != nil && !erased {
+	if c.notifications != nil && !erased && !serverBanned {
 		// An edit by an account under an in-force account ban or a stored
 		// PDS-confirmed status restriction notifies no one, as a comment it
 		// creates while restricted does not.
@@ -934,6 +981,10 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 	if err := lockBanSubjectTx(ctx, tx, comment.CommenterDID); err != nil {
 		return err
 	}
+	serverBanned, err := postgres.ServerBan(ctx, tx, c.accountBanAuthorityDID, comment.CommenterDID)
+	if err != nil {
+		return serverBanEventError(err)
+	}
 	if bridged && !c.bridgeTrust.pairedActor(ctx, tx, comment.CommenterDID) {
 		bridged = false
 		comment.BridgedUpvoteCount, comment.BridgedDownvoteCount, comment.BridgedStatsAsOf, comment.Score = 0, 0, nil, 0
@@ -949,8 +1000,9 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 	var existingCID string
 	var existingDeletedAt *time.Time
 	var existingParentURI, existingRootURI string
-	checkQuery := `SELECT id, cid, deleted_at, parent_uri, root_uri FROM comments WHERE uri = $1`
-	checkErr := tx.QueryRowContext(ctx, checkQuery, comment.URI).Scan(&existingID, &existingCID, &existingDeletedAt, &existingParentURI, &existingRootURI)
+	var alreadyCounted bool
+	checkQuery := `SELECT id, cid, deleted_at, parent_uri, root_uri, count_exclusion IS NULL FROM comments WHERE uri = $1`
+	checkErr := tx.QueryRowContext(ctx, checkQuery, comment.URI).Scan(&existingID, &existingCID, &existingDeletedAt, &existingParentURI, &existingRootURI, &alreadyCounted)
 
 	var commentID int64
 	var isResurrectionWithSameParent bool // Track if we should skip parent count increment
@@ -1035,7 +1087,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 				// Like an edit, it notifies no one while the commenter's account ban is
 				// in force (checked under the ban subject lock taken above) or its
 				// PDS-confirmed status restriction is stored.
-				if c.notifications != nil && !erased {
+				if c.notifications != nil && !erased && !serverBanned {
 					accountRestricted, err := accountRestrictionSuppressesFanoutTx(ctx, tx, comment.CommenterDID, c.accountBanAuthorityDID, c.now().UTC())
 					if err != nil {
 						return fmt.Errorf("check account restriction before re-created comment notifications: %w", err)
@@ -1094,7 +1146,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 		// Check if parent is the same - if so, we should NOT increment parent counts
 		// because deleteComment() no longer decrements counts (deleted = placeholder)
 		// If parent is different, we need to increment the NEW parent's count
-		isResurrectionWithSameParent = (existingParentURI == comment.ParentURI && existingRootURI == comment.RootURI)
+		isResurrectionWithSameParent = alreadyCounted && (existingParentURI == comment.ParentURI && existingRootURI == comment.RootURI)
 
 		resurrectQuery := `
 			UPDATE comments
@@ -1221,7 +1273,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 
 	// 1.2. Classify the new (or re-created) record against the community ban
 	// history. Only here: a replay or redelivery keeps the recorded value.
-	hideReason, err := c.classifyIndexedComment(ctx, tx, commentID, comment.URI, comment.CommenterDID)
+	hideReason, err := c.classifyIndexedComment(ctx, tx, commentID, comment.URI, comment.CommenterDID, serverBanned, isResurrectionWithSameParent)
 	if err != nil {
 		return err
 	}
@@ -1244,7 +1296,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 	//
 	// IMPORTANT: This reconciliation logic and the increment logic below (in parent count updates)
 	// must stay in sync. Both use the same counting semantics:
-	// - Count ALL comments (including deleted) since deleted comments appear as "[deleted]" placeholders
+	// - Count eligible comments (including deleted) since deleted comments appear as "[deleted]" placeholders
 	// - This ensures reply_count matches the actual visible thread structure
 	// If you modify one, you must review and potentially modify the other.
 	reconcileQuery := `
@@ -1252,7 +1304,7 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 		SET reply_count = (
 			SELECT COUNT(*)
 			FROM comments c
-			WHERE c.parent_uri = $1
+			WHERE c.parent_uri = $1 AND c.count_exclusion IS NULL
 		)
 		WHERE id = $2
 	`
@@ -1285,6 +1337,15 @@ func (c *CommentEventConsumer) indexCommentAndUpdateCounts(ctx context.Context, 
 	// despite out-of-order Jetstream event delivery.
 	//
 	// Test coverage: TestPostConsumer_CommentCountReconciliation in post_consumer_test.go
+	if serverBanned {
+		if err := c.writeCreateNotificationsAfterCounts(ctx, tx, comment, true, repairKeptNotifications); err != nil {
+			return err
+		}
+		if err := c.commitCommentWrite(ctx, tx, comment.URI); err != nil {
+			return fmt.Errorf("commit hidden comment: %w", err)
+		}
+		return nil
+	}
 	if isResurrectionWithSameParent {
 		log.Printf("Resurrection with same parent - skipping parent count increment for: %s", comment.URI)
 		if c.notifications != nil && !skipCreateFanout {

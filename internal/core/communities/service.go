@@ -1334,6 +1334,11 @@ func (s *communityService) SearchCommunities(ctx context.Context, req SearchComm
 	return s.repo.Search(ctx, req)
 }
 
+// SubscriberServerBans is implemented by the instance's community repository.
+type SubscriberServerBans interface {
+	SubscriberServerBan(ctx context.Context, authority, actor string) (bool, error)
+}
+
 // SubscribeToCommunity creates a subscription via write-forward to PDS
 // Uses OAuth session with DPoP authentication for secure PDS communication
 func (s *communityService) SubscribeToCommunity(ctx context.Context, session *oauth.ClientSessionData, communityIdentifier string, contentVisibility int, favorite *bool) (*Subscription, error) {
@@ -1342,6 +1347,16 @@ func (s *communityService) SubscribeToCommunity(ctx context.Context, session *oa
 	}
 
 	userDID := session.AccountDID.String()
+
+	if rules, ok := s.repo.(SubscriberServerBans); ok {
+		banned, err := rules.SubscriberServerBan(ctx, s.instanceDID, userDID)
+		if err != nil {
+			return nil, fmt.Errorf("check subscriber server: %w", err)
+		}
+		if banned {
+			return nil, ErrUnauthorized
+		}
+	}
 
 	// 0 means "omitted" (only the handler produces it). Out-of-range values
 	// that reach the service anyway are treated as the default.

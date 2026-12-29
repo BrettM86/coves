@@ -29,10 +29,11 @@ import (
 // ingested from the firehose; its existing rows stay served, are tombstoned
 // directly by the API delete path, and still accumulate vote/comment counters.
 type PostEventConsumer struct {
-	postRepo      posts.Repository
-	communityRepo communities.Repository
-	userService   users.UserService
-	db            *sql.DB // Direct DB access for atomic count reconciliation
+	serverBanAuthority string
+	postRepo           posts.Repository
+	communityRepo      communities.Repository
+	userService        users.UserService
+	db                 *sql.DB // Direct DB access for atomic count reconciliation
 
 	// nil keeps ingestion independent of moderation media reconciliation.
 	mediaReconciler MediaReconciler
@@ -524,11 +525,16 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 	if err != nil {
 		return false, fmt.Errorf("check post author erasure before updating: %w", err)
 	}
-	if in.authorBridged {
+	var serverBanned bool
+	if in.authorBridged || (c.notifications != nil && c.serverBanAuthority != "") {
 		if err := lockBanSubjectTx(ctx, tx, in.authorDID); err != nil {
 			return false, err
 		}
-		if !c.bridgeTrust.pairedActor(ctx, tx, in.authorDID) {
+		serverBanned, err = postgres.ServerBan(ctx, tx, c.serverBanAuthority, in.authorDID)
+		if err != nil {
+			return false, serverBanEventError(err)
+		}
+		if in.authorBridged && !c.bridgeTrust.pairedActor(ctx, tx, in.authorDID) {
 			in.authorBridged = false
 			in.bridgedAsOf = nil
 		}
@@ -580,7 +586,7 @@ func (c *PostEventConsumer) applyPostContentUpdate(ctx context.Context, in postC
 		}
 	}
 
-	if c.notifications != nil && !erased {
+	if c.notifications != nil && !erased && !serverBanned {
 		if err := c.writePostEditNotifications(ctx, tx, in, storedFacets, storedCreatedAt); err != nil {
 			return false, err
 		}
@@ -661,6 +667,13 @@ func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.
 	// this post or commits first.
 	if err := lockBanSubjectTx(ctx, tx, post.AuthorDID); err != nil {
 		return false, err
+	}
+	// A move during direct fetch can invalidate the precheck. Retry
+	// outside this transaction so the source-specific refusal is recorded.
+	if banned, err := postgres.ServerBan(ctx, tx, c.serverBanAuthority, post.AuthorDID); err != nil {
+		return false, serverBanEventError(err)
+	} else if banned {
+		return false, fmt.Errorf("%w: post author server changed before insert", ErrUnresolvedReference)
 	}
 	if authorBridged && !c.bridgeTrust.pairedActor(ctx, tx, post.AuthorDID) {
 		authorBridged = false
@@ -752,7 +765,7 @@ func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.
 	//
 	// IMPORTANT: This reconciliation logic and the increment logic in CommentEventConsumer
 	// must stay in sync. Both use the same counting semantics:
-	// - Count ALL comments (including deleted) since deleted comments appear as "[deleted]" placeholders
+	// - Count eligible comments (including deleted) since deleted comments appear as "[deleted]" placeholders
 	// - This ensures comment_count matches the actual visible thread structure
 	// If you modify one, you must review and potentially modify the other.
 	// See: comment_consumer.go indexCommentAndUpdateCounts()
@@ -761,7 +774,7 @@ func (c *PostEventConsumer) indexPostIfRevWins(ctx context.Context, post *posts.
 		SET comment_count = (
 			SELECT COUNT(*)
 			FROM comments c
-			WHERE c.root_uri = $1
+			WHERE c.root_uri = $1 AND c.count_exclusion IS NULL
 		)
 		WHERE id = $2
 	`

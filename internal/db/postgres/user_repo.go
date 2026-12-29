@@ -521,7 +521,7 @@ func (r *postgresUserRepo) GetProfileStats(ctx context.Context, did string) (*us
 						WHERE d.subject_uri = p.uri AND d.kind = 'removal' AND d.active
 					)) as post_count,
 			(SELECT COUNT(*) FROM comments c
-				WHERE c.commenter_did = $1 AND c.deleted_at IS NULL
+				WHERE c.commenter_did = $1 AND c.deleted_at IS NULL AND c.hide_reason IS DISTINCT FROM 'account_ban'
 					AND NOT EXISTS (
 						SELECT 1 FROM moderation_decisions d
 						WHERE d.subject_uri IN (c.uri, c.root_uri) AND d.kind = 'removal' AND d.active
@@ -738,7 +738,7 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 					       COUNT(v.uri) FILTER (WHERE v.direction = 'up')   AS upvotes,
 					       COUNT(v.uri) FILTER (WHERE v.direction = 'down') AS downvotes
 					FROM `+table+` t
-					LEFT JOIN votes v ON v.subject_uri = t.uri AND v.deleted_at IS NULL
+					LEFT JOIN votes v ON v.subject_uri = t.uri AND v.deleted_at IS NULL AND v.hide_reason IS NULL
 					WHERE t.uri = ANY($1)
 					GROUP BY t.uri
 				) AS tally
@@ -752,7 +752,7 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	if len(commentRootURIs) > 0 {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE posts AS p
-			SET comment_count = (SELECT COUNT(*) FROM comments c WHERE c.root_uri = p.uri)
+			SET comment_count = (SELECT COUNT(*) FROM comments c WHERE c.root_uri = p.uri AND c.count_exclusion IS NULL)
 			WHERE p.uri = ANY($1)`, pq.Array(commentRootURIs)); err != nil {
 			return fmt.Errorf("failed to recount post comment counts for did=%s: %w", did, err)
 		}
@@ -760,7 +760,7 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	if len(commentParentURIs) > 0 {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE comments AS p
-			SET reply_count = (SELECT COUNT(*) FROM comments c WHERE c.parent_uri = p.uri)
+			SET reply_count = (SELECT COUNT(*) FROM comments c WHERE c.parent_uri = p.uri AND c.count_exclusion IS NULL)
 			WHERE p.uri = ANY($1)`, pq.Array(commentParentURIs)); err != nil {
 			return fmt.Errorf("failed to recount comment reply counts for did=%s: %w", did, err)
 		}
@@ -800,6 +800,10 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 		return fmt.Errorf("failed to delete community_content_label_records for did=%s: %w", did, err)
 	}
 
+	// Refused versions can exist without an indexed post.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM server_refused_post_versions WHERE starts_with(post_uri, 'at://' || $1 || '/')", did); err != nil {
+		return fmt.Errorf("delete refused post versions: %w", err)
+	}
 	// 10. Delete posts (explicit DELETE - fk_author CASCADE removed in migration 034)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE author_did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete posts for did=%s: %w", did, err)

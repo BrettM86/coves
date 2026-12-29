@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"net/url"
+	"strings"
 	"time"
 
 	"Coves/internal/core/bridgedvotes"
+	"Coves/internal/core/moderation"
 )
 
 // maxBridgedCount aliases the shared ceiling both ingestion channels enforce on a
@@ -62,6 +65,20 @@ func NewBridgeTrust(pdsHosts []string) *BridgeTrust {
 		}
 	}
 	return &BridgeTrust{hosts: m}
+}
+
+// HasBridgeHostname warns about a host-wide PDS ban even before the first
+// bridged user is indexed. It must never be used to authorize bridge claims.
+func (b *BridgeTrust) HasBridgeHostname(hostname string) bool {
+	if b == nil {
+		return false
+	}
+	for endpoint := range b.hosts {
+		if moderation.ServerPDSHostname(endpoint) == hostname {
+			return true
+		}
+	}
+	return false
 }
 
 // TrustsPDS reports whether pdsURL is a configured trusted bridge PDS host.
@@ -157,4 +174,25 @@ func validatedBridgedStats(stats *BridgedStatsFromJetstream, uri string) (up, do
 		return 0, 0, time.Time{}, false
 	}
 	return stats.Upvotes, stats.Downvotes, t, true
+}
+
+// ServerBanDomains projects the configured trust roots into the instance's
+// database so read-time filters can recheck origin after identity moves.
+func (b *BridgeTrust) ServerBanDomains() map[string]string {
+	domains := make(map[string]string, len(b.hosts))
+	for endpoint := range b.hosts {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Hostname() == "" {
+			continue
+		}
+		host := parsed.Hostname()
+		domain := host
+		if strings.Contains(host, ".") {
+			domain = extractDomainFromHandle(host)
+		}
+		if domain != "" {
+			domains[endpoint] = domain
+		}
+	}
+	return domains
 }

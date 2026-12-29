@@ -159,6 +159,9 @@ func TestCreateVote_AccountBan(t *testing.T) {
 		setup      func(t *testing.T, accountDID string)
 		wantBanned bool
 	}{
+		{"a server ban refuses the vote", fixtures.DID("serverbanvote"), postURI, func(t *testing.T, accountDID string) {
+			t.Cleanup(fixtures.ServerBanAuthor(t, db, accountDID))
+		}, true},
 		{"a permanent account ban refuses the vote", fixtures.DID("acctbanvoteperm"), postURI, func(t *testing.T, accountDID string) {
 			moderator.Ban(t, accountDID, nil)
 		}, true},

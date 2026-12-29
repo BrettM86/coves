@@ -25,7 +25,6 @@ import (
 	"Coves/internal/validation"
 
 	lru "github.com/hashicorp/golang-lru/v2"
-	"golang.org/x/net/publicsuffix"
 	"golang.org/x/time/rate"
 )
 
@@ -1879,47 +1878,7 @@ func admitCommunityOrigin(bt *BridgeTrust, did, pdsURL, handle, origin string) s
 //   - "c-gaming.coves.co.uk" → "coves.co.uk" (not "co.uk")
 //   - "c-gaming.example.com.au" → "example.com.au" (not "com.au")
 func extractDomainFromHandle(handle string) string {
-	// Remove leading ! if present
-	handle = strings.TrimPrefix(handle, "!")
-
-	// Check for @-separated format (e.g., "gaming@coves.social")
-	if strings.Contains(handle, "@") {
-		parts := strings.Split(handle, "@")
-		if len(parts) == 2 {
-			domain := parts[1]
-			// Validate and extract eTLD+1 from the @-domain part
-			registrable, err := publicsuffix.EffectiveTLDPlusOne(domain)
-			if err != nil {
-				// If publicsuffix fails, fall back to returning the full domain part
-				// This handles edge cases like localhost, IP addresses, etc.
-				log.Printf("DEBUG: publicsuffix failed for @-format handle domain %q, using raw domain: %v", domain, err)
-				return domain
-			}
-			return registrable
-		}
-		return ""
-	}
-
-	// For DNS-style handles (e.g., "c-gaming.coves.social")
-	// Extract the registrable domain (eTLD+1) using publicsuffix
-	// This correctly handles multi-part TLDs like .co.uk, .com.au, etc.
-	registrable, err := publicsuffix.EffectiveTLDPlusOne(handle)
-	if err != nil {
-		// If publicsuffix fails (e.g., invalid TLD, localhost, IP address)
-		// fall back to naive extraction (last 2 parts)
-		// WARNING: This is incorrect for multi-part TLDs (.co.uk -> would return "co.uk")
-		// but maintains compatibility for localhost/dev environments
-		parts := strings.Split(handle, ".")
-		if len(parts) < 2 {
-			log.Printf("DEBUG: Invalid handle format (no dots): %q", handle)
-			return "" // Invalid handle
-		}
-		fallbackDomain := strings.Join(parts[len(parts)-2:], ".")
-		log.Printf("DEBUG: publicsuffix failed for handle %q, using naive fallback: %q (error: %v)", handle, fallbackDomain, err)
-		return fallbackDomain
-	}
-
-	return registrable
+	return validation.HandleDomain(handle)
 }
 
 // handleSubscription processes subscription create/update/delete events
@@ -1966,6 +1925,13 @@ func (c *CommunityEventConsumer) createSubscription(ctx context.Context, userDID
 		return err
 	}
 
+	if rules, ok := c.repo.(communities.SubscriberServerBans); ok {
+		banned, err := rules.SubscriberServerBan(ctx, c.instanceDID, userDID)
+		if err != nil || banned {
+			return serverBanEventError(err)
+		}
+	}
+
 	// Extract contentVisibility with clamping and default value
 	contentVisibility := extractContentVisibility(commit.Record)
 	// An absent or non-boolean favorite indexes as not a favorite.
@@ -1997,7 +1963,7 @@ func (c *CommunityEventConsumer) createSubscription(ctx context.Context, userDID
 	// Idempotent for Jetstream replays: a conflict on (user, community) updates
 	// the stored record pointer, contentVisibility and favorite instead of erroring. subscriber_count is
 	// maintained by a database trigger on community_subscriptions, not here.
-	_, err := c.repo.SubscribeWithCount(ctx, subscription)
+	indexed, err := c.repo.SubscribeWithCount(ctx, subscription)
 	if err != nil {
 		// If already exists, that's fine (idempotency)
 		if communities.IsConflict(err) {
@@ -2015,6 +1981,10 @@ func (c *CommunityEventConsumer) createSubscription(ctx context.Context, userDID
 			return fmt.Errorf("%w: failed to index subscription: %v", ErrUnresolvedReference, err)
 		}
 		return fmt.Errorf("failed to index subscription: %w", err)
+	}
+
+	if indexed == nil {
+		return nil // Subscriber erased before indexing.
 	}
 
 	log.Printf("✓ Indexed subscription: %s -> %s (visibility: %d)",

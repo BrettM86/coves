@@ -18,6 +18,8 @@ package validation
 import (
 	"errors"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -224,4 +226,27 @@ func isAlphabetic(label string) bool {
 		}
 	}
 	return true
+}
+
+// HandleDomain returns the registrable domain used by bridge trust. Handles
+// outside the public suffix list retain the local development fallback.
+func HandleDomain(handle string) string {
+	handle = strings.TrimPrefix(handle, "!")
+	if _, host, ok := strings.Cut(handle, "@"); ok {
+		if strings.Contains(host, "@") {
+			return ""
+		}
+		if domain, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+			return domain
+		}
+		return host
+	}
+	if domain, err := publicsuffix.EffectiveTLDPlusOne(handle); err == nil {
+		return domain
+	}
+	parts := strings.Split(handle, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.Join(parts[len(parts)-2:], ".")
 }

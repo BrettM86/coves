@@ -19,6 +19,11 @@ func validateMutationFields(key, expectedVersion, reason, privateNote string) er
 	if err := validateMutationBaseFields(key, expectedVersion, privateNote); err != nil {
 		return err
 	}
+	return ValidateRemovalReason(reason)
+}
+
+// ValidateRemovalReason accepts only operator-selectable moderation reasons.
+func ValidateRemovalReason(reason string) error {
 	if reason == "" || len(reason) > 640 || !utf8.ValidString(reason) {
 		return fmt.Errorf("%w: reason must be 1-640 UTF-8 bytes", ErrInvalidRequest)
 	}

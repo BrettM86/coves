@@ -53,7 +53,9 @@ func timelineWeightedHotRankSQL(alias, nowExpr, contentVisibilityExpr string) st
 // visibility gate (visJoin, visWhere, blockFilter). A community with no such
 // posts gets no row, so it contributes nothing at levels 1-2.
 func timelineFrequencyThresholdsCTE(visJoin, visWhere, blockFilter string) string {
-	return fmt.Sprintf(`WITH frequency_thresholds AS (
+	// Materialize once: repeating the per-author moderation checks for each
+	// outer candidate makes the cost quadratic under instance server bans.
+	return fmt.Sprintf(`WITH frequency_thresholds AS MATERIALIZED (
 			SELECT ranked.community_did, ranked.score AS threshold
 			FROM (
 				SELECT p.community_did, p.score, fs.content_visibility,

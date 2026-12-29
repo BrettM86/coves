@@ -20,8 +20,10 @@ import (
 	"Coves/internal/atproto/oauth"
 	"Coves/internal/atproto/pds"
 	"Coves/internal/atproto/utils"
+	"Coves/internal/core/accountbans"
 	"Coves/internal/core/posts"
 	"Coves/internal/core/users"
+	"Coves/internal/db/postgres"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/repo" //nolint:staticcheck // SA1019: atproto/repo.LoadRepoFromCAR expands the whole MST eagerly; untrusted CARs need the lazy loader
@@ -683,6 +685,60 @@ func (c *PostEventConsumer) authorWasErased(ctx context.Context, did string) (bo
 	return erased, nil
 }
 
+// A community can only refuse a version that actually names it. The same
+// author URI and CID in a different community's acceptance have no effect.
+type refusedPostVersion struct {
+	communityDID string
+	uri          string
+	cid          string
+}
+
+// checkPostRefusal ties the two independent record gates together by the
+// pinned version. Advance the source gate and remember the version atomically.
+// A new CID can still be indexed after the rule is lifted.
+func (c *PostEventConsumer) checkPostRefusal(ctx context.Context, version refusedPostVersion, sourceURI, rev string, refuse bool) (bool, error) {
+	if c.serverBanAuthority == "" {
+		return false, nil
+	}
+	if !refuse {
+		var refused bool
+		err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM server_refused_post_versions
+			WHERE authority_did=$1 AND community_did=$2 AND post_uri=$3 AND post_cid=$4
+		)`, c.serverBanAuthority, version.communityDID, version.uri, version.cid).Scan(&refused)
+		if err != nil {
+			return false, fmt.Errorf("read refused post version: %w", err)
+		}
+		return refused, nil
+	}
+
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin post refusal: %w", err)
+	}
+	defer tx.Rollback()
+	// Source order and subject identity are independent. A stale acceptance
+	// cannot lower the watermark, but it can pin a different refused CID.
+	if _, err := tryAdvanceRecordRev(ctx, tx, sourceURI, rev); err != nil {
+		return true, err
+	}
+	authorDID, _, _, _ := parseRecordURI(version.uri)
+	erased, err := c.authorErasureGateTx(ctx, tx, authorDID)
+	if err != nil || erased {
+		return true, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO server_refused_post_versions (authority_did, community_did, post_uri, post_cid)
+		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+		c.serverBanAuthority, version.communityDID, version.uri, version.cid); err != nil {
+		return false, fmt.Errorf("store refused post version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit post refusal: %w", err)
+	}
+	return true, nil
+}
+
 // upsertAuthorPost indexes an author-repo post and opens (or refreshes) the
 // pending admission the community will decide against.
 //
@@ -753,6 +809,19 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 	if err != nil {
 		return fmt.Errorf("%w: failed to verify community %s exists: %v", errValidationInfra, record.Community, err)
 	}
+	// A bridged group can post as itself before its community profile
+	// arrives. Only the indexed community can establish the exemption.
+	// For other authors, record a refusal even if the target is pending.
+	if exists || authorDID != record.Community {
+		serverBanned, err := c.authorServerBanned(ctx, authorDID)
+		if err != nil {
+			return err
+		}
+		version := refusedPostVersion{communityDID: record.Community, uri: uri, cid: commit.CID}
+		if refused, err := c.checkPostRefusal(ctx, version, uri, commit.Rev, serverBanned && !found); err != nil || refused {
+			return err
+		}
+	}
 	if !exists {
 		log.Printf("Error: cannot index %s before its community %s is indexed", uri, record.Community)
 		return fmt.Errorf("%w: community not found: %s - cannot index post before community",
@@ -815,7 +884,9 @@ func (c *PostEventConsumer) upsertAuthorPost(ctx context.Context, authorDID stri
 	// older one would drag evaluated_cid backwards onto content the row no
 	// longer holds, flipping an accepted post to pending_reacceptance on a
 	// duplicate delivery.
-	if !applied && !c.revIsCurrent(ctx, uri, commit.Rev) {
+	// A same-revision replay may repair an admission only for a post that
+	// exists. A refusal also advances the gate, without inserting a post.
+	if !applied && (!found || !c.revIsCurrent(ctx, uri, commit.Rev)) {
 		return nil
 	}
 
@@ -1238,10 +1309,50 @@ func (c *PostEventConsumer) applyAcceptance(
 		return nil
 	}
 
+	// The community's pin is not evidence of account activity. Check only
+	// local evidence until a direct fetch validates the CID and community.
+	authorDID, _, _, _ := parseRecordURI(decision.Subject.URI)
+	var banned bool
+	if !indexed {
+		if subjectCollection != PostV2Collection {
+			return fmt.Errorf("%w: acceptance names subject %s, which is not a %s record",
+				ErrPermanentEvent, decision.Subject.URI, PostV2Collection)
+		}
+		banned, err = postgres.ServerBan(ctx, c.db, c.serverBanAuthority, authorDID)
+		if err != nil && !errors.Is(err, accountbans.ErrServerUnresolved) {
+			return err
+		}
+	}
+	acceptanceURI := recordURI(communityDID, posts.AcceptanceCollection, commit.RKey)
+	version := refusedPostVersion{communityDID: communityDID, uri: decision.Subject.URI, cid: decision.Subject.CID}
+	if refused, err := c.checkPostRefusal(ctx, version, acceptanceURI, commit.Rev, banned); err != nil || refused {
+		return err
+	}
+	// A prior refusal may have advanced the acceptance gate before a
+	// different version arrived through the author's own repository.
+	if c.serverBanAuthority != "" {
+		status, err := recordRevStatus(ctx, c.db, acceptanceURI, commit.Rev)
+		if err != nil || status == RevGateStale {
+			return err
+		}
+	}
+
 	indexedCommunity := stored.communityDID
 	switch {
 	case !indexed:
-		if err := c.convergeOnAcceptedSubject(ctx, communityDID, decision, subjectCollection); err != nil {
+		record, err := c.fetchAcceptedSubject(ctx, communityDID, decision)
+		if err != nil {
+			return err
+		}
+		banned, err := c.authorServerBanned(ctx, authorDID)
+		if err != nil {
+			return err
+		}
+		if banned {
+			_, err := c.checkPostRefusal(ctx, version, acceptanceURI, commit.Rev, true)
+			return err
+		}
+		if err := c.indexAcceptedSubject(ctx, communityDID, decision, record); err != nil {
 			return err
 		}
 	case indexedCommunity != communityDID:
@@ -1287,7 +1398,7 @@ func (c *PostEventConsumer) applyAcceptance(
 	result, err := c.admissions.ApplyAcceptance(ctx, posts.ApplyAcceptanceCommand{
 		CommunityDID:   communityDID,
 		PostURI:        decision.Subject.URI,
-		AcceptanceURI:  recordURI(communityDID, posts.AcceptanceCollection, commit.RKey),
+		AcceptanceURI:  acceptanceURI,
 		AcceptanceRkey: commit.RKey,
 		PinnedCID:      decision.Subject.CID,
 		Watermark:      watermark,
@@ -1300,31 +1411,22 @@ func (c *PostEventConsumer) applyAcceptance(
 	return nil
 }
 
-// convergeOnAcceptedSubject reads an accepted post straight from its author's
-// PDS and indexes it (§5.4).
+// fetchAcceptedSubject validates an accepted post from its author's PDS (§5.4).
 //
 // Redrive alone cannot solve acceptance-before-post: bounded retries cannot
 // manufacture an event that a relay-coverage gap will never deliver. This is
 // the mechanism that makes convergence a guarantee rather than a bet on full
 // relay coverage — and because it is an outbound request whose destination is
 // chosen by a stranger's record, most of what follows is refusals.
-func (c *PostEventConsumer) convergeOnAcceptedSubject(
+func (c *PostEventConsumer) fetchAcceptedSubject(
 	ctx context.Context,
 	communityDID string,
 	decision *communityDecisionRecord,
-	subjectCollection string,
-) error {
-	if subjectCollection != PostV2Collection {
-		// An acceptance is about an author-repo post. A subject in any other
-		// collection is not a thing this community can accept, and no retry
-		// changes which collection a URI names.
-		return fmt.Errorf("%w: acceptance names subject %s, which is not a %s record",
-			ErrPermanentEvent, decision.Subject.URI, PostV2Collection)
-	}
+) (*AuthorPostRecord, error) {
 	if c.postFetcher == nil {
 		// Without the fetch the only convergence mechanism left is redrive, so
 		// the event must stay retryable rather than be dropped.
-		return fmt.Errorf("acceptance for unindexed post %s: no direct fetcher is wired, so only redrive can converge",
+		return nil, fmt.Errorf("acceptance for unindexed post %s: no direct fetcher is wired, so only redrive can converge",
 			decision.Subject.URI)
 	}
 
@@ -1333,7 +1435,7 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 		// The fetcher has already sorted definite answers (the PDS was reached
 		// and said the record does not exist) as permanent; those pass through.
 		if errors.Is(err, ErrPermanentEvent) {
-			return fmt.Errorf("fetching the accepted post %s directly: %w", decision.Subject.URI, err)
+			return nil, fmt.Errorf("fetching the accepted post %s directly: %w", decision.Subject.URI, err)
 		}
 		// Everything else — a PDS that is down, slow, or briefly unreachable —
 		// is the ordinary case the redrive is for. But the PDS being dialled
@@ -1341,7 +1443,7 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 		// an UNRESOLVED reference rather than a transient fault: retrying
 		// in-line would multiply a slow host's timeout by the retry count, on
 		// this lane, per acceptance naming it.
-		return fmt.Errorf("%w: fetching the accepted post %s directly: %v",
+		return nil, fmt.Errorf("%w: fetching the accepted post %s directly: %v",
 			ErrUnresolvedReference, decision.Subject.URI, err)
 	}
 
@@ -1353,13 +1455,13 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 	// PERMANENT: the pinned version is gone from the repo and no retry brings
 	// it back, so re-fetching the same mismatch ten times is pure noise.
 	if fetched.CID != decision.Subject.CID {
-		return fmt.Errorf("%w: the PDS serving %s returned CID %s, but the acceptance pinned %s",
+		return nil, fmt.Errorf("%w: the PDS serving %s returned CID %s, but the acceptance pinned %s",
 			ErrPermanentEvent, decision.Subject.URI, fetched.CID, decision.Subject.CID)
 	}
 
 	record, err := parseAuthorPostRecord(fetched.Record)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Cross-community acceptance is the privileged fork/import flow, and §10.2
@@ -1370,10 +1472,16 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 	// PERMANENT: the record's community field is immutable across updates
 	// (§3.1), so this can never become valid.
 	if record.Community != communityDID {
-		return fmt.Errorf("%w: %s names community %s, but the acceptance came from %s (the fork/import flow is not built)",
+		return nil, fmt.Errorf("%w: %s names community %s, but the acceptance came from %s (the fork/import flow is not built)",
 			ErrPermanentEvent, decision.Subject.URI, record.Community, communityDID)
 	}
 
+	return record, nil
+}
+
+func (c *PostEventConsumer) indexAcceptedSubject(
+	ctx context.Context, communityDID string, decision *communityDecisionRecord, record *AuthorPostRecord,
+) error {
 	authorDID, _, rkey, _ := parseRecordURI(decision.Subject.URI)
 
 	facetsJSON, embedJSON, labelsJSON, err := serializePostContent(
@@ -1394,7 +1502,7 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 		record:    record,
 		commit: &CommitEvent{
 			Operation: "create", Collection: PostV2Collection,
-			RKey: rkey, CID: fetched.CID,
+			RKey: rkey, CID: decision.Subject.CID,
 		},
 		facets: facetsJSON, embed: embedJSON, labels: labelsJSON,
 		bridgedUpvotes: up, bridgedDownvotes: down, bridgedAsOf: asOf, authorBridged: bridged,
@@ -1426,7 +1534,7 @@ func (c *PostEventConsumer) convergeOnAcceptedSubject(
 		if _, err := c.admissions.UpsertPending(ctx, posts.UpsertPendingCommand{
 			CommunityDID: communityDID,
 			PostURI:      decision.Subject.URI,
-			EvaluatedCID: fetched.CID,
+			EvaluatedCID: decision.Subject.CID,
 		}); err != nil {
 			return fmt.Errorf("recording the pending admission for fetched post %s: %w", decision.Subject.URI, err)
 		}

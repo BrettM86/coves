@@ -57,6 +57,10 @@ type Comment struct {
 	BridgedDownvoteCount int        `json:"bridgedDownvoteCount" db:"bridged_downvote_count"`
 	BridgedStatsAsOf     *time.Time `json:"bridgedStatsAsOf,omitempty" db:"bridged_stats_as_of"`
 
+	// ExcludedReplies are placeholders that still link to descendants but
+	// must not contribute to the public reply count.
+	ExcludedReplies int `json:"-" db:"-"`
+
 	// CommenterRestricted is true when the commenter's account is restricted
 	// on this instance at read time (an in-force instance account ban). It is
 	// read, never stored, and set only by the thread reads (replies by parent

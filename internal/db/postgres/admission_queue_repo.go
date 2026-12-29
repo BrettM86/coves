@@ -2,9 +2,13 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"Coves/internal/core/accountbans"
 	"Coves/internal/core/posts"
 )
 
@@ -71,6 +75,10 @@ func (r *postgresAdmissionRepo) ListPendingSubjects(ctx context.Context, limit i
 	// re-checks every subject. ORDER BY created_at is the queue discipline: a
 	// queue served newest-first starves its own backlog, and the post that has
 	// waited longest is the one whose author is already wondering where it went.
+	resolved, err := r.resolvePendingAuthor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	query := `
 		SELECT admissions.community_did, admissions.post_uri, admissions.created_at
 		FROM community_post_admissions AS admissions
@@ -81,24 +89,14 @@ func (r *postgresAdmissionRepo) ListPendingSubjects(ctx context.Context, limit i
 		  ON communities.did = admissions.community_did
 		 AND communities.pds_refresh_token_encrypted IS NOT NULL
 		WHERE admissions.status IN ('pending', 'pending_reacceptance')
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM moderation_decisions AS decisions
-			JOIN moderation_actions AS actions ON actions.id = decisions.active_action_id
-			WHERE decisions.subject_uri = 'at://' || posts.author_did
-			  AND decisions.authority_did = $2
-			  AND decisions.scope_kind = 'instance'
-			  AND decisions.kind = 'removal'
-			  AND decisions.active
-			  AND actions.subject_kind = 'account'
-			  AND (actions.expires_at IS NULL OR actions.expires_at > now())
-		  )
-		  AND NOT ` + communityRemovedSQL("admissions.community_did", "$2") + `
+		  AND NOT ` + accountbans.IndividualBanSQL("posts.author_did", "now()", "$2") + `
+          AND COALESCE(server_ban_reason($2, posts.author_did) = '', posts.author_did = $3)
+          AND NOT ` + communityRemovedSQL("admissions.community_did", "$2") + `
 		ORDER BY admissions.created_at ASC
 		LIMIT $1
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, limit, r.accountBanAuthorityDID)
+	rows, err := r.db.QueryContext(ctx, query, limit, r.accountBanAuthorityDID, resolved)
 	if err != nil {
 		return nil, fmt.Errorf("listing the acceptance engine's pending subjects: %w", err)
 	}
@@ -152,4 +150,42 @@ func (r *postgresAdmissionRepo) CountRecentAdmissions(
 		return 0, fmt.Errorf("counting recent admissions for %s in %s: %w", authorDID, communityDID, err)
 	}
 	return count, nil
+}
+
+// resolvePendingAuthor gives a pre-rule submission without a users row a
+// chance to recover. Try one missing author per pass outside the ordinary
+// window, so one unreachable directory entry cannot block eligible posts.
+func (r *postgresAdmissionRepo) resolvePendingAuthor(ctx context.Context) (string, error) {
+	if r.admissionIdentity == nil {
+		return "", nil
+	}
+	var actor string
+	err := r.db.QueryRowContext(ctx, `
+        SELECT p.author_did FROM community_post_admissions a
+        JOIN posts p ON p.uri=a.post_uri AND p.deleted_at IS NULL
+        JOIN communities c ON c.did=a.community_did AND c.pds_refresh_token_encrypted IS NOT NULL
+        WHERE a.status IN ('pending','pending_reacceptance')
+          AND EXISTS (SELECT 1 FROM instance_server_bans WHERE authority_did=$1)
+          AND NOT EXISTS (SELECT 1 FROM account_identities WHERE did=p.author_did AND paired)
+          AND server_ban_reason($1,p.author_did) IS NULL
+          AND NOT `+accountbans.IndividualBanSQL("p.author_did", "now()", "$1")+`
+          AND NOT `+communityRemovedSQL("a.community_did", "$1")+`
+        ORDER BY random() LIMIT 1`, r.accountBanAuthorityDID).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find unverified pending author: %w", err)
+	}
+	reason, err := resolveServerBan(ctx, r.db, r.accountBanAuthorityDID, actor, r.admissionIdentity)
+	if err != nil {
+		if !errors.Is(err, accountbans.ErrServerUnresolved) {
+			slog.Warn("pending submission deferred after server identity lookup failed")
+		}
+		return "", nil
+	}
+	if reason != "" {
+		return "", nil
+	}
+	return actor, nil
 }

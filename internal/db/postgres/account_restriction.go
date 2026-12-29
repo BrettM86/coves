@@ -50,7 +50,8 @@ func visibleToViewerUnlessRestrictedSQL(authorExpr, viewerExpr, authorityExpr st
 // instance and restricts no account, so production wiring must set it with
 // WithAccountRestrictionAuthority.
 type accountRestriction struct {
-	authorityDID string
+	subscriptionIdentity ServerIdentityLookup
+	authorityDID         string
 	// localInstanceDomain is this instance's own domain, set with
 	// WithLocalInstanceDomain. Only the community repository reads it, to
 	// record flag events of communities with that origin as native.

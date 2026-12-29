@@ -178,3 +178,21 @@ func TestNotificationList_AccountBanReferenceStates(t *testing.T) {
 		})
 	}
 }
+
+func TestServerBanRedactsNotificationReference(t *testing.T) {
+	t.Parallel()
+	f := newUnreadCountFixture(t)
+	author := fixtures.DID("notifyserver")
+	record := seedActorComment(t, f.db, author, f.root, testkit.TID(), f.sortAt)
+	f.listNotificationAt(t, f.recipient, author, "postReply", record, f.root, f.root, f.sortAt.Add(time.Second))
+	lift := fixtures.ServerBanAuthor(t, f.db, author)
+	check := func(want notifications.ReferenceState) {
+		t.Helper()
+		page := f.listPage(t, f.recipient, "", 10)
+		require.Len(t, page.Notifications, 1)
+		assert.Equal(t, want, page.Notifications[0].Record.State)
+	}
+	check(notifications.ReferenceRemovedByServerAdmin)
+	lift()
+	check(notifications.ReferenceLive)
+}

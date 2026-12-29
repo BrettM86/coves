@@ -483,8 +483,8 @@ func TestOrderedProfileLegacy(t *testing.T) {
 	for _, state := range []string{"incomplete", "deleted"} {
 		t.Run(state, func(t *testing.T) {
 			s := orderedStore(t)
-			testkit.MigrateDownTo(t, s.db, 128)
 			s.seed(t, users.IndexSourceAccount)
+			testkit.MigrateDownTo(t, s.db, 128)
 			rev := increasingTIDs(t, 2)
 			a, b := orderedEvent(t, rev[0], "A"), orderedEvent(t, rev[1], "B")
 			previous := "A"

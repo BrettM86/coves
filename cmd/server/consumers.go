@@ -281,6 +281,7 @@ func warnIfNoPrimaryFeed(feeds []jetstream.Feed) {
 // buildVoteConsumer builds the vote consumer registered on the feed.
 func (a *application) buildVoteConsumer() *jetstream.VoteEventConsumer {
 	return jetstream.NewVoteEventConsumer(a.voteRepo, a.userService, a.db,
+		jetstream.WithVoteIdentityRefreshFailureTTL(a.cfg.Identity.NegativeCacheTTL),
 		jetstream.WithVoteDeletedAccounts(postgresRepo.NewDeletedAccountRepository(a.db)),
 		jetstream.WithVoteBridgeTrust(a.bridgeTrust),
 		jetstream.WithVoteNotifications(a.notificationRepo),
@@ -291,6 +292,8 @@ func (a *application) buildVoteConsumer() *jetstream.VoteEventConsumer {
 func (a *application) buildCommentConsumer() *jetstream.CommentEventConsumer {
 	options := []jetstream.CommentEventConsumerOption{
 		jetstream.WithCommentBridgeTrust(a.bridgeTrust),
+		jetstream.WithCommentServerIdentity(a.userService),
+		jetstream.WithCommentIdentityRefreshFailureTTL(a.cfg.Identity.NegativeCacheTTL),
 		jetstream.WithCommentMediaReconciler(a.mediaReconciler),
 		jetstream.WithCommentNotifications(a.notificationRepo),
 		jetstream.WithCommentCommunityRemovals(a.communityCommentRemovals),
@@ -319,6 +322,7 @@ func (a *application) buildPostConsumer() *jetstream.PostEventConsumer {
 		jetstream.PrivatePostFetcherOptions(a.allowPrivateHosts())...)
 	options := []jetstream.PostEventConsumerOption{
 		jetstream.WithPostBridgeTrust(a.bridgeTrust),
+		jetstream.WithPostServerBanAuthority(a.cfg.Instance.DID),
 		jetstream.WithPostIdentityResolver(a.identityResolver),
 		jetstream.WithPostIdentityRefreshFailureTTL(a.cfg.Identity.NegativeCacheTTL),
 		jetstream.WithAdmissions(a.admissionRepo),

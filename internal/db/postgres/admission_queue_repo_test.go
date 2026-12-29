@@ -501,3 +501,22 @@ func TestListPendingSubjects_ExcludesRemovedCommunities(t *testing.T) {
 	assert.Subset(t, subjectURIs(subjects), []string{pending, pendingReacceptance, eligible},
 		"after the community is restored its pending rows are listed again")
 }
+
+func TestServerBanDoesNotStarveEligibleAdmissions(t *testing.T) {
+	t.Parallel()
+	db := testkit.DB(t)
+	community := hostedCommunity(t, db, "serverqueue")
+	banned := fixtures.DID("banned")
+	other := fixtures.DID("allowed")
+	fixtures.User(t, db, "allowed.example.org", other)
+	_, err := db.ExecContext(t.Context(), "INSERT INTO account_identities(did,handle,pds_url,paired) SELECT did,handle,pds_url,true FROM users WHERE did=$1", other)
+	require.NoError(t, err)
+	seedPendingPostsByAuthor(t, db, community, banned, 1, 2*time.Hour)
+	seedPendingPostsByAuthor(t, db, community, other, 1, time.Hour)
+	fixtures.ServerBanAuthor(t, db, banned)
+	repo := NewAdmissionRepository(db, fixtures.ModerationOutcomeGates(t), WithAccountBanAuthority(fixtures.InstanceDID()))
+	subjects, err := repo.ListPendingSubjects(t.Context(), 1)
+	require.NoError(t, err)
+	require.Len(t, subjects, 1)
+	assert.True(t, strings.HasPrefix(subjects[0].PostURI, "at://"+other+"/"), subjects[0].PostURI)
+}

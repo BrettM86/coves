@@ -575,6 +575,10 @@ func oauthScopes() []string {
 	}
 }
 
+func (a *application) hydrateServerIdentity(ctx context.Context, actor string) error {
+	return jetstream.HydrateServerIdentity(ctx, a.userService, actor)
+}
+
 func (a *application) buildRepositories() {
 	a.bridgeTrust = jetstream.NewBridgeTrust(a.cfg.Instance.TrustedBridgePDSHosts)
 	if len(a.cfg.Instance.TrustedBridgePDSHosts) > 0 {
@@ -594,6 +598,7 @@ func (a *application) buildRepositories() {
 	// native in its nsfw flag events.
 	communityOptions := []postgresRepo.AccountRestrictionOption{
 		accountRestriction, postgresRepo.WithLocalInstanceDomain(a.cfg.Instance.Domain),
+		postgresRepo.WithSubscriptionIdentity(jetstream.DebounceServerLookup(a.cfg.Identity.NegativeCacheTTL, a.hydrateServerIdentity)),
 	}
 	if a.classificationRepo != nil {
 		a.classificationRepo.WithScoreAlertBridgeTrust(a.bridgeTrust.TrustsActor, a.bridgeTrust.TrustsPDS)
@@ -635,7 +640,7 @@ func (a *application) buildModerationOutcomeGates() error {
 // buildModerationOutcomeGates must run first.
 func (a *application) buildAdmissionRepository() {
 	a.admissionRepo = postgresRepo.NewAdmissionRepository(a.db, a.moderationOutcomeGates,
-		postgresRepo.WithAccountBanAuthority(a.cfg.Instance.DID))
+		postgresRepo.WithAccountBanAuthority(a.cfg.Instance.DID), postgresRepo.WithAdmissionIdentity(a.hydrateServerIdentity))
 }
 
 // buildCommunityCommentRemovalRepository builds the community comment removal
@@ -718,7 +723,7 @@ func (a *application) buildServices(ctx context.Context) error {
 	// social.coves.actor.profile from their PDS asynchronously while the user
 	// is indexed, by either door: the firehose's IndexUser and the OAuth
 	// callback's IndexAuthenticatedUser share that tail.
-	a.accountBans = postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID)
+	a.accountBans = postgresRepo.NewAccountBanVisibilityReader(a.db, a.cfg.Instance.DID)
 	// Every DID-keyed email — signed-in verification codes and deletion codes
 	// alike — spends this one budget.
 	emailBudget := postgresRepo.NewEmailBudget(a.db, a.cfg.Signup.EmailDailyBudget)
@@ -854,7 +859,7 @@ func (a *application) buildServices(ctx context.Context) error {
 		Hosted:        postgresRepo.NewHostedCommunityQuery(a.db),
 		Removals:      postgresRepo.NewCommunityRemovalReader(a.db, a.cfg.Instance.DID),
 		Roles:         communityRoles,
-		AccountBans:   a.accountBans,
+		AccountBans:   postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID).WithServerIdentity(a.hydrateServerIdentity),
 		AccountStatus: postgresRepo.NewAccountStatusRepository(a.db),
 		Admins:        a.moderationAuthority,
 		Now:           time.Now,
@@ -993,7 +998,7 @@ func (a *application) buildServices(ctx context.Context) error {
 		posts.WithAdmissionPolicy(posts.AdmissionPolicy{
 			Ledger:      postgresRepo.NewSubmissionLedger(a.db),
 			Bans:        postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates),
-			AccountBans: postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID),
+			AccountBans: postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID).WithServerIdentity(a.hydrateServerIdentity),
 			Limits: posts.SubmissionLimits{
 				MaxPerAuthorPerCommunity: a.cfg.Submissions.MaxPerAuthorPerCommunity,
 				Window:                   a.cfg.Submissions.Window,
@@ -1016,7 +1021,7 @@ func (a *application) buildServices(ctx context.Context) error {
 	a.voteService = votes.NewService(a.voteRepo, a.oauthClient, a.oauthStore, nil,
 		votes.WithCommunityBans(postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates)),
 		votes.WithCommunityRemovals(postgresRepo.NewCommunityRemovalReader(a.db, a.cfg.Instance.DID)),
-		votes.WithAccountBans(postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID)))
+		votes.WithAccountBans(postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID).WithServerIdentity(a.hydrateServerIdentity)))
 
 	a.notificationService = notifications.NewService(a.notificationRepo.(notifications.ReadRepository))
 	a.notificationListService = notifications.NewListService(a.notificationRepo.(notifications.ReadRepository), a.userRepo, a.postRepo, a.commentRepo)
@@ -1103,7 +1108,7 @@ func (a *application) buildServices(ctx context.Context) error {
 		a.oauthClient, a.oauthStore, nil,
 		comments.WithCommunityBans(postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates)),
 		comments.WithCommunityRemovals(postgresRepo.NewCommunityRemovalReader(a.db, a.cfg.Instance.DID)),
-		comments.WithAccountBans(postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID)),
+		comments.WithAccountBans(postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID).WithServerIdentity(a.hydrateServerIdentity)),
 		comments.WithInstanceDID(a.cfg.Instance.DID),
 		comments.WithLexiconValidator(lexiconValidator),
 		comments.WithFeedRegistry(feedRegistry),
@@ -1165,7 +1170,7 @@ func (a *application) buildDeciderDeps() posts.DeciderDeps {
 		Policy: posts.AdmissionPolicy{
 			Ledger:      postgresRepo.NewSubmissionLedger(a.db),
 			Bans:        postgresRepo.NewCommunityBanRepository(a.db, a.moderationOutcomeGates),
-			AccountBans: postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID),
+			AccountBans: postgresRepo.NewAccountBanReader(a.db, a.cfg.Instance.DID).WithServerIdentity(a.hydrateServerIdentity),
 			Limits: posts.SubmissionLimits{
 				MaxPerAuthorPerCommunity: a.cfg.Submissions.MaxPerAuthorPerCommunity,
 				Window:                   a.cfg.Submissions.Window,

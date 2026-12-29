@@ -157,7 +157,8 @@ func TestModlogHiddenSubjectAndAdminProjection(t *testing.T) {
 			}
 
 			admin := moderation.NewAdminActionView(action)
-			assert.Equal(t, public, admin.Action)
+			assert.Equal(t, public, admin.Action.ActionView)
+			assert.Nil(t, admin.Action.Server)
 			assert.Equal(t, action.ActorDID, admin.ActorDID)
 			assert.Equal(t, action.PrivateNote, admin.PrivateNote)
 			adminObject, _ := modlogJSON(t, admin)

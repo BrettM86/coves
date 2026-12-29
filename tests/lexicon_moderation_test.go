@@ -1,7 +1,9 @@
 package tests
 
 import (
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -63,7 +65,7 @@ func moderationObjectExpectations() map[string]moderationDefinitionExpectation {
 		return moderationPropertyExpectation{schemaType: "array", itemReference: ref, maxLength: 100}
 	}
 
-	return map[string]moderationDefinitionExpectation{
+	definitions := map[string]moderationDefinitionExpectation{
 		"actionRef": {
 			required: []string{"serviceDid", "actionId"},
 			properties: map[string]moderationPropertyExpectation{
@@ -115,10 +117,17 @@ func moderationObjectExpectations() map[string]moderationDefinitionExpectation {
 				"role":            stringProperty(64, "owner", "moderator"),
 			},
 		},
+		"serverTarget": {
+			required: []string{"kind", "hostname"},
+			properties: map[string]moderationPropertyExpectation{
+				"kind":     stringProperty(0, "pds", "activitypub"),
+				"hostname": stringProperty(0),
+			},
+		},
 		"adminActionView": {
 			required: []string{"action"},
 			properties: map[string]moderationPropertyExpectation{
-				"action":          reference("#actionView"),
+				"action":          reference("#adminActionDetails"),
 				"actorDid":        formattedString("did"),
 				"privateSubject":  reference("#subjectRef"),
 				"privateNote":     {schemaType: "string", maxLength: 10000, maxGraphemes: 1000},
@@ -190,6 +199,12 @@ func moderationObjectExpectations() map[string]moderationDefinitionExpectation {
 			},
 		},
 	}
+	admin := definitions["actionView"]
+	admin.properties = maps.Clone(admin.properties)
+	admin.properties["server"] = reference("#serverTarget")
+	admin.properties["action"] = stringProperty(64, slices.Concat(admin.properties["action"].knownValues, []string{"ban-server", "unban-server"})...)
+	definitions["adminActionDetails"] = admin
+	return definitions
 }
 
 func definitionMap(t *testing.T, doc map[string]interface{}, name string) map[string]interface{} {
@@ -457,7 +472,7 @@ func (walker *lexiconDeclarationWalker) walkSchema(schema map[string]interface{}
 // fields from actual response data.
 func TestLexiconModerationPublicDeclarationPrivacy(t *testing.T) {
 	publicDefinitions := []string{"actionView", "sourceView", "moderationView", "contentLabelView"}
-	privateNames := []string{"privateNote", "actorDid", "privateSubject", "private_classification"}
+	privateNames := []string{"privateNote", "actorDid", "privateSubject", "private_classification", "server"}
 	for _, definitionName := range publicDefinitions {
 		t.Run(definitionName, func(t *testing.T) {
 			names := collectReachablePropertyNames(t, "social.coves.moderation.defs#"+definitionName)
@@ -718,12 +733,15 @@ func TestLexiconModerationProcedureInputs(t *testing.T) {
 }
 
 // listActionParameterExpectations returns the public or admin action-log
-// filters. They differ only in actionId. Both action filters list label and
+// filters. Only admins can filter by actionId or server actions. Both action filters list label and
 // retract-label (the public log accepts them only with a community filter,
 // and then serves that community's community-scope label entries) and the
 // community roster actions (grant-role, remove-role, transfer-ownership).
 func listActionParameterExpectations(admin bool) map[string]moderationPropertyExpectation {
 	actionKinds := []string{"remove", "restore", "apply-removal", "retract-removal", "label", "retract-label", "grant-role", "remove-role", "transfer-ownership"}
+	if admin {
+		actionKinds = append(actionKinds, "ban-server", "unban-server")
+	}
 	properties := map[string]moderationPropertyExpectation{
 		"limit":      {schemaType: "integer", minimum: 1, maximum: 100, defaultValue: float64(50), hasDefault: true},
 		"cursor":     {schemaType: "string", maxLength: 2048},
@@ -744,7 +762,7 @@ func listActionParameterExpectations(admin bool) map[string]moderationPropertyEx
 }
 
 // TestLexiconModerationQueryParameters pins public/admin filter parity (apart
-// from the admin-only actionId filter) and the required
+// from the admin-only actionId and server action filters) and the required
 // getSubjectState subject, preventing hidden filters or inconsistent
 // pagination bounds from changing what callers can enumerate.
 func TestLexiconModerationQueryParameters(t *testing.T) {
@@ -862,7 +880,7 @@ func TestLexiconModerationEndpointFragments(t *testing.T) {
 // reach admin-only declarations and uses the admin output as a positive control
 // that the recursive walker actually crosses endpoint-local and external refs.
 func TestLexiconModerationEndpointPrivacy(t *testing.T) {
-	privateNames := []string{"privateNote", "actorDid", "privateSubject", "private_classification"}
+	privateNames := []string{"privateNote", "actorDid", "privateSubject", "private_classification", "server"}
 	publicNames := collectReachablePropertyNames(t, "social.coves.moderation.listActions#output")
 	for _, privateName := range privateNames {
 		assert.NotContainsf(t, publicNames, privateName,
@@ -870,6 +888,7 @@ func TestLexiconModerationEndpointPrivacy(t *testing.T) {
 	}
 
 	adminNames := collectReachablePropertyNames(t, "social.coves.moderation.listAdminActions#output")
+	assert.Contains(t, adminNames, "server")
 	assert.Contains(t, adminNames, "privateNote",
 		"admin output must reach privateNote or the privacy walker is not following endpoint and defs refs")
 }

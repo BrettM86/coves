@@ -42,6 +42,7 @@ func (r *postgresCommunityRepo) Subscribe(ctx context.Context, subscription *com
 
 // SubscribeWithCount idempotently creates a subscription. The database trigger
 // maintains subscriber_count in the same transaction as the row mutation.
+// An erased subscriber returns no row and no error so replay settles the revision.
 func (r *postgresCommunityRepo) SubscribeWithCount(ctx context.Context, subscription *communities.Subscription) (*communities.Subscription, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -52,6 +53,13 @@ func (r *postgresCommunityRepo) SubscribeWithCount(ctx context.Context, subscrip
 			log.Printf("Failed to rollback transaction: %v", rollbackErr)
 		}
 	}()
+
+	// A deferred event can arrive after erasure. Hold the shared lock
+	// through the upsert so concurrent erasure also removes this row.
+	erased, err := erasureGateTx(ctx, tx, subscription.UserDID)
+	if err != nil || erased {
+		return nil, err
+	}
 
 	// Insert subscription; idempotent for Jetstream replays. On conflict (the
 	// user already has an active subscription row for this community) the

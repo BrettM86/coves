@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -141,6 +142,11 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterAppealQueueRoutes(r, app.instanceAdminAuth, app.appealQueue, reportSubjectViewer)
 	routes.RegisterCommunityAppealRoutes(r, app.authMiddleware, app.instanceAdminAuth, app.adminReportService, app.communityAppealDenials)
 	routes.RegisterModerationRoutes(r, app.moderationService, app.instanceAdminAuth)
+	routes.RegisterServerBanRoutes(r, app.instanceAdminAuth, app.buildModerationStore())
+	routes.RegisterServerBanPreviewRoute(r, app.instanceAdminAuth,
+		func(ctx context.Context, kind, hostname, actor string) (moderation.ServerBanPreview, error) {
+			return postgresRepo.PreviewServerBan(ctx, app.db, app.bridgeTrust, kind, hostname, actor)
+		})
 	routes.RegisterClassificationAdminRoutes(r, app.classificationReview, app.instanceAdminAuth)
 	routes.RegisterClassificationOperationsRoutes(r, app.classificationReenqueue, app.classificationSummary, app.instanceAdminAuth)
 	routes.RegisterClassificationMetricsRoutes(r, app.classificationMetrics, app.instanceAdminAuth)

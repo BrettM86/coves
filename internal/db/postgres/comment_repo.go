@@ -1125,6 +1125,9 @@ func (r *postgresCommentRepo) GetByRootAndRkey(ctx context.Context, rootURI, rke
 			rootURI, rkey, result[0].URI, result[1].URI)
 	}
 
+	if err := r.loadExcludedReplies(ctx, result[:1]); err != nil {
+		return nil, err
+	}
 	return result[0], nil
 }
 
@@ -1251,7 +1254,49 @@ func (r *postgresCommentRepo) HydrateComments(ctx context.Context, uris []string
 			delete(byURI, uri)
 		}
 	}
+	if err := r.loadExcludedReplies(ctx, result); err != nil {
+		return nil, err
+	}
 	return result, nil
+}
+
+// A server-refused reply can still have eligible children. Only parents
+// whose public count fits on one nested page need a check for placeholders:
+// larger counts already guarantee traversal and HasMore.
+func (r *postgresCommentRepo) loadExcludedReplies(ctx context.Context, parents []*comments.Comment) error {
+	var uris []string
+	for _, parent := range parents {
+		if parent.ReplyCount <= comments.DefaultRepliesPerParent {
+			uris = append(uris, parent.URI)
+		}
+	}
+	if len(uris) == 0 {
+		return nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT parent_uri, count(*) FROM comments
+		WHERE parent_uri = ANY($1) AND count_exclusion IS NOT NULL
+		GROUP BY parent_uri`, pq.Array(uris))
+	if err != nil {
+		return fmt.Errorf("load excluded replies: %w", err)
+	}
+	defer rows.Close()
+	counts := make(map[string]int)
+	for rows.Next() {
+		var uri string
+		var count int
+		if err := rows.Scan(&uri, &count); err != nil {
+			return fmt.Errorf("scan excluded replies: %w", err)
+		}
+		counts[uri] = count
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate excluded replies: %w", err)
+	}
+	for _, parent := range parents {
+		parent.ExcludedReplies = counts[parent.URI]
+	}
+	return nil
 }
 
 // BlockedCommentURIs returns the URIs among uris whose commenter viewerDID

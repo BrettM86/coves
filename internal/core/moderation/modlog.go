@@ -76,6 +76,12 @@ func rosterActionKind(kind string) bool {
 	return kind == ActionGrantRole || kind == ActionRemoveRole || kind == ActionTransferOwnership
 }
 
+// ServerTarget identifies one local rule by exact normalized hostname.
+type ServerTarget struct {
+	Kind     string `json:"kind"`
+	Hostname string `json:"hostname"`
+}
+
 // ActionView is the public defs#actionView projection of an action.
 type ActionView struct {
 	Ref          ActionRefView   `json:"ref"`
@@ -151,12 +157,18 @@ type ActorRefView struct {
 	DID string `json:"did"`
 }
 
+// AdminActionDetails adds server targets only to the authenticated admin projection.
+type AdminActionDetails struct {
+	ActionView
+	Server *ServerTarget `json:"server,omitempty"`
+}
+
 // AdminActionView is defs#adminActionView.
 type AdminActionView struct {
-	Action         ActionView      `json:"action"`
-	ActorDID       string          `json:"actorDid,omitempty"`
-	PrivateSubject *SubjectRefView `json:"privateSubject,omitempty"`
-	PrivateNote    string          `json:"privateNote,omitempty"`
+	Action         AdminActionDetails `json:"action"`
+	ActorDID       string             `json:"actorDid,omitempty"`
+	PrivateSubject *SubjectRefView    `json:"privateSubject,omitempty"`
+	PrivateNote    string             `json:"privateNote,omitempty"`
 	// ContentSnapshot is present whenever the action has one, including for
 	// a subject the public log withholds.
 	ContentSnapshot *ContentSnapshotView      `json:"contentSnapshot,omitempty"`
@@ -175,7 +187,7 @@ func NewActionView(action Action) ActionView {
 		Reason:       action.Reason,
 		LabelValue:   action.LabelValue,
 	}
-	if !privateSubject(action) {
+	if action.SubjectKind != SubjectKindServer && !privateSubject(action) {
 		view.Subject = newSubjectRefView(action)
 		if action.SubjectRootWithheld {
 			view.Subject.RootURI = ""
@@ -210,7 +222,7 @@ func NewActionView(action Action) ActionView {
 // NewAdminActionView projects an action for the admin log.
 func NewAdminActionView(action Action) AdminActionView {
 	view := AdminActionView{
-		Action:          NewActionView(action),
+		Action:          AdminActionDetails{ActionView: NewActionView(action)},
 		ActorDID:        action.ActorDID,
 		PrivateNote:     action.PrivateNote,
 		ContentSnapshot: newContentSnapshotView(action.ContentSnapshot),
@@ -220,7 +232,10 @@ func NewAdminActionView(action Action) AdminActionView {
 			ResultID: action.Automatic.ResultID, ModelID: action.Automatic.ModelID, PolicyVersion: action.Automatic.PolicyVersion,
 		}
 	}
-	if privateSubject(action) || (action.SubjectRootWithheld && action.SubjectRootURI != "") {
+	if action.SubjectKind == SubjectKindServer {
+		kind, hostname, _ := strings.Cut(action.SubjectURI, ":")
+		view.Action.Server = &ServerTarget{Kind: kind, Hostname: hostname}
+	} else if privateSubject(action) || (action.SubjectRootWithheld && action.SubjectRootURI != "") {
 		view.PrivateSubject = newSubjectRefView(action)
 	}
 	return view
@@ -300,6 +315,9 @@ func listActionPage[T any](ctx context.Context, s *service, params ListActionsPa
 		return nil, "", fmt.Errorf("%w: list %s actions: %w", ErrModerationUnavailable, visibility, err)
 	}
 	for _, row := range rows {
+		if row.SubjectKind == SubjectKindServer && (!admin || row.AuthorityDID != s.config.InstanceDID) {
+			return nil, "", fmt.Errorf("%w: server action outside local admin scope", ErrModerationUnavailable)
+		}
 		if row.SubjectAccess != SubjectAccessPublic && row.SubjectAccess != SubjectAccessRestricted {
 			return nil, "", fmt.Errorf("%w: list %s actions: store returned action %s with subject access %q", ErrModerationUnavailable, visibility, row.ID, row.SubjectAccess)
 		}
@@ -404,6 +422,9 @@ func (s *service) actionListQuery(ctx context.Context, params ListActionsParams,
 	communityAuthority := query.AuthorityDID != "" && query.AuthorityDID != s.config.InstanceDID
 	query.ExcludeHidden = !admin && (params.Subject != "" || params.Collection != "" || params.Community != "" || communityAuthority)
 	query.ExcludeRestricted = query.ExcludeHidden
+	if admin {
+		query.ServerAuthorityDID = s.config.InstanceDID
+	}
 	query.ExcludeInstanceLabelActions = !admin
 	return query, digest, nil
 }

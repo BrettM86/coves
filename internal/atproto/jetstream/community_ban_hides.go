@@ -207,7 +207,7 @@ func contentCommunityTx(ctx context.Context, tx *sql.Tx, contentURI string) (str
 // comments and votes beneath it. The caller holds lockBanSubjectTx on the
 // commenter and lockThreadRootTx on the comment's root, both taken before the
 // comment row was written.
-func (c *CommentEventConsumer) classifyIndexedComment(ctx context.Context, tx *sql.Tx, commentID int64, uri, commenterDID string) (sql.NullString, error) {
+func (c *CommentEventConsumer) classifyIndexedComment(ctx context.Context, tx *sql.Tx, commentID int64, uri, commenterDID string, serverBanned, alreadyCounted bool) (sql.NullString, error) {
 	order, err := nextIndexOrder(ctx, tx)
 	if err != nil {
 		return sql.NullString{}, err
@@ -221,15 +221,16 @@ func (c *CommentEventConsumer) classifyIndexedComment(ctx context.Context, tx *s
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE comments SET
 		    hide_reason = CASE
-		        WHEN `+accountbans.InForceSQL("$2::text", "$4::timestamptz", "$6::text")+` THEN '`+hideReasonAccountBan+`'
+		        WHEN $7 OR `+accountbans.IndividualBanSQL("$2::text", "$4::timestamptz", "$6::text")+` THEN '`+hideReasonAccountBan+`'
 		        WHEN $1::text IS NULL THEN '`+hideReasonPendingBanCheck+`'
 		        WHEN `+banInForceCondition("$1", "$2", "$3", "$4")+` THEN '`+hideReasonCommunityBan+`'
 		    END,
-		    coves_index_order = $3,
+            count_exclusion = CASE WHEN $7 AND NOT $8 THEN 'server_ban' END,
+            coves_index_order = $3,
 		    coves_index_time = $4
 		WHERE id = $5
 		RETURNING hide_reason
-	`, community, commenterDID, order, c.now().UTC(), commentID, c.accountBanAuthorityDID).Scan(&hideReason); err != nil {
+	`, community, commenterDID, order, c.now().UTC(), commentID, c.accountBanAuthorityDID, serverBanned, alreadyCounted).Scan(&hideReason); err != nil {
 		return sql.NullString{}, fmt.Errorf("record ban hide of comment %s: %w", uri, err)
 	}
 	if !found {
@@ -256,8 +257,9 @@ func classifyIndexedVote(ctx context.Context, tx *sql.Tx, subjectURI, voterDID, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return sql.NullString{}, fmt.Errorf("read vote subject ban check state: %w", err)
 	}
-	accountBanned, err := accountBanInForceTx(ctx, tx, voterDID, accountBanAuthorityDID, at)
-	if err != nil {
+	var accountBanned bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+accountbans.IndividualBanSQL("$1::text", "$2::timestamptz", "$3::text"),
+		voterDID, at, accountBanAuthorityDID).Scan(&accountBanned); err != nil {
 		return sql.NullString{}, fmt.Errorf("check account ban of vote: %w", err)
 	}
 	if accountBanned {

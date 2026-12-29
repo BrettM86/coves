@@ -119,6 +119,9 @@ func run() error {
 		return err
 	}
 	defer app.Close()
+	if err = postgresRepo.ConfigureServerBanBridges(ctx, db, cfg.Instance.DID, app.bridgeTrust.ServerBanDomains()); err != nil {
+		return err
+	}
 	if err := app.startLabelPublisher(ctx); err != nil {
 		return err
 	}

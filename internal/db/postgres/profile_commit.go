@@ -130,6 +130,12 @@ func recordProfileApplication(ctx context.Context, tx *sql.Tx, did string, commi
 			// Current content and absence are both undated. Materialize the
 			// legacy guard before a clear or a new bound hides its evidence.
 			source = cmp.Or(commit.Before.Source, "backfill")
+			// A verified delivery has now applied the current origin.
+			// Keep the existing undated backfill guard on the text, but
+			// stop treating a revisionless API projection as pending.
+			if source == "revisionless" && commit.ConfirmedAt != "" && !commit.Delete {
+				source = "backfill"
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO profile_applications(did, source) VALUES ($1, $2)

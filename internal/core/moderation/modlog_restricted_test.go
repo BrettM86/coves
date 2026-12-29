@@ -33,7 +33,8 @@ func TestModlogRestrictedSubjectProjection(t *testing.T) {
 			assert.Equal(t, action.Reason, public.Reason)
 
 			admin := moderation.NewAdminActionView(action)
-			assert.Equal(t, public, admin.Action)
+			assert.Equal(t, public, admin.Action.ActionView)
+			assert.Nil(t, admin.Action.Server)
 			assert.Equal(t, &moderation.SubjectRefView{URI: action.SubjectURI, CID: action.ObservedCID, CommunityDID: action.SubjectCommunityDID}, admin.PrivateSubject)
 		})
 	}

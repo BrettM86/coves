@@ -28,6 +28,8 @@ const (
 	ActionGrantRole = "grant-role"
 	// ActionTransferOwnership records an accepted ownership offer.
 	ActionTransferOwnership = "transfer-ownership"
+	ActionBanServer         = "ban-server"
+	ActionUnbanServer       = "unban-server"
 
 	// LabelNSFW is the only content label value the local classification
 	// procedures accept.
@@ -90,7 +92,7 @@ type Action struct {
 	// SubjectRootWithheld is read-time state set by Store.ListActions: the public log must not name the
 	// subject's root post, which has a hidden-reason action or is no longer indexed.
 	SubjectRootWithheld bool `json:"-"`
-	// SubjectKind is the kind of an at://<did> subject, empty for a record
+	// SubjectKind is the kind of a DID or server subject, empty for a record
 	// subject. Not serialized, so stored idempotency results keep their shape.
 	SubjectKind SubjectKind `json:"-"`
 	AdminActing bool        `json:",omitempty"`
@@ -100,11 +102,8 @@ type Action struct {
 	Automatic *AutomaticAttribution `json:",omitempty"`
 }
 
-// SubjectKind is the kind of an at://<did> moderation subject, recorded on
-// each action (moderation_actions.subject_kind, migration 075): account bans
-// and unbans are about an account, community removals and restores about a
-// community. A decision's kind is read from it, never inferred from whether
-// the DID has a communities row.
+// SubjectKind distinguishes account, community and server actions in the log.
+// Use the recorded kind even if a DID also has a communities row.
 type SubjectKind string
 
 const (
@@ -113,6 +112,8 @@ const (
 	// SubjectKindCommunity marks a community removal or restore of the DID. A
 	// community removal is always permanent (no expiry; migration 075 checks it).
 	SubjectKindCommunity SubjectKind = "community"
+	// SubjectKindServer is a local server URI rather than an AT subject.
+	SubjectKindServer SubjectKind = "server"
 )
 
 // ContentSnapshot is the text of a removed subject, as indexed when it was
@@ -237,6 +238,8 @@ type ActionListQuery struct {
 	// ExcludeInstanceLabelActions omits every instance-scope action whose kind
 	// is in PublicExcludedActions.
 	ExcludeInstanceLabelActions bool
+	// ServerAuthorityDID is set only for the local instance's admin log.
+	ServerAuthorityDID string
 }
 
 // ActionKey is an action log position: rows strictly older than it follow.

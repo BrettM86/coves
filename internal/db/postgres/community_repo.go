@@ -12,6 +12,7 @@ import (
 	"Coves/internal/atproto/embedblobs"
 	"Coves/internal/core/communities"
 	"Coves/internal/crypto/credentialcipher"
+	"Coves/internal/validation"
 
 	"github.com/lib/pq"
 )
@@ -145,12 +146,12 @@ func (r *postgresCommunityRepo) Create(ctx context.Context, community *communiti
 			visibility, allow_external_discovery, moderation_type, content_warnings,
 			member_count, post_count,
 			federated_from, federated_id, created_at, updated_at,
-			record_uri, record_cid, origin, origin_url, origin_software
+			record_uri, record_cid, origin, origin_url, origin_software, handle_domain
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 			$12, $13, $14, $15, $16,
 			$17, $18, $19, $20,
-			$21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31
+			$21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32
 		)
 		RETURNING id, subscriber_count, created_at, updated_at,
 			COALESCE(origin_url, ''), COALESCE(origin_software, '')`
@@ -197,6 +198,7 @@ func (r *postgresCommunityRepo) Create(ctx context.Context, community *communiti
 		nullString(community.Origin),
 		nullString(community.OriginURL),
 		nullString(community.OriginSoftware),
+		validation.HandleDomain(strings.ToLower(community.Handle)),
 	).Scan(&community.ID, &community.SubscriberCount, &community.CreatedAt, &community.UpdatedAt,
 		&community.OriginURL, &community.OriginSoftware)
 	if err != nil {
@@ -618,7 +620,7 @@ func (r *postgresCommunityRepo) UpdateHandle(ctx context.Context, did, handle st
 	var returnedDID string
 	err := r.db.QueryRowContext(ctx,
 		`UPDATE communities
-		    SET handle = $2,
+		    SET handle = $2, handle_domain = $3,
 		        origin = CASE
 		            WHEN origin IS NULL AND handle LIKE 'c-%.%'
 		                 AND $2 = substring(handle FROM 3)
@@ -629,7 +631,7 @@ func (r *postgresCommunityRepo) UpdateHandle(ctx context.Context, did, handle st
 		        updated_at = NOW()
 		  WHERE did = $1
 		RETURNING did`,
-		did, handle).Scan(&returnedDID)
+		did, handle, validation.HandleDomain(strings.ToLower(handle))).Scan(&returnedDID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return communities.ErrCommunityNotFound
 	}
