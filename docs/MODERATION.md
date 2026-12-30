@@ -101,17 +101,21 @@ Coves cannot refuse comments and votes the account writes straight to its PDS wh
 ## Instance server bans
 
 Instance admins can preview a rule with `social.coves.moderation.previewServerBan` using
-`kind` and either the reported actor DID (`actor`) or an exact `hostname`. Confirm
-the resolved server, affected account count and any shared bridge warning before applying it.
-A `pds` rule covers every account on the resolved PDS, including all origins on a shared
-bridge. An `activitypub` rule covers just the verified origin. A handle suffix alone
-does not identify the server. Hosts are case-insensitive and allow one trailing dot.
-Subdomains require separate rules.
+either the reported actor DID (`actor`) or an exact `hostname`. An actor selects the
+verified origin for a bridged user or the resolved PDS for a native user. If the
+origin on a configured bridge cannot be verified, the preview returns `InvalidSubject`
+instead of suggesting a ban on the entire bridge.
 
-- POST `social.coves.moderation.banServer` with `kind`, `hostname` and a moderation
+One hostname matches either the resolved PDS or the trusted ActivityPub origin.
+`knownAccountCount` counts distinct users. `pdsAccountCount` and `activityPubAccountCount`
+can overlap. Check `sharedBridge` before confirming: banning a bridge PDS covers users
+from all its origins. Communities remain available. Hosts are case-insensitive and
+allow one trailing dot. Subdomains require separate rules.
+
+- POST `social.coves.moderation.banServer` with `hostname` and a moderation
   `reason` token such as `social.coves.moderation.defs#reasonSpam`.
-- GET `social.coves.moderation.listServerBans` for the instance's active `bans`, sorted by kind and hostname.
-- POST `social.coves.moderation.unbanServer` with the same kind and hostname. An admin
+- GET `social.coves.moderation.listServerBans` for the instance's active `bans`, sorted by hostname.
+- POST `social.coves.moderation.unbanServer` with the same hostname. An admin
   covered by a ban can still lift it. Other bans and removals remain in force.
 
 Each POST returns `outcome` of `applied` or `unchanged`. A repeated ban keeps the
@@ -119,10 +123,15 @@ original reason. These local rules have no AT subject version or request key. Af
 uncertain response, check the active rules before retrying. A transition and its
 `ban-server` or `unban-server` action commit together. Only the local admin log
 (`listAdminActions`) includes these entries, with `action.server` in place of an AT
-subject. There is no public record, label or change to another instance's policy.
+subject. Entries from before migration 134 show only the hostname, even when the
+decision originally applied to just one protocol. Use `listServerBans` for current
+rules. There is no public record, label or change to another instance's policy.
 
-Established matches hide existing content and refuse new participation. During
-identity resolution, participation waits when an active rule needs missing evidence.
+Established matches hide existing content and refuse new participation. Native users
+need only a resolved PDS. While **any** hostname ban is active, users on a trusted
+bridge must have a verified origin to participate, even if the banned host appears
+unrelated. An unknown origin alone does not hide existing content. Check for missing
+origins before rollout: Jetstream prunes dead letters after seven days without an update.
 A confirmed move or lift restores otherwise eligible content. Interactions refused
 while the ban was active remain refused on replay.
 

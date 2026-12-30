@@ -118,9 +118,8 @@ func moderationObjectExpectations() map[string]moderationDefinitionExpectation {
 			},
 		},
 		"serverTarget": {
-			required: []string{"kind", "hostname"},
+			required: []string{"hostname"},
 			properties: map[string]moderationPropertyExpectation{
-				"kind":     stringProperty(0, "pds", "activitypub"),
 				"hostname": stringProperty(0),
 			},
 		},

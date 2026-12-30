@@ -64,8 +64,8 @@ func requireMutationPOSTJSON(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func decodeMutationRequest(w http.ResponseWriter, r *http.Request, input any) bool {
-	if err := reqbody.DecodeJSON(w, r, reqbody.LimitMedium, input); err != nil {
+func decodeMutationRequest(w http.ResponseWriter, r *http.Request, input any, opts ...reqbody.DecodeOption) bool {
+	if err := reqbody.DecodeJSON(w, r, reqbody.LimitMedium, input, opts...); err != nil {
 		xrpc.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Invalid request body")
 		return false
 	}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"Coves/internal/api/middleware"
+	"Coves/internal/api/reqbody"
 	"Coves/internal/api/xrpc"
 	"Coves/internal/core/moderation"
 )
@@ -25,7 +26,8 @@ func (h ServerBanHandler) HandleBanServer(w http.ResponseWriter, r *http.Request
 		moderation.ServerTarget
 		Reason string `json:"reason"`
 	}
-	if !requireMutationPOSTJSON(w, r) || !decodeMutationRequest(w, r, &input) {
+	// Never silently broaden a request from a client still sending a protocol.
+	if !requireMutationPOSTJSON(w, r) || !decodeMutationRequest(w, r, &input, reqbody.WithDisallowUnknownFields()) {
 		return
 	}
 	if err := moderation.ValidateRemovalReason(input.Reason); err != nil {
@@ -37,16 +39,16 @@ func (h ServerBanHandler) HandleBanServer(w http.ResponseWriter, r *http.Request
 
 func (h ServerBanHandler) HandleUnbanServer(w http.ResponseWriter, r *http.Request) {
 	var target moderation.ServerTarget
-	if !requireMutationPOSTJSON(w, r) || !decodeMutationRequest(w, r, &target) {
+	if !requireMutationPOSTJSON(w, r) || !decodeMutationRequest(w, r, &target, reqbody.WithDisallowUnknownFields()) {
 		return
 	}
 	h.change(w, r, target, moderation.ActionUnbanServer, "")
 }
 
 func (h ServerBanHandler) change(w http.ResponseWriter, r *http.Request, target moderation.ServerTarget, action, reason string) {
-	host, err := moderation.NormalizeServerHostname(target.Kind, target.Hostname)
-	if err != nil || (target.Kind != moderation.ServerKindPDS && target.Kind != moderation.ServerKindActivityPub) {
-		xrpc.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Supply a server kind and exact hostname")
+	host, err := moderation.NormalizeServerHostname(target.Hostname)
+	if err != nil {
+		xrpc.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Supply an exact hostname")
 		return
 	}
 	target.Hostname = host

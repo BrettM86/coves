@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Ban current and future accounts matching this server on this instance. Only instance admins can ban servers. Repeating an active ban preserves its original reason.",
+      "description": "Ban current and future users whose resolved PDS or trusted ActivityPub origin matches this hostname. Communities remain available. Only instance admins can ban servers. Repeating an active ban preserves its original reason.",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -46,19 +46,10 @@
       "type": "object",
       "description": "Server to ban and reason for the decision",
       "required": [
-        "kind",
         "hostname",
         "reason"
       ],
       "properties": {
-        "kind": {
-          "type": "string",
-          "knownValues": [
-            "pds",
-            "activitypub"
-          ],
-          "description": "Match the resolved PDS endpoint or the trusted ActivityPub origin."
-        },
         "hostname": {
           "type": "string",
           "description": "Exact hostname without a scheme, port, path or wildcard. Matching ignores case and a trailing dot."

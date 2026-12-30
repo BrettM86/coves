@@ -14,7 +14,7 @@ A remote server can still publish records and read public content. Coves cannot 
 
 ## How it works
 
-Only instance admins can preview, create, list or lift these bans. Support preview from the reported author or by server type and hostname. Show the exact host, type, instance-wide scope and known matching account count. Warn when a PDS hosts a shared bridge. Require a ban reason and log both the ban and its reversal in the instance moderation log.
+Only instance admins can preview, create, list or lift these bans. Preview an exact hostname or use the reported author's verified bridge origin or native PDS. Show the host, instance-wide scope, distinct user count and separate counts for both matching paths. Warn when a PDS hosts a shared bridge. Require a ban reason and log both the ban and its reversal in the instance moderation log.
 
 > **Ban peopleandplanet.id on this Coves instance?**
 > This hides existing posts and comments and prevents current and future accounts on this PDS from participating here.
@@ -44,7 +44,7 @@ Personal server blocks remain one-way when revisited. Community server bans, Spa
 
 Preview and enforcement use the same account identity evidence. Check the reported account’s resolved hostname before banning a PDS. A ban on a bridge PDS covers all its origins. Trusted bridge community identities remain exempt.
 
-Migration 131 keys each active rule by instance authority, kind and normalized hostname. Migration 132 lets the server commit each change and its private audit entry together. The public action view is unchanged. The admin lexicons remain unpublished.
+Migration 134 unifies active rules by instance authority and normalized hostname. Existing rules now cover both matching paths. When both rules existed, the PDS reason takes precedence and the private log retains both original decisions. Stop old writers before upgrading and roll forward after cutover. The public action view is unchanged. The admin lexicons remain unpublished.
 
 The live checks passed on two local PDSes, including an account move, federated activity and reversal by an affected admin. At `18af0161`, `make ci` passed all 22,541 tests with zero failures or skips.
 
@@ -52,4 +52,4 @@ The live checks passed on two local PDSes, including an account move, federated 
 
 A stale migrated origin can miss a ban until a new profile event or [Tidepool repair](BRIDGED_IDENTITY.md#historical-tidepool-drift). A missing legacy completion revision alone does not freeze participation because valid profiles can also lack it.
 
-Deferred improvements include restricting the local `localhost` exception to ASCII, reporting retryable identity failures more clearly and adding diagnostics that omit identifiers. Additional test suggestions cover route registration, `InvalidSubject` mapping and list ordering. Documentation could clarify the shared bridge warning, excluded reply counts and which moderation actions appear only in admin history.
+Deferred improvements include reporting retryable identity failures more clearly and adding diagnostics that omit identifiers. Additional test suggestions cover route registration and `InvalidSubject` mapping. Documentation could clarify excluded reply counts.

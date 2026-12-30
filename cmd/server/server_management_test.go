@@ -81,19 +81,21 @@ func TestServerBanManagementValidation(t *testing.T) {
 		})
 	}
 	for name, body := range map[string]string{
-		"missing reason": `{"kind":"pds","hostname":"peopleandplanet.id"}`,
-		"wildcard":       `{"kind":"pds","hostname":"*.peopleandplanet.id","reason":"` + serverBanReason + `"}`,
-		"unknown kind":   `{"kind":"handle","hostname":"peopleandplanet.id","reason":"` + serverBanReason + `"}`,
+		"protocol-specific ban": `{"kind":"pds","hostname":"peopleandplanet.id","reason":"` + serverBanReason + `"}`,
+		"missing reason":        `{"hostname":"peopleandplanet.id"}`,
+		"wildcard":              `{"hostname":"*.peopleandplanet.id","reason":"` + serverBanReason + `"}`,
+		"missing hostname":      `{"reason":"` + serverBanReason + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			refuse(t, viewerModerationAdminDID, "banServer", body, http.StatusBadRequest, "InvalidRequest")
 		})
 	}
 	t.Run("unsupported reason", func(t *testing.T) {
-		refuse(t, viewerModerationAdminDID, "banServer", `{"kind":"pds","hostname":"peopleandplanet.id","reason":"not-a-reason"}`, http.StatusBadRequest, "UnsupportedReason")
+		refuse(t, viewerModerationAdminDID, "banServer", `{"hostname":"peopleandplanet.id","reason":"not-a-reason"}`, http.StatusBadRequest, "UnsupportedReason")
 	})
 	t.Run("invalid lift", func(t *testing.T) {
-		refuse(t, viewerModerationAdminDID, "unbanServer", `{"kind":"activitypub","hostname":"https://lemmy.ml"}`, http.StatusBadRequest, "InvalidRequest")
+		refuse(t, viewerModerationAdminDID, "unbanServer", `{"kind":"activitypub","hostname":"lemmy.ml"}`, http.StatusBadRequest, "InvalidRequest")
+		refuse(t, viewerModerationAdminDID, "unbanServer", `{"hostname":"https://lemmy.ml"}`, http.StatusBadRequest, "InvalidRequest")
 	})
 	require.Zero(t, connector.attempts.Load())
 }

@@ -12,28 +12,23 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
-func parseServerBanTarget(query url.Values) (kind, hostname, actor string, err error) {
-	kind = query.Get("kind")
-	if len(query["kind"]) != 1 || (kind != moderation.ServerKindPDS && kind != moderation.ServerKindActivityPub) ||
-		len(query["hostname"])+len(query["actor"]) != 1 {
-		return "", "", "", moderation.ErrInvalidRequest
+func parseServerBanTarget(query url.Values) (hostname, actor string, err error) {
+	if query.Has("kind") || len(query["hostname"])+len(query["actor"]) != 1 {
+		return "", "", moderation.ErrInvalidRequest
 	}
 	if query.Has("actor") {
 		actor = query.Get("actor")
 		if _, err := syntax.ParseDID(actor); err != nil {
-			return "", "", "", moderation.ErrInvalidRequest
+			return "", "", moderation.ErrInvalidRequest
 		}
-		return kind, "", actor, nil
+		return "", actor, nil
 	}
-	hostname, err = moderation.NormalizeServerHostname(kind, query.Get("hostname"))
-	if err != nil {
-		return "", "", "", moderation.ErrInvalidRequest
-	}
-	return kind, hostname, "", nil
+	hostname, err = moderation.NormalizeServerHostname(query.Get("hostname"))
+	return hostname, "", err
 }
 
 // PreviewServerBan reads the current impact for a validated server target.
-type PreviewServerBan func(ctx context.Context, kind, hostname, actor string) (moderation.ServerBanPreview, error)
+type PreviewServerBan func(ctx context.Context, hostname, actor string) (moderation.ServerBanPreview, error)
 
 // HandlePreviewServerBan serves the instance admin's read-only preview.
 func (preview PreviewServerBan) HandlePreviewServerBan(w http.ResponseWriter, r *http.Request) {
@@ -42,15 +37,15 @@ func (preview PreviewServerBan) HandlePreviewServerBan(w http.ResponseWriter, r 
 		xrpc.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Invalid server query")
 		return
 	}
-	kind, hostname, actor, err := parseServerBanTarget(query)
+	hostname, actor, err := parseServerBanTarget(query)
 	if err != nil {
-		xrpc.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Supply a server kind and either a hostname or an actor DID")
+		xrpc.WriteError(w, http.StatusBadRequest, "InvalidRequest", "Supply either a hostname or an actor DID")
 		return
 	}
-	result, err := preview(r.Context(), kind, hostname, actor)
+	result, err := preview(r.Context(), hostname, actor)
 	switch {
 	case errors.Is(err, moderation.ErrInvalidSubject):
-		xrpc.WriteError(w, http.StatusBadRequest, "InvalidSubject", "No verified server of this kind for the account")
+		xrpc.WriteError(w, http.StatusBadRequest, "InvalidSubject", "No verified server for the account")
 	case err != nil:
 		xrpc.WriteError(w, http.StatusServiceUnavailable, "ModerationUnavailable", "Server preview temporarily unavailable")
 	default:

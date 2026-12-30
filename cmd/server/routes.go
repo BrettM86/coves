@@ -144,8 +144,8 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterModerationRoutes(r, app.moderationService, app.instanceAdminAuth)
 	routes.RegisterServerBanRoutes(r, app.instanceAdminAuth, app.buildModerationStore())
 	routes.RegisterServerBanPreviewRoute(r, app.instanceAdminAuth,
-		func(ctx context.Context, kind, hostname, actor string) (moderation.ServerBanPreview, error) {
-			return postgresRepo.PreviewServerBan(ctx, app.db, app.bridgeTrust, kind, hostname, actor)
+		func(ctx context.Context, hostname, actor string) (moderation.ServerBanPreview, error) {
+			return postgresRepo.PreviewServerBan(ctx, app.db, app.bridgeTrust, hostname, actor)
 		})
 	routes.RegisterClassificationAdminRoutes(r, app.classificationReview, app.instanceAdminAuth)
 	routes.RegisterClassificationOperationsRoutes(r, app.classificationReenqueue, app.classificationSummary, app.instanceAdminAuth)

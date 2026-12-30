@@ -22,13 +22,13 @@ func (r *ModerationRepository) ChangeServerBan(ctx context.Context, actor string
 	switch action {
 	case moderation.ActionBanServer:
 		result, err = tx.ExecContext(ctx, `
-            INSERT INTO instance_server_bans (authority_did, kind, hostname, reason)
-            VALUES ($1,$2,$3,$4) ON CONFLICT (authority_did, kind, hostname) DO NOTHING`,
-			authority, target.Kind, target.Hostname, reason)
+            INSERT INTO instance_server_bans (authority_did, hostname, reason)
+            VALUES ($1,$2,$3) ON CONFLICT (authority_did, hostname) DO NOTHING`,
+			authority, target.Hostname, reason)
 	case moderation.ActionUnbanServer:
 		result, err = tx.ExecContext(ctx, `
-            DELETE FROM instance_server_bans WHERE authority_did=$1 AND kind=$2 AND hostname=$3`,
-			authority, target.Kind, target.Hostname)
+            DELETE FROM instance_server_bans WHERE authority_did=$1 AND hostname=$2`,
+			authority, target.Hostname)
 	default:
 		return "", moderation.ErrInvalidRequest
 	}
@@ -44,7 +44,7 @@ func (r *ModerationRepository) ChangeServerBan(ctx context.Context, actor string
 	}
 	_, err = r.transaction(tx).InsertAction(ctx, moderation.Action{
 		ActorDID: actor, AuthorityDID: authority, ScopeKind: moderation.ScopeInstance,
-		SubjectKind: moderation.SubjectKindServer, SubjectURI: target.Kind + ":" + target.Hostname,
+		SubjectKind: moderation.SubjectKindServer, SubjectURI: "server:" + target.Hostname,
 		Action: action, Reason: reason, Origin: moderation.OriginLocal, CreatedAt: time.Now(),
 	})
 	if err != nil {
@@ -59,8 +59,8 @@ func (r *ModerationRepository) ChangeServerBan(ctx context.Context, actor string
 // ListServerBans lists the local instance's active server decisions.
 func (r *ModerationRepository) ListServerBans(ctx context.Context) ([]moderation.ServerTarget, error) {
 	rows, err := r.db.QueryContext(ctx, `
-        SELECT kind, hostname FROM instance_server_bans
-        WHERE authority_did=$1 ORDER BY kind, hostname`, r.gates.AuthorityDID())
+        SELECT hostname FROM instance_server_bans
+        WHERE authority_did=$1 ORDER BY hostname`, r.gates.AuthorityDID())
 	if err != nil {
 		return nil, fmt.Errorf("list server bans: %w", err)
 	}
@@ -68,7 +68,7 @@ func (r *ModerationRepository) ListServerBans(ctx context.Context) ([]moderation
 	bans := []moderation.ServerTarget{}
 	for rows.Next() {
 		var target moderation.ServerTarget
-		if err := rows.Scan(&target.Kind, &target.Hostname); err != nil {
+		if err := rows.Scan(&target.Hostname); err != nil {
 			return nil, fmt.Errorf("scan server ban: %w", err)
 		}
 		bans = append(bans, target)

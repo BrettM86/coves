@@ -25,22 +25,26 @@ func TestServerBanManagementRepeatedRequests(t *testing.T) {
 	}
 
 	mutate("banServer", serverBanInput, "applied")
-	mutate("banServer", `{"kind":"pds","hostname":"lemmy.ml","reason":"social.coves.moderation.defs#reasonHarassment"}`, "unchanged")
+	mutate("banServer", `{"hostname":"lemmy.ml","reason":"social.coves.moderation.defs#reasonHarassment"}`, "unchanged")
 	var reason string
 	require.NoError(t, db.QueryRowContext(t.Context(), `
 		SELECT reason FROM instance_server_bans
-		WHERE authority_did=$1 AND kind='pds' AND hostname='lemmy.ml'`,
+		WHERE authority_did=$1 AND hostname='lemmy.ml'`,
 		viewerModerationInstanceDID).Scan(&reason))
 	require.Equal(t, serverBanReason, reason)
 	mutate("unbanServer", serverLiftInput, "applied")
 	mutate("unbanServer", serverLiftInput, "unchanged")
+	var subjects int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM moderation_actions
+		WHERE authority_did=$1 AND subject_kind='server' AND subject_uri='server:lemmy.ml'`, viewerModerationInstanceDID).Scan(&subjects))
+	require.Equal(t, 2, subjects)
 
 	// A second authority logged a ban for the same server in this database.
 	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO moderation_actions (id, actor_did, authority_did, scope_kind,
 			subject_uri, subject_kind, action, reason, origin, created_at)
 		VALUES ('elsewhere', 'did:plc:elsewhere', 'did:web:other.test', 'instance',
-			'pds:lemmy.ml', 'server', 'ban-server', $1, 'local', NOW())`, serverBanReason)
+			'server:lemmy.ml', 'server', 'ban-server', $1, 'local', NOW())`, serverBanReason)
 	require.NoError(t, err)
 
 	result := requestServerManagement(router, viewerModerationAdminDID, "listAdminActions", "")
@@ -62,7 +66,7 @@ func TestServerBanManagementRepeatedRequests(t *testing.T) {
 		entry := history.Actions[i]
 		require.Equal(t, action, entry.Action.Action)
 		require.Equal(t, viewerModerationInstanceDID, entry.Action.AuthorityDID)
-		require.Equal(t, managedServer{"pds", "lemmy.ml"}, entry.Action.Server)
+		require.Equal(t, managedServer{"lemmy.ml"}, entry.Action.Server)
 		require.Nil(t, entry.Action.Subject)
 		require.Nil(t, entry.PrivateSubject)
 	}

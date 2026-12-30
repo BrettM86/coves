@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "List this instance's active server bans for instance admins, ordered by kind and hostname.",
+      "description": "List this instance's active server bans for instance admins, ordered by hostname.",
       "output": {
         "encoding": "application/json",
         "schema": {

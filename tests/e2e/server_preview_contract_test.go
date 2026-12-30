@@ -20,7 +20,7 @@ func TestModerationServerBanPreviewContract(t *testing.T) {
 	local := p.IndexedAccount(t, "sbp")
 	viewer := p.AppView.As(p.AppView.SignIn(t, local))
 	admin := p.AppView.As(p.AppView.SignIn(t, testkit.ModerationAdmin(t, 1)))
-	params := url.Values{"kind": {"pds"}, "actor": {local.DID}}
+	params := url.Values{"actor": {local.DID}}
 	_ = requireXRPCRefusal(t, p.AppView.Query(ctx, method, params, nil), http.StatusUnauthorized, "AuthRequired", "anonymous preview")
 	_ = requireXRPCRefusal(t, viewer.Query(ctx, method, params, nil), http.StatusForbidden, "Forbidden", "ordinary account preview")
 
@@ -29,11 +29,15 @@ func TestModerationServerBanPreviewContract(t *testing.T) {
 	requireRemoteHost(t, remote, actor.DID)
 	actor.PutRecord(t, profileCollection, "self", map[string]any{
 		"$type": profileCollection, "displayName": "bridge preview",
+		"origin": "lemmy.world", "originUsername": "writer",
 		"createdAt": time.Now().UTC().Format(time.RFC3339),
 	})
 	p.Await(t, "the bridge account to be indexed", func() (bool, error) {
-		_, err := p.Profile(ctx, actor.DID)
-		return testkit.PendingIfNotFound(err)
+		profile, err := p.Profile(ctx, actor.DID)
+		if err != nil {
+			return testkit.PendingIfNotFound(err)
+		}
+		return profile.DisplayName == "bridge preview", nil
 	})
 
 	for _, tc := range []struct {
@@ -41,25 +45,35 @@ func TestModerationServerBanPreviewContract(t *testing.T) {
 		shared          bool
 	}{
 		{local.DID, "localhost", false},
-		{actor.DID, "pds2.test", true},
+		{actor.DID, "lemmy.world", false},
+		{"", "pds2.test", true},
 	} {
-		for _, query := range []url.Values{
-			{"kind": {"pds"}, "actor": {tc.actor}},
-			{"kind": {"pds"}, "hostname": {tc.hostname}},
-		} {
+		queries := []url.Values{{"hostname": {tc.hostname}}}
+		if tc.actor != "" {
+			queries = append(queries, url.Values{"actor": {tc.actor}})
+		}
+		for _, query := range queries {
 			var got struct {
-				Kind              string `json:"kind"`
-				Hostname          string `json:"hostname"`
-				Scope             string `json:"scope"`
-				KnownAccountCount int    `json:"knownAccountCount"`
-				SharedBridge      bool   `json:"sharedBridge"`
+				PDSAccountCount         *int   `json:"pdsAccountCount"`
+				ActivityPubAccountCount *int   `json:"activityPubAccountCount"`
+				Hostname                string `json:"hostname"`
+				Scope                   string `json:"scope"`
+				KnownAccountCount       int    `json:"knownAccountCount"`
+				SharedBridge            bool   `json:"sharedBridge"`
 			}
 			require.NoError(t, admin.Query(ctx, method, query, &got))
-			require.Equal(t, "pds", got.Kind)
 			require.Equal(t, tc.hostname, got.Hostname)
 			require.Equal(t, "instance", got.Scope)
-			// Other tests also create users on these hosts. T1 checks exact counts.
-			require.Positive(t, got.KnownAccountCount)
+			require.NotNil(t, got.PDSAccountCount)
+			require.NotNil(t, got.ActivityPubAccountCount)
+			if tc.actor == actor.DID {
+				require.Positive(t, *got.ActivityPubAccountCount)
+			} else {
+				require.Positive(t, *got.PDSAccountCount)
+			}
+			// The total counts each account once, even if both sources match.
+			require.GreaterOrEqual(t, got.KnownAccountCount, max(*got.PDSAccountCount, *got.ActivityPubAccountCount))
+			require.LessOrEqual(t, got.KnownAccountCount, *got.PDSAccountCount+*got.ActivityPubAccountCount)
 			require.Equal(t, tc.shared, got.SharedBridge)
 		}
 	}

@@ -4,7 +4,6 @@ import (
 	"net/url"
 	"strings"
 
-	"Coves/internal/core/moderation"
 	"Coves/internal/validation"
 )
 
@@ -52,7 +51,7 @@ func sanitizeOriginURL(rawURL, origin string) string {
 func sanitizeUserProfileOrigin(raw userProfileOrigin) userProfileOrigin {
 	sanitized := userProfileOrigin{OriginSoftware: sanitizeOriginSoftware(raw.OriginSoftware), OriginBot: raw.OriginBot}
 
-	origin, err := moderation.NormalizeServerHostname(moderation.ServerKindActivityPub, raw.Origin)
+	origin, err := validation.NormalizeDomain(strings.TrimSuffix(raw.Origin, "."))
 	if err != nil || raw.OriginUsername == "" || len(raw.OriginUsername) > 256 {
 		return sanitized
 	}

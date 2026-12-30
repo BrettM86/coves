@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"Coves/internal/core/moderation"
+	"Coves/internal/validation"
 )
 
 // ServerBanBridgeTrust supplies the indexer's current provenance checks.
@@ -31,7 +33,7 @@ func exemptBridgeCommunity(trust ServerBanBridgeTrust, handle, endpoint string) 
 
 // PreviewServerBan uses the same snapshot for actor resolution and counting,
 // so a concurrent identity change cannot move the reported account between reads.
-func PreviewServerBan(ctx context.Context, db *sql.DB, trust ServerBanBridgeTrust, kind, hostname, actor string) (moderation.ServerBanPreview, error) {
+func PreviewServerBan(ctx context.Context, db *sql.DB, trust ServerBanBridgeTrust, hostname, actor string) (moderation.ServerBanPreview, error) {
 	var result moderation.ServerBanPreview
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -39,21 +41,18 @@ func PreviewServerBan(ctx context.Context, db *sql.DB, trust ServerBanBridgeTrus
 	}
 	defer tx.Rollback()
 	if actor != "" {
-		hostname, err = actorServerHostname(ctx, tx, trust, kind, actor)
+		hostname, err = actorServerHostname(ctx, tx, trust, actor)
 		if err != nil {
 			return result, err
 		}
 	}
 
-	result = moderation.ServerBanPreview{Kind: kind, Hostname: hostname, Scope: moderation.ScopeInstance}
-	switch kind {
-	case moderation.ServerKindPDS:
-		result.SharedBridge = trust != nil && trust.HasBridgeHostname(hostname)
-		err = countPDSAccounts(ctx, tx, trust, &result)
-	case moderation.ServerKindActivityPub:
+	result = moderation.ServerBanPreview{
+		Hostname: hostname, Scope: moderation.ScopeInstance,
+		SharedBridge: trust != nil && trust.HasBridgeHostname(hostname),
+	}
+	if err = countPDSAccounts(ctx, tx, trust, &result); err == nil && trust != nil {
 		err = countOriginAccounts(ctx, tx, trust, &result)
-	default:
-		return result, moderation.ErrInvalidRequest
 	}
 	if err != nil {
 		return result, fmt.Errorf("count server accounts: %w", err)
@@ -64,9 +63,11 @@ func PreviewServerBan(ctx context.Context, db *sql.DB, trust ServerBanBridgeTrus
 	return result, nil
 }
 
-func actorServerHostname(ctx context.Context, tx *sql.Tx, trust ServerBanBridgeTrust, kind, actor string) (string, error) {
+func actorServerHostname(ctx context.Context, tx *sql.Tx, trust ServerBanBridgeTrust, actor string) (string, error) {
 	var endpoint, handle, origin, communityHandle, communityPDS string
-	err := tx.QueryRowContext(ctx, `SELECT u.pds_url, CASE WHEN u.paired THEN u.handle ELSE '' END, COALESCE(profile.origin, ''), `+communityIdentity+serverAccounts+` AND u.did=$1`, actor).
+	err := tx.QueryRowContext(ctx, `SELECT u.pds_url, CASE WHEN u.paired THEN u.handle ELSE '' END,
+        CASE WHEN server_ban_origin_pending(u.did) THEN '' ELSE COALESCE(profile.origin, '') END,
+        `+communityIdentity+serverAccounts+` AND u.did=$1`, actor).
 		Scan(&endpoint, &handle, &origin, &communityHandle, &communityPDS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", moderation.ErrInvalidSubject
@@ -77,17 +78,19 @@ func actorServerHostname(ctx context.Context, tx *sql.Tx, trust ServerBanBridgeT
 	if exemptBridgeCommunity(trust, communityHandle, communityPDS) {
 		return "", moderation.ErrInvalidSubject
 	}
-	if kind == moderation.ServerKindPDS {
-		if host := moderation.ServerPDSHostname(endpoint); host != "" {
-			return host, nil
+	// Never turn missing origin evidence into a recommendation to ban the bridge.
+	if trust != nil && trust.TrustsActor(handle, endpoint) {
+		host, err := validation.NormalizeDomain(strings.TrimSuffix(origin, "."))
+		if err != nil {
+			return "", moderation.ErrInvalidSubject
 		}
+		return host, nil
 	}
-	if kind == moderation.ServerKindActivityPub && trust != nil && trust.TrustsActor(handle, endpoint) {
-		if host, err := moderation.NormalizeServerHostname(kind, origin); err == nil {
-			return host, nil
-		}
+	host := moderation.ServerPDSHostname(endpoint)
+	if host == "" || (trust != nil && trust.HasBridgeHostname(host)) {
+		return "", moderation.ErrInvalidSubject
 	}
-	return "", moderation.ErrInvalidSubject
+	return host, nil
 }
 
 func countPDSAccounts(ctx context.Context, tx *sql.Tx, trust ServerBanBridgeTrust, result *moderation.ServerBanPreview) error {
@@ -105,6 +108,7 @@ func countPDSAccounts(ctx context.Context, tx *sql.Tx, trust ServerBanBridgeTrus
 		}
 		if moderation.ServerPDSHostname(endpoint) == result.Hostname && !exemptBridgeCommunity(trust, communityHandle, communityPDS) {
 			result.KnownAccountCount += n
+			result.PDSAccountCount += n
 		}
 	}
 	return rows.Err()
@@ -123,8 +127,11 @@ func countOriginAccounts(ctx context.Context, tx *sql.Tx, trust ServerBanBridgeT
 		if err := rows.Scan(&handle, &endpoint, &communityHandle, &communityPDS); err != nil {
 			return err
 		}
-		if !exemptBridgeCommunity(trust, communityHandle, communityPDS) && trust != nil && trust.TrustsActor(handle, endpoint) {
-			result.KnownAccountCount++
+		if !exemptBridgeCommunity(trust, communityHandle, communityPDS) && trust.TrustsActor(handle, endpoint) {
+			result.ActivityPubAccountCount++
+			if moderation.ServerPDSHostname(endpoint) != result.Hostname {
+				result.KnownAccountCount++
+			}
 		}
 	}
 	return rows.Err()

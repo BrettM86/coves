@@ -79,7 +79,7 @@ func TestServerBanIdentityWiring(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, "INSERT INTO community_post_admissions (community_did,post_uri,status,evaluated_cid,created_at,updated_at) VALUES ($1,$2,'pending','bafytest',now(),now())", community, uri)
 	require.NoError(t, err)
-	fixtures.ServerBan(t, db, cfg.Instance.DID, "pds", "banned.example")
+	liftInitial := fixtures.ServerBan(t, db, cfg.Instance.DID, "banned.example")
 
 	t.Run("pre-existing pending subject", func(t *testing.T) {
 		subjects, err := app.admissionRepo.ListPendingSubjects(ctx, 1)
@@ -115,7 +115,7 @@ func TestServerBanIdentityWiring(t *testing.T) {
 		allowed.Store(true)
 		_, err = app.communityRoleAuthorizer.Authorize(ctx, community, moderator, communities.RoleModerator)
 		require.NoError(t, err)
-		lift := fixtures.ServerBan(t, db, cfg.Instance.DID, "pds", "good.example")
+		lift := fixtures.ServerBan(t, db, cfg.Instance.DID, "good.example")
 		_, err = app.communityRoleAuthorizer.Authorize(ctx, community, moderator, communities.RoleModerator)
 		require.ErrorIs(t, err, communities.ErrUnauthorized)
 		lift()
@@ -123,6 +123,8 @@ func TestServerBanIdentityWiring(t *testing.T) {
 		require.NoError(t, err)
 	})
 	t.Run("unresolved moderator keeps ordinary read access", func(t *testing.T) {
+		// Any hostname rule now requires a trusted bridge user's origin.
+		liftInitial()
 		const waiting = "did:plc:waitingmoderator"
 		fixtures.User(t, db, "mod.bridge.test", waiting)
 		_, err := db.ExecContext(ctx, `WITH actor AS (UPDATE users SET pds_url='https://bridge.test' WHERE did=$1 RETURNING did,handle,pds_url) INSERT INTO account_identities (did, handle, pds_url, paired) SELECT did,handle,pds_url,true FROM actor`, waiting)
@@ -135,7 +137,7 @@ func TestServerBanIdentityWiring(t *testing.T) {
 		role, err := app.communityRoleAuthorizer.ViewerRole(ctx, community, waiting)
 		require.NoError(t, err)
 		require.Equal(t, communities.RoleModerator, role)
-		fixtures.ServerBan(t, db, cfg.Instance.DID, "activitypub", "lemmy.ml")
+		fixtures.ServerBan(t, db, cfg.Instance.DID, "lemmy.ml")
 		ban, err := app.accountBans.ActiveBan(ctx, waiting)
 		require.NoError(t, err)
 		require.Nil(t, ban, "lack of evidence should defer participation but leave the profile readable")

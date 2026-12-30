@@ -20,7 +20,7 @@ func TestServerBanBridgeConfiguration(t *testing.T) {
 	bridges := NewBridgeTrust([]string{endpoint}).ServerBanDomains()
 	for _, authority := range []string{local, other} {
 		require.NoError(t, postgres.ConfigureServerBanBridges(ctx, db, authority, bridges))
-		fixtures.ServerBan(t, db, authority, "activitypub", "lemmy.ml")
+		fixtures.ServerBan(t, db, authority, "lemmy.ml")
 	}
 	check := func(authority string, want bool) {
 		t.Helper()

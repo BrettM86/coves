@@ -46,22 +46,24 @@ func TestServerBanMembership(t *testing.T) {
 	}
 	seedVerifiedActor(t, db, alice, "alice.bridge.test", bridgedTestPDS)
 	seedVerifiedActor(t, db, bob, "bob.bridge.test", bridgedTestPDS)
-	seedVerifiedActor(t, db, native, "handle.bridge.test", "https://native.example")
+	seedVerifiedActor(t, db, native, "handle.bridge.test", "https://lemmy.ml")
 	insertBridgedCommunity(t, db, community, "group.bridge.test", alice)
-	seedVerifiedActor(t, db, community, "writer.example.net", bridgedTestPDS)
+	seedVerifiedActor(t, db, community, "writer.bridge.test", bridgedTestPDS)
 	_, err := db.ExecContext(ctx, "UPDATE users SET origin=CASE WHEN did=$1 THEN 'lemmy.world' ELSE 'Lemmy.ML.' END, origin_username=handle", bob)
 	require.NoError(t, err)
-	liftOrigin := fixtures.ServerBan(t, db, local, "activitypub", "lemmy.ml")
+	liftHost := fixtures.ServerBan(t, db, local, "lemmy.ml")
 	check(local, alice, false)
+	check(local, native, true)
 	trustServerBanBridge(t, db)
 	check(local, alice, true)
 	check(local, bob, false)
-	check(local, native, false)
+	check(local, native, true)
+	check(local, community, false)
 	check(foreign, alice, false)
 	seedVerifiedActor(t, db, alice, "offdomain.example", bridgedTestPDS)
 	check(local, alice, false)
 	seedVerifiedActor(t, db, alice, "alice.bridge.test", bridgedTestPDS)
-	liftPDS := fixtures.ServerBan(t, db, local, "pds", "bridge.test")
+	liftPDS := fixtures.ServerBan(t, db, local, "bridge.test")
 	check(local, bob, true)
 	check(local, community, false)
 	liftPDS()
@@ -75,8 +77,9 @@ func TestServerBanMembership(t *testing.T) {
 	check(local, alice, true)
 	seedVerifiedActor(t, db, alice, "alice.example", "https://native.example")
 	check(local, alice, false)
-	fixtures.ServerBan(t, db, foreign, "pds", "native.example")
-	liftOrigin()
+	fixtures.ServerBan(t, db, foreign, "native.example")
+	liftHost()
+	check(local, native, false)
 	check(foreign, alice, true)
 	check(local, alice, false)
 }
@@ -96,7 +99,7 @@ func TestServerBanSubscriptionEvents(t *testing.T) {
 		return revCommitEvent(user, subscriptionCollection, "create", key, rev, "bafycreate", now, subscriptionRecord(subject, float64(2)))
 	}
 	first := create("3ksubupdate1", revA, one)
-	fixtures.ServerBan(t, db, "did:web:test.local", "pds", "other.test")
+	fixtures.ServerBan(t, db, "did:web:test.local", "other.test")
 	require.ErrorIs(t, consumer.HandleEvent(ctx, first), ErrUnresolvedReference)
 	require.Empty(t, subscriptionRowsForUser(t, db, user))
 	require.Zero(t, communitySubscriberCount(t, db, one))
@@ -104,7 +107,7 @@ func TestServerBanSubscriptionEvents(t *testing.T) {
 	require.NoError(t, consumer.HandleEvent(ctx, first))
 	before := subscriptionRowsForUser(t, db, user)
 	require.Len(t, before, 1)
-	lift := fixtures.ServerBan(t, db, "did:web:test.local", "pds", "bridge.test")
+	lift := fixtures.ServerBan(t, db, "did:web:test.local", "bridge.test")
 	require.NoError(t, consumer.HandleEvent(ctx, revCommitEvent(user, subscriptionCollection, "update", "3ksubupdate1", revB, "bafymove", now+1, subscriptionRecord(two, float64(4)))))
 	assert.Equal(t, before, subscriptionRowsForUser(t, db, user))
 	require.NoError(t, consumer.HandleEvent(ctx, create("3ksubupdate2", revB, two)))
@@ -139,14 +142,14 @@ func TestServerBanCommentNotifications(t *testing.T) {
 func TestServerBanDeferredActivity(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, kind, host string
-		blocked          bool
+		name, host       string
+		bridged, blocked bool
 	}{
-		{"no relevant ban", "", "", false},
-		{"new user on banned PDS", "pds", "peopleandplanet.id", true},
-		{"unrelated PDS", "pds", "elsewhere.test", false},
-		{"missing bridge origin", "activitypub", "lemmy.ml", true},
-		{"unrelated bridge origin", "activitypub", "lemmy.world", false},
+		{"no relevant ban", "", false, false},
+		{"new user on banned PDS", "peopleandplanet.id", false, true},
+		{"unrelated PDS", "elsewhere.test", false, false},
+		{"missing bridge origin", "lemmy.ml", true, true},
+		{"unrelated bridge origin", "lemmy.world", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -159,9 +162,9 @@ func TestServerBanDeferredActivity(t *testing.T) {
 			require.NoError(t, err)
 			comment := abhCommentEvent(0, testkit.TID(), now.UnixMicro(), now.UTC().Format(time.RFC3339Nano))
 			vote := abhUpvoteEvent(0, testkit.TID(), now.UnixMicro(), now.UTC().Format(time.RFC3339Nano))
-			if tc.kind != "" {
-				fixtures.ServerBan(t, f.db, fixtures.InstanceDID(), tc.kind, tc.host)
-				if tc.kind == "activitypub" {
+			if tc.host != "" {
+				fixtures.ServerBan(t, f.db, fixtures.InstanceDID(), tc.host)
+				if tc.bridged {
 					trustServerBanBridge(t, f.db)
 					seedVerifiedActor(t, f.db, bhAuthor, "writer.bridge.test", bridgedTestPDS)
 				}
@@ -171,7 +174,7 @@ func TestServerBanDeferredActivity(t *testing.T) {
 				assert.Zero(t, countRows(t, f.db, "SELECT count(*) FROM votes WHERE uri=$1", abhVoteURI(0)))
 				assert.Zero(t, countRows(t, f.db, "SELECT count(*) FROM notifications WHERE record_uri=$1", abhCommentURI(0)))
 				assert.Equal(t, subjectCounts{}, readSubjectCounts(t, f.db, "SELECT upvote_count, downvote_count, score FROM comments WHERE uri=$1", abhSubjectURI(0)))
-				if tc.kind == "activitypub" {
+				if tc.bridged {
 					_, err = f.db.ExecContext(ctx, "UPDATE users SET origin='lemmy.ml', origin_username='writer' WHERE did=$1", bhAuthor)
 					require.NoError(t, err)
 				} else {
@@ -239,7 +242,7 @@ func TestServerBanUnaffectedSubscriber(t *testing.T) {
 	const authority = "did:web:test.local"
 	_, err = db.ExecContext(t.Context(), "INSERT INTO server_ban_bridges (authority_did,endpoint,registrable_domain) VALUES ($1,'https://bridge.test','bridge.test')", authority)
 	require.NoError(t, err)
-	fixtures.ServerBan(t, db, authority, "activitypub", "lemmy.ml")
+	fixtures.ServerBan(t, db, authority, "lemmy.ml")
 	subscribe := func(key string) {
 		t.Helper()
 		require.NoError(t, consumer.HandleEvent(t.Context(), revCommitEvent(subscriber, subscriptionCollection, "create", key, testkit.TID(), "bafycreate", time.Now().UnixMicro(), subscriptionRecord(group, float64(2)))))
@@ -247,7 +250,7 @@ func TestServerBanUnaffectedSubscriber(t *testing.T) {
 	subscribe("3ksubupdate1")
 	require.Equal(t, 1, communitySubscriberCount(t, db, group))
 	seedVerifiedActor(t, db, "did:plc:nativewriter", "native.writer.test", "https://native.test")
-	fixtures.ServerBan(t, db, authority, "pds", "bridge.test")
+	fixtures.ServerBan(t, db, authority, "bridge.test")
 	require.NoError(t, consumer.HandleEvent(t.Context(), revCommitEvent("did:plc:nativewriter", subscriptionCollection, "create", "3ksubupdate2", testkit.TID(), "bafysecond", time.Now().UnixMicro(), subscriptionRecord(group, float64(2)))))
 	require.Equal(t, 2, communitySubscriberCount(t, db, group))
 }
@@ -262,7 +265,7 @@ func TestServerBanPostVerificationBackoff(t *testing.T) {
 	f := postHydrationWithResolver(t, db, fresh)
 	WithPostServerBanAuthority(fixtures.InstanceDID())(f.consumer)
 	trustServerBanBridge(t, db)
-	fixtures.ServerBan(t, db, fixtures.InstanceDID(), "activitypub", "lemmy.ml")
+	fixtures.ServerBan(t, db, fixtures.InstanceDID(), "lemmy.ml")
 	event := pv2Event(pv2Other, "create", "slowfirst", testkit.TID(), "bafyfirst", time.Now().UnixMicro(), pv2Record(pv2Community, "Slow author", "Post"))
 	err := f.consumer.HandleEvent(ctx, event)
 	require.ErrorIs(t, err, ErrUnresolvedReference)
@@ -286,7 +289,7 @@ func TestServerBanMoveWhileVoteWaits(t *testing.T) {
 	defer cancel()
 	f := newServerBanEventThread(t)
 	seedVerifiedActor(t, f.db, bhAuthor, "author.native.test", "https://native.test")
-	fixtures.ServerBan(t, f.db, fixtures.InstanceDID(), "pds", "banned.test")
+	fixtures.ServerBan(t, f.db, fixtures.InstanceDID(), "banned.test")
 
 	// Hold the same subject lock and change the same two rows as the identity owner.
 	move, err := f.db.BeginTx(ctx, nil)
@@ -322,7 +325,7 @@ func TestServerBanErasedSubscriptionReplay(t *testing.T) {
 	seedVerifiedActor(t, db, subscriber, "writer.bridge.test", bridgedTestPDS)
 	_, err := db.ExecContext(ctx, "INSERT INTO server_ban_bridges (authority_did,endpoint,registrable_domain) VALUES ($1,'https://bridge.test','bridge.test')", authority)
 	require.NoError(t, err)
-	fixtures.ServerBan(t, db, authority, "activitypub", "lemmy.ml")
+	fixtures.ServerBan(t, db, authority, "lemmy.ml")
 	event := revCommitEvent(subscriber, subscriptionCollection, "create", "3ksubupdate1", revA, "bafycreate", time.Now().UnixMicro(), subscriptionRecord(group, float64(2)))
 	require.ErrorIs(t, consumer.HandleEvent(ctx, event), errRedriveDeferred)
 	require.NoError(t, postgres.NewUserRepository(db).Delete(ctx, subscriber))
@@ -367,7 +370,7 @@ func TestServerBanBridgeGroupSubmission(t *testing.T) {
 			WithPostServerBanAuthority(fixtures.InstanceDID())(f.consumer)
 			WithPostBridgeTrust(bridgeTrustForTests())(f.consumer)
 			trustServerBanBridge(t, db)
-			fixtures.ServerBan(t, db, fixtures.InstanceDID(), "pds", "bridge.test")
+			fixtures.ServerBan(t, db, fixtures.InstanceDID(), "bridge.test")
 			seedVerifiedActor(t, db, pv2Other, "group.bridge.test", bridgedTestPDS)
 			event := pv2Event(pv2Other, "create", "selfpost", testkit.TID(), "bafyselfpost", time.Now().UnixMicro(), pv2Record(pv2Other, "Group post", "Post"))
 			if order == "post first" {

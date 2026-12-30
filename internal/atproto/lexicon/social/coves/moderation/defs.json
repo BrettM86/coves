@@ -245,18 +245,9 @@
       "type": "object",
       "description": "Server selected for an instance-wide ban",
       "required": [
-        "kind",
         "hostname"
       ],
       "properties": {
-        "kind": {
-          "type": "string",
-          "knownValues": [
-            "pds",
-            "activitypub"
-          ],
-          "description": "Match the resolved PDS endpoint or the trusted ActivityPub origin."
-        },
         "hostname": {
           "type": "string",
           "description": "Exact hostname without a scheme, port, path or wildcard. Matching ignores case and a trailing dot."

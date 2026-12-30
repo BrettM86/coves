@@ -78,7 +78,6 @@ func rosterActionKind(kind string) bool {
 
 // ServerTarget identifies one local rule by exact normalized hostname.
 type ServerTarget struct {
-	Kind     string `json:"kind"`
 	Hostname string `json:"hostname"`
 }
 
@@ -233,8 +232,8 @@ func NewAdminActionView(action Action) AdminActionView {
 		}
 	}
 	if action.SubjectKind == SubjectKindServer {
-		kind, hostname, _ := strings.Cut(action.SubjectURI, ":")
-		view.Action.Server = &ServerTarget{Kind: kind, Hostname: hostname}
+		_, hostname, _ := strings.Cut(action.SubjectURI, ":")
+		view.Action.Server = &ServerTarget{Hostname: hostname}
 	} else if privateSubject(action) || (action.SubjectRootWithheld && action.SubjectRootURI != "") {
 		view.PrivateSubject = newSubjectRefView(action)
 	}

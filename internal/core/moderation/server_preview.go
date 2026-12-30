@@ -7,25 +7,22 @@ import (
 	"Coves/internal/validation"
 )
 
-const (
-	ServerKindPDS         = "pds"
-	ServerKindActivityPub = "activitypub"
-)
-
 // ServerBanPreview describes a local rule's current impact without writing it.
 type ServerBanPreview struct {
-	Kind              string `json:"kind"`
-	Hostname          string `json:"hostname"`
-	Scope             string `json:"scope"`
-	KnownAccountCount int    `json:"knownAccountCount"`
-	SharedBridge      bool   `json:"sharedBridge"`
+	Hostname                string `json:"hostname"`
+	Scope                   string `json:"scope"`
+	KnownAccountCount       int    `json:"knownAccountCount"`
+	PDSAccountCount         int    `json:"pdsAccountCount"`
+	ActivityPubAccountCount int    `json:"activityPubAccountCount"`
+	SharedBridge            bool   `json:"sharedBridge"`
 }
 
 // NormalizeServerHostname is for exact comparisons only. Local PDS endpoints
 // can use localhost. Nothing here connects to the supplied host.
-func NormalizeServerHostname(kind, host string) (string, error) {
+func NormalizeServerHostname(host string) (string, error) {
 	host = strings.TrimSuffix(host, ".")
-	if kind == ServerKindPDS && strings.EqualFold(host, "localhost") {
+	// EqualFold alone would also accept a non-ASCII long s.
+	if len(host) == len("localhost") && strings.EqualFold(host, "localhost") {
 		return "localhost", nil
 	}
 	return validation.NormalizeDomain(host)
@@ -37,7 +34,7 @@ func ServerPDSHostname(endpoint string) string {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return ""
 	}
-	host, err := NormalizeServerHostname(ServerKindPDS, u.Hostname())
+	host, err := NormalizeServerHostname(u.Hostname())
 	if err != nil {
 		return ""
 	}

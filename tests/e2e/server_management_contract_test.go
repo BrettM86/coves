@@ -48,8 +48,8 @@ func TestModerationServerBanManagementContract(t *testing.T) {
 		}
 	}
 	visible(true)
-	input := map[string]string{"kind": "pds", "hostname": "localhost", "reason": "social.coves.moderation.defs#reasonSpam"}
-	target := map[string]string{"kind": "pds", "hostname": "localhost"}
+	input := map[string]string{"hostname": "localhost", "reason": "social.coves.moderation.defs#reasonSpam"}
+	target := map[string]string{"hostname": "localhost"}
 	_ = requireXRPCRefusal(t, moderatorView.Query(ctx, list, nil, nil), http.StatusForbidden, "Forbidden", "moderator list")
 	active := true
 	defer func() {
@@ -64,6 +64,7 @@ func TestModerationServerBanManagementContract(t *testing.T) {
 	require.NoError(t, admin.Query(ctx, list, nil, &current))
 	require.Len(t, current.Bans, 1)
 	require.Equal(t, "localhost", current.Bans[0]["hostname"])
+	require.NotContains(t, current.Bans[0], "kind")
 	visible(false)
 	_ = requireXRPCRefusal(t, submitPost(admin, community.DID, "refused admin post"), http.StatusForbidden, "Banned", "admin on banned PDS")
 

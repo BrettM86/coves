@@ -125,7 +125,7 @@ func TestServerBanEventDeferredComment(t *testing.T) {
 	now := time.Now()
 	trustServerBanBridge(t, f.db)
 	seedVerifiedActor(t, f.db, bhAuthor, "writer.bridge.test", bridgedTestPDS)
-	fixtures.ServerBan(t, f.db, fixtures.InstanceDID(), "activitypub", "lemmy.ml")
+	fixtures.ServerBan(t, f.db, fixtures.InstanceDID(), "lemmy.ml")
 	revs := increasingTIDs(t, 2)
 	original := abhCommentEvent(0, revs[0], now.UnixMicro(), now.UTC().Format(time.RFC3339Nano))
 	edit := abhCommentEvent(0, revs[1], now.UnixMicro()+1, now.UTC().Format(time.RFC3339Nano))
@@ -386,7 +386,7 @@ func TestServerBanEventInvalidAcceptance(t *testing.T) {
 	WithPostServerBanAuthority(fixtures.InstanceDID())(f.consumer)
 	resolver := &mockIdentityResolverForUser{identities: map[string]*identity.Identity{f.author.DID: {DID: f.author.DID, Handle: "writer.bridge.test", PDSURL: "https://bridge.test"}}}
 	f.consumer.userService = users.NewUserService(postgres.NewUserRepository(db), resolver, untrustedPDS, nil, "", users.WithUncachedIdentityResolver(resolver))
-	fixtures.ServerBan(t, db, fixtures.InstanceDID(), "pds", "peopleandplanet.id")
+	fixtures.ServerBan(t, db, fixtures.InstanceDID(), "peopleandplanet.id")
 	record := f.publish(t, accCommunity, "original")
 	for _, uri := range []string{bhCommentURI(f.author.DID, "other"), record.URI} {
 		err := f.consumer.HandleEvent(ctx, acceptanceEvent(accCommunity, uri, "bafyincorrect", revA, time.Now().UnixMicro()))
