@@ -113,6 +113,7 @@ func (h *OAuthHandler) HandleMobileToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	h.completeLogin(ctx, syntax.DID(row.DID), row.SessionID)
 	slog.Info("mobile token: code redeemed", "did", row.DID)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

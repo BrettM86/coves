@@ -137,8 +137,7 @@ func (c *communityViewerReads) viewerMayModerate() bool {
 	}
 	mayModerate, err := c.reader.ViewerMayModerate(c.ctx, c.viewerDID)
 	if err != nil {
-		slog.Error("failed to read whether the viewer may moderate any community; omitting community moderation actions",
-			"error", err)
+		slog.Error("failed to read whether the viewer may moderate any community; omitting community moderation actions")
 		mayModerate = false
 	}
 	c.mayModerate = &mayModerate
@@ -159,8 +158,7 @@ func (c *communityViewerReads) authorityIn(communityDID string) moderation.Commu
 	}
 	authority, err := c.reader.ViewerAuthority(c.ctx, communityDID, c.viewerDID)
 	if err != nil {
-		slog.Error("failed to read the viewer's community authority; omitting community moderation actions",
-			"community", communityDID, "error", err)
+		slog.Error("failed to read the viewer's community authority; omitting community moderation actions")
 		c.authority[communityDID] = nil
 		return moderation.CommunityAuthorityNone
 	}
@@ -176,8 +174,7 @@ func (c *communityViewerReads) authorHoldsRole(communityDID, authorDID string) (
 	if !seen {
 		read, err := c.reader.Roster(c.ctx, communityDID)
 		if err != nil {
-			slog.Error("failed to read a community roster; omitting community moderation actions",
-				"community", communityDID, "error", err)
+			slog.Error("failed to read a community roster; omitting community moderation actions")
 		} else {
 			roster = &read
 		}
@@ -206,8 +203,7 @@ func (c *communityViewerReads) markActive(subjectURI, communityDID string) (acti
 	if c.marks == nil && !c.marksFailed {
 		marks, err := c.reader.ActiveCommunityMarks(c.ctx, c.pageSubjects)
 		if err != nil {
-			slog.Error("failed to read active community marks; omitting label and retract-label actions",
-				"subjects", len(c.pageSubjects), "error", err)
+			slog.Error("failed to read active community marks; omitting label and retract-label actions")
 			c.marksFailed = true
 		} else {
 			c.marks = make(map[communityMarkKey]bool, len(marks))

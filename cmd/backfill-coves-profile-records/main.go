@@ -34,6 +34,7 @@ import (
 	"Coves/internal/config"
 	"Coves/internal/core/communities"
 	"Coves/internal/core/users"
+	"Coves/internal/crypto/credentialcipher"
 
 	postgresRepo "Coves/internal/db/postgres"
 
@@ -109,6 +110,13 @@ func openDatabase(cfg *config.Config) (*sql.DB, error) {
 // resumed through, wired as cmd/server wires it.
 func buildOAuthClient(cfg *config.Config, db *sql.DB) (*oauth.OAuthClient, error) {
 	store := oauth.NewMobileAwareStoreWrapper(oauth.NewPostgresOAuthStore(db, 0))
+	if cfg.Saves.CredentialKey != "" {
+		cipher, err := credentialcipher.NewFromBase64(cfg.Saves.CredentialKey)
+		if err != nil {
+			return nil, fmt.Errorf("loading combined login key: %w", err)
+		}
+		store.UnwrapPostgresStore().ConfigureCombinedLogins(oauth.NewPostgresSavesAuthorizationStore(db, cipher), append(oauthScopes(), oauth.SavesScope), "", "")
+	}
 	client, err := oauth.NewOAuthClient(&oauth.OAuthConfig{
 		PublicURL:                 cfg.OAuth.PublicURL,
 		SealSecret:                cfg.OAuth.SealSecret,

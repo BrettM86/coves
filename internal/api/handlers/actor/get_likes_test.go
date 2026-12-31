@@ -298,7 +298,7 @@ func TestGetLikesHandler(t *testing.T) {
 			wantRequest: allRequest,
 			wantItems:   mixedItems,
 			wantBody: []string{
-				`"viewer":{"vote":"up","voteUri":"` + likedPostVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"],"saved":false}`,
+				`"viewer":{"vote":"up","voteUri":"` + likedPostVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"]}`,
 				`"thumb":"http://pds.example/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Alikedpostauthor` + "\\u0026" + `cid=` + likesBlobCID + `"`,
 			},
 		},
@@ -326,7 +326,7 @@ func TestGetLikesHandler(t *testing.T) {
 				// the liked comment: the viewer's vote, instance and community moderation
 				`"viewer":{"vote":"up","voteUri":"` + likedCommentVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"]}`,
 				// its root post: the viewer's vote, instance and community moderation
-				`"viewer":{"vote":"up","voteUri":"` + likedCommentRootVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"],"saved":false}`,
+				`"viewer":{"vote":"up","voteUri":"` + likedCommentRootVoteURI + `","moderation":["remove","label"],"communityModeration":["remove","label","ban-author"]}`,
 				// the root post's blob ref projected to a URL
 				`"$type":"social.coves.embed.images#view"`,
 				`"thumb":"http://pds.example/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Alikesauthor` + "\\u0026" + `cid=` + likesBlobCID + `"`,

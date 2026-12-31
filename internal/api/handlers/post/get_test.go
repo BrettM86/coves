@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	"Coves/internal/api/middleware"
+	"Coves/internal/core/blueskypost"
 	"Coves/internal/core/posts"
 
 	oauthlib "github.com/bluesky-social/indigo/atproto/auth/oauth"
+	"github.com/stretchr/testify/assert"
 )
 
 // mockGetPostService implements posts.Service for testing the get handler.
@@ -292,11 +294,26 @@ func TestHandleGet_ViewerDIDPassthrough(t *testing.T) {
 	}
 }
 
+type quoteResolver struct {
+	blueskypost.Service
+	calls int
+}
+
+func (r *quoteResolver) ResolvePost(context.Context, string) (*blueskypost.BlueskyPostResult, error) {
+	r.calls++
+	if r.calls == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return &blueskypost.BlueskyPostResult{}, nil
+}
+
 // TestHandleGet_DuplicateURIs verifies duplicate URIs in the request are forwarded as-is
 // (the service owns dedup/ordering) and the handler emits one union member per service
 // result, in order.
 func TestHandleGet_DuplicateURIs(t *testing.T) {
 	dupURI := "at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/social.coves.community.post/dup"
+	const quote = "at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.feed.post/abc"
+	shared := &posts.PostView{URI: dupURI, CID: "cid1", Embed: map[string]any{"$type": "social.coves.embed.post", "post": map[string]any{"uri": quote}}}
 
 	var gotURIs []string
 	svc := &mockGetPostService{
@@ -304,12 +321,12 @@ func TestHandleGet_DuplicateURIs(t *testing.T) {
 			gotURIs = req.URIs
 			// Service preserves request order, including duplicates.
 			return []*posts.PostResult{
-				{Post: &posts.PostView{URI: dupURI, CID: "cid1"}},
-				{Post: &posts.PostView{URI: dupURI, CID: "cid1"}},
+				{Post: shared}, {Post: shared},
 			}, nil
 		},
 	}
-	h := NewGetHandler(svc, nil, nil)
+	resolver := &quoteResolver{}
+	h := NewGetHandler(svc, nil, resolver)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet,
@@ -332,6 +349,10 @@ func TestHandleGet_DuplicateURIs(t *testing.T) {
 	if len(resp.Posts) != 2 {
 		t.Fatalf("expected 2 posts (one per result, order preserved), got %d", len(resp.Posts))
 	}
+	assert.Equal(t, 1, resolver.calls)
+	assert.Equal(t, resp.Posts[0], resp.Posts[1])
+	assert.Contains(t, rec.Body.String(), `"retryable":true`)
+	assert.Equal(t, map[string]any{"$type": "social.coves.embed.post", "post": map[string]any{"uri": quote}}, shared.Embed)
 	for i, p := range resp.Posts {
 		if p["uri"] != dupURI {
 			t.Errorf("posts[%d].uri = %v, want %q", i, p["uri"], dupURI)

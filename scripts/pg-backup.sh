@@ -26,20 +26,10 @@ DUMP="${BACKUP_DIR}/coves-${STAMP}.dump"
 
 log() { echo "[$(date -u +%FT%TZ)] $*"; }
 
-# A failed run keeps its partial under one fixed name, so the timer's retries
-# overwrite it instead of piling up a full-size partial per attempt. The
-# partial only exists between pg_dump starting and the final mv, so its
-# presence here means this run failed.
-FAILED_PARTIAL="${BACKUP_DIR}/coves-last-failed.dump.partial"
-keep_failed_partial() {
-    local status=$?
-    if [[ -e "${DUMP}.partial" ]]; then
-        mv -f "${DUMP}.partial" "${FAILED_PARTIAL}"
-        log "ERROR: run failed; its partial is kept as ${FAILED_PARTIAL}" >&2
-    fi
-    exit "${status}"
-}
-trap keep_failed_partial EXIT
+# Never keep an unverified copy for diagnostics. Use a private staging file
+# in the destination directory so publication is a single rename.
+partial=$(mktemp "${DUMP}.partial.XXXXXX")
+trap 'rm -f -- "$partial"' EXIT
 # bash skips the EXIT trap on a signal it has no trap for; systemd stops and
 # timeouts send SIGTERM, so turn it into an exit the EXIT trap sees.
 trap 'exit 143' TERM
@@ -48,21 +38,33 @@ trap 'exit 130' INT
 log "backup starting: ${DUMP}"
 
 # The user and database names are not hardcoded in this script or its unit
-# file: they come from the container's environment.
+# file: they come from the container's environment. Keep private Saves
+# schemas for goose but exclude their data even from failed partials.
 docker exec "${CONTAINER}" sh -c \
-    'pg_dump -Fc --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-    > "${DUMP}.partial"
+    'pg_dump -Fc --no-owner --exclude-table-data="public.saves_*" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    > "$partial"
 
 # Verify the archive BEFORE it gets the real name, with a full read: --list
 # only reads the table of contents, so a truncated dump would pass it.
-docker exec -i "${CONTAINER}" pg_restore -f /dev/null < "${DUMP}.partial"
-mv "${DUMP}.partial" "${DUMP}"
+docker exec -i "${CONTAINER}" pg_restore -f /dev/null < "$partial"
+# A readable dump can still contain private rows. Require a readable TOC
+# with ordinary table data and reject any Saves data without logging it.
+if ! docker exec -i "${CONTAINER}" pg_restore --list < "$partial" | awk '
+    $4 == "TABLE" && $5 == "DATA" && $6 == "public" {
+        found = 1
+        if ($7 ~ /^saves_/) unsafe = 1
+    }
+    END { exit (!found || unsafe) }
+'; then
+    log "ERROR: could not verify private Saves exclusion" >&2
+    exit 1
+fi
+mv "$partial" "${DUMP}"
 log "backup verified: ${DUMP} ($(du -h "${DUMP}" | cut -f1))"
 
-# Retention ages out completed dumps only. The failed-run partial is never
-# deleted, and is warned about once it is older than a day.
+# A hard kill or power loss can bypass cleanup. Include legacy partials.
 find "${BACKUP_DIR}" -maxdepth 1 -name 'coves-*.dump' -mtime "+${RETENTION_DAYS}" -delete
-find "${BACKUP_DIR}" -maxdepth 1 -name 'coves-*.dump.partial' -mmin +1440 -print | while read -r stale; do
+find "${BACKUP_DIR}" -maxdepth 1 \( -name 'coves-*.dump*.partial' -o -name 'coves-*.dump.partial.*' \) -print | while read -r stale; do
     log "WARNING: stale partial from a failed run: ${stale}" >&2
 done
 

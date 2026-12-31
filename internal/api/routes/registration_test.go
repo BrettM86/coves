@@ -410,6 +410,12 @@ var declaredRoutes = []declaredRoute{
 	{http.MethodPost, "/oauth/refresh", authNone, 20, false},
 	// The mobile code exchange has its own 20/min limiter, not the refresh one.
 	{http.MethodPost, "/oauth/mobile/token", authNone, 20, false},
+	// Saves disclosure and retention share one 20/min limiter. The disclosure
+	// handler authenticates the session itself; the retention page is public.
+	// chi's Walk reports the subrouter root with
+	// a trailing slash; requests to /oauth/authorize reach it.
+	{http.MethodGet, "/oauth/authorize/", authNone, 20, false},
+	{http.MethodGet, "/oauth/authorize/retention", authNone, 20, false},
 
 	// RegisterWellKnownRoutes — RFC 8615 mobile deep-linking manifests. Both
 	// MUST be publicly readable at these exact paths or iOS and Android refuse

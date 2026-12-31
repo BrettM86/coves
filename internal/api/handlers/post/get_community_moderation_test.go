@@ -77,8 +77,9 @@ func TestHandleGetServesCommunityViewerModeration(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			shared := test.result()
 			handler := NewGetHandler(&mockGetPostService{getPostsFunc: func(context.Context, posts.GetPostsRequest) ([]*posts.PostResult, error) {
-				return []*posts.PostResult{test.result()}, nil
+				return []*posts.PostResult{shared}, nil
 			}}, nil, nil).
 				WithViewerModeration(moderation.NewAllowlistAuthority(nil), instanceDID).
 				WithCommunityViewerModeration(viewer)
@@ -108,6 +109,11 @@ func TestHandleGetServesCommunityViewerModeration(t *testing.T) {
 				return
 			}
 			assert.Equal(t, test.wantViewer, item["viewer"])
+			assert.Equal(t, test.result(), shared)
+			anonymous := httptest.NewRecorder()
+			handler.HandleGet(anonymous, httptest.NewRequest(http.MethodGet, request.URL.String(), nil))
+			require.Equal(t, http.StatusOK, anonymous.Code)
+			assert.NotContains(t, anonymous.Body.String(), `"viewer"`)
 		})
 	}
 }

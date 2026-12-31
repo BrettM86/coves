@@ -8,6 +8,25 @@ import (
 	"testing"
 )
 
+func TestRequiredPasses(t *testing.T) {
+	for _, tc := range []struct {
+		event string
+		want  int
+	}{
+		{"pkg|TestSecond|pass", 0},
+		{"other|TestSecond|pass", 1},
+		{"pkg|TestSecond/sub|pass", 1},
+		{"pkg|TestSecond|skip", 1},
+		{"pkg|TestSecond|run", 1},
+	} {
+		stream := gotestJSON(t, "pkg|TestFirst|pass", tc.event, "pkg||pass")
+		code, err := run(strings.NewReader(stream), &strings.Builder{}, os.DevNull, "", false, "pkg.TestFirst", "pkg.TestSecond")
+		if err != nil || code != tc.want {
+			t.Errorf("%s: exit %d, want %d, error %v", tc.event, code, tc.want, err)
+		}
+	}
+}
+
 // gotestJSON builds a -json stream from terse specs so each test reads as the
 // scenario it covers rather than as a wall of JSON.
 //

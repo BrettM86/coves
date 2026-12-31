@@ -1156,6 +1156,9 @@ func clampResponseCap(n int64) int64 {
 	return n
 }
 
+// RequestTimeout bounds one guarded HTTP request, including its response body.
+const RequestTimeout = 15 * time.Second
+
 // NewSSRFSafeHTTPClient creates an HTTP client with SSRF protections
 func NewSSRFSafeHTTPClient(opts ...Option) *http.Client {
 	dialer := &net.Dialer{
@@ -1279,7 +1282,7 @@ func NewSSRFSafeHTTPClient(opts ...Option) *http.Client {
 	transport.maxResponseBytes = clampResponseCap(transport.maxResponseBytes)
 
 	return &http.Client{ // coves:allow-bare-client: this IS the guarded client being constructed; the ssrfSafeTransport below is what makes it safe
-		Timeout:   15 * time.Second,
+		Timeout:   RequestTimeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {

@@ -81,14 +81,16 @@ func safeOAuthLogAttrs(attr slog.Attr) []slog.Attr {
 	case "operation":
 		if attr.Value.Kind() == slog.KindString {
 			switch attr.Value.String() {
-			case "login_start", "callback", "mobile_lookup", "binding_claim", "return_url":
+			case "login_start", "callback", "mobile_lookup", "binding_claim", "return_url",
+				"saves_disclosure", "saves_logout":
 				return []slog.Attr{attr}
 			}
 		}
 	case "category":
 		if attr.Value.Kind() == slog.KindString {
 			switch attr.Value.String() {
-			case "provider", "database", "timeout", "cancelled", "internal", "cookie", "state", "binding", "store", "too_long", "host", "identity":
+			case "provider", "database", "timeout", "cancelled", "internal", "cookie", "state", "binding", "store", "too_long", "host", "identity",
+				"origin", "csrf", "request", "expired", "scope", "session":
 				return []slog.Attr{attr}
 			}
 		}
@@ -96,7 +98,7 @@ func safeOAuthLogAttrs(attr slog.Attr) []slog.Attr {
 		// Only the clamped provider error set: anything else is provider-chosen text.
 		if attr.Value.Kind() == slog.KindString {
 			switch attr.Value.String() {
-			case "access_denied", "invalid_request", "server_error", "temporarily_unavailable":
+			case "access_denied", "invalid_request", "server_error", "temporarily_unavailable", "invalid_scope":
 				return []slog.Attr{attr}
 			}
 		}

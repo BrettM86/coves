@@ -19,6 +19,18 @@
     # is public).
     email {$ACME_EMAIL}
 
+    # Proxy failures also log the request outside the named access loggers.
+    log default {
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp \?.*$ ""
+                request>headers>Referer regexp \?.*$ ""
+                request>headers>X-Csrf-Token delete
+            }
+        }
+    }
+
     # rate_limit comes from mholt/caddy-ratelimit (docker/caddy/Dockerfile)
     # and has no default position in Caddy's directive order.
     order rate_limit before reverse_proxy
@@ -73,24 +85,28 @@
     }
 }
 
-# Access logging for every site. Search queries are personal data, so the five
-# search XRPC paths log without their query string (the whole query, so cursor
-# and any future parameter go too). The path set mirrors
-# cmd/server/access_log_redaction.go; keep the two in step. The /api/proxy/
-# copies are the same five searches as the web client sends them: the browser
+# Access logging for every site. Search queries are personal data, and Saved
+# cursors, bookmark requests, Space callback tokens and OAuth callback codes
+# are secrets, so the five search XRPC paths, actor.getSaved,
+# feed.bookmark.create/delete, Space reads and callbacks, and
+# /oauth/callback log without their query string. The whole /oauth/authorize
+# subtree is private too, including rejected requests and the PDS redirect
+# carrying code and state. Keep cmd/server/access_log_redaction.go in step.
+# Include /api/proxy/ copies in both matchers: the browser
 # makes every XRPC call through the frontend's same-origin proxy, which Caddy
 # logs before handing it to the frontend. The regexp runs on Caddy's cleaned,
 # decoded path, case-insensitively, and also takes a trailing slash (so %2F)
 # and a ;param suffix, which would otherwise route the same search past an
 # exact path list. Both matchers are needed: each request must pick exactly
-# one of the two loggers. The search logger also drops the query from a
-# Location header, which the plain-HTTP redirect copies from the request.
+# one of the two loggers. Strip the query copied by plain-HTTP redirects.
+# For fragment redirects drop the entire Location: both the saves callback
+# outcome and the return path preceding it are private.
 # Both loggers drop the query from the Referer header: with
 # strict-origin-when-cross-origin, every same-origin request from a page whose
 # URL holds a search (/explore/communities?q=, /search?q=) carries that URL.
 (search_query_log_redaction) {
-    @search_paths path_regexp ^(?i)/(api/proxy/)?xrpc/social\.coves\.(community\.search|feed\.search(posts|comments)|actor\.searchactors(typeahead)?)(/|;.*)*$
-    @other_paths not path_regexp ^(?i)/(api/proxy/)?xrpc/social\.coves\.(community\.search|feed\.search(posts|comments)|actor\.searchactors(typeahead)?)(/|;.*)*$
+    @search_paths path_regexp ^(?i)/(api/proxy/)?(xrpc/(social\.coves\.(community\.search|feed\.(search(posts|comments)|bookmark\.(create|delete))|actor\.(searchactors(typeahead)?|getsaved))|com\.atproto\.space\.(confirmregistration|notifyspaceupdate|getspace|getdelegationtoken|getrecord|listrecords))|oauth/(callback|authorize(/.*)?))(/|;.*)*$
+    @other_paths not path_regexp ^(?i)/(api/proxy/)?(xrpc/(social\.coves\.(community\.search|feed\.(search(posts|comments)|bookmark\.(create|delete))|actor\.(searchactors(typeahead)?|getsaved))|com\.atproto\.space\.(confirmregistration|notifyspaceupdate|getspace|getdelegationtoken|getrecord|listrecords))|oauth/(callback|authorize(/.*)?))(/|;.*)*$
     log_name @search_paths search
     log_name @other_paths access
 
@@ -100,6 +116,7 @@
             wrap json
             fields {
                 request>headers>Referer regexp \?.*$ ""
+                request>headers>X-Csrf-Token delete
             }
         }
     }
@@ -111,7 +128,8 @@
             fields {
                 request>uri regexp \?.*$ ""
                 request>headers>Referer regexp \?.*$ ""
-                resp_headers>Location regexp \?.*$ ""
+                request>headers>X-Csrf-Token delete
+                resp_headers>Location regexp ^.*#.*$|\?.*$ ""
             }
         }
     }

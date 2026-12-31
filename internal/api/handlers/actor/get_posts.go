@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"Coves/internal/api/handlers/common"
@@ -26,6 +27,7 @@ type GetPostsHandler struct {
 	authority      moderation.Authority
 	instanceDID    string
 	communities    moderation.CommunityViewer
+	SavedLookup    common.SavedLookup
 }
 
 // NewGetPostsHandler creates a new actor posts handler
@@ -83,18 +85,25 @@ func (h *GetPostsHandler) HandleGetPosts(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	var cards common.ResponseCards
+	response = new(*response)
+	response.Feed = slices.Clone(response.Feed)
+	for i, item := range response.Feed {
+		response.Feed[i] = new(*item)
+		response.Feed[i].Post = cards.Post(item.Post)
+	}
+
 	// Populate viewer vote state and moderation actions if authenticated
 	common.PopulateViewerVoteState(r.Context(), r, h.voteService, response.Feed)
 	common.PopulateViewerModeration(r, h.authority, h.instanceDID, response.Feed)
 	common.PopulateCommunityViewerModeration(r, h.communities, response.Feed)
 
 	// Transform blob refs to URLs and resolve post embeds for all posts
-	for _, feedPost := range response.Feed {
-		if feedPost.Post != nil {
-			posts.TransformBlobRefsToURLs(feedPost.Post)
-			posts.TransformPostEmbeds(r.Context(), feedPost.Post, h.blueskyService)
-		}
+	for _, post := range cards.Posts {
+		posts.TransformBlobRefsToURLs(post)
+		posts.TransformPostEmbeds(r.Context(), post, h.blueskyService)
 	}
+	h.SavedLookup.Populate(r, cards.Posts, nil)
 
 	// Pre-encode response to buffer before writing headers
 	// This ensures we can return a proper error if encoding fails

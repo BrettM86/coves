@@ -36,6 +36,7 @@ func RegisterCommentSearchRoute(
 	cfg := newViewerModerationRouteConfig(opts)
 	handler := commentsAPI.NewSearchCommentsHandler(commentService, voteService, blueskyService).
 		WithViewerModeration(authority, instanceDID)
+	handler.SavedLookup = cfg.savedLookup
 	if cfg.communityViewer != nil {
 		handler.WithCommunityViewerModeration(cfg.communityViewer)
 	}

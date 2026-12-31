@@ -15,7 +15,10 @@
 # with a log block (directly, through the frontend's /api/proxy/, and over
 # plain HTTP), while every other request keeps its full URI, and that plain
 # HTTP still answers a 308 to HTTPS on every host and serves a pending ACME
-# HTTP-01 challenge.
+# HTTP-01 challenge. The Saved, bookmark, Space callback and OAuth callback
+# paths log the same way as the searches, and the OAuth callback redirect
+# keeps its query in the real Location while the log drops it, and the log
+# drops the entire AppView saves callback redirect Location.
 #
 # The real Caddyfile is first validated as written (dummy token and email). The
 # real TLS issuers (ACME over Cloudflare DNS) are then swapped for Caddy's
@@ -23,12 +26,13 @@
 # beyond the image builds and pulls.
 #
 # Usage: scripts/caddy-edge-test.sh   (always rebuilds docker/caddy)
+#        CADDY_EDGE_IMAGE=local/tag scripts/caddy-edge-test.sh   (build under another tag)
 #        CADDYFILE=/path/to/copy scripts/caddy-edge-test.sh   (test another file)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-IMAGE=coves/caddy:edge-test
+IMAGE="${CADDY_EDGE_IMAGE:-coves/caddy:edge-test}" # override for an isolated tag
 # Client for the client-IP cases: curl and iproute2, run in Caddy's netns.
 CLIENT_IMAGE=nicolaka/netshoot:v0.13
 CADDYFILE="$(realpath "${CADDYFILE:-Caddyfile}")" # override to test a mutated copy
@@ -98,10 +102,13 @@ done
 # short count; Content-Length is never echoed), replies
 # "upstream <path> port=<port> bytes=<n>", and logs one line per request to
 # stdout keyed by the X-Edge-Test-Id request header, ending with the
-# X-Real-IP and X-Forwarded-For it received ([-] when absent).
+# X-Real-IP and X-Forwarded-For it received ([-] when absent). A request
+# whose query has edge_location gets a 302 to that value instead, standing in
+# for the AppView's callback redirect.
 cat >"$WORKDIR/stub.py" <<'EOF'
 import sys
 import threading
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -155,6 +162,7 @@ class Handler(BaseHTTPRequestHandler):
         print(
             f"request id={request_id} port={port} method={self.command} "
             f"path={self.path} bytes={count} complete={'yes' if complete else 'no'} "
+            f"csrf_match={self.headers.get('X-CSRF-Token') == 'secret-' + request_id} "
             f"x_real_ip=[{self.headers.get('X-Real-IP', '-')}] "
             f"x_forwarded_for=[{self.headers.get('X-Forwarded-For', '-')}]",
             flush=True,
@@ -163,8 +171,11 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         body = f"upstream {self.path} port={port} bytes={count}".encode()
+        location = parse_qs(urlsplit(self.path).query).get("edge_location")
         try:
-            self.send_response(200)
+            self.send_response(302 if location else 200)
+            if location:
+                self.send_header("Location", location[0])
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -648,6 +659,155 @@ LOG_WANT_REFERER[$id]=https://coves.social/search
 SEARCH_BATCH_IDS+=("$id")
 SEARCH_MARKERS+=("$referer_other_marker")
 
+# B12: Saved, bookmark, Space callback and OAuth callback requests, directly,
+# through /api/proxy/ and in normalized forms, log once without the query;
+# near misses keep their full URI.
+declare -A LOG_WANT_LOCATION=() # id -> exact resp_headers.Location expected
+private_number=0
+for private_path in \
+	/xrpc/social.coves.actor.getSaved \
+	/api/proxy/xrpc/social.coves.actor.getSaved \
+	/xrpc/social.coves.feed.bookmark.create \
+	/api/proxy/xrpc/social.coves.feed.bookmark.create \
+	/xrpc/social.coves.feed.bookmark.delete \
+	/api/proxy/xrpc/social.coves.feed.bookmark.delete \
+	/xrpc/com.atproto.space.confirmRegistration \
+	/api/proxy/xrpc/com.atproto.space.confirmRegistration \
+	/xrpc/com.atproto.space.notifySpaceUpdate \
+	/api/proxy/xrpc/com.atproto.space.notifySpaceUpdate \
+	/oauth/callback \
+	/oauth/authorize \
+	/oauth/authorize/retention \
+	/oauth/authorize/redeem \
+	/oauth/authorize/disconnect \
+	/oauth/authorize/unknown \
+	/api/proxy/oauth/authorize/cancel \
+	/xrpc/social.coves.actor.getSaved/ \
+	/xrpc/social.coves.actor.getSaved%2F \
+	"/xrpc/social.coves.feed.bookmark.delete;x" \
+	/XRPC/SOCIAL.COVES.ACTOR.GETSAVED \
+	/xrpc/social.coves.actor.get%53aved \
+	//xrpc//com.atproto.space.notifySpaceUpdate \
+	/api/proxy/x/../xrpc/social.coves.actor.getSaved \
+	"/oauth/callback;x" \
+	/x/../oauth/callback; do
+	private_number=$((private_number + 1))
+	private_marker="prvq${private_number}x$RUN_TAG"
+	id="edge-log-b12-$private_number-$RUN_TAG"
+	log_get "$id" coves.social "$private_path?cursor=$private_marker&token=$private_marker&code=$private_marker&state=st"
+	LOG_WANT_URI[$id]="$private_path"
+	LOG_NO_QUERY[$id]=yes
+	SEARCH_BATCH_IDS+=("$id")
+	SEARCH_MARKERS+=("$private_marker")
+done
+private_guard_marker="guardprv$RUN_TAG"
+guard_number=0
+for guard_path in /xrpc/social.coves.actor.getSavedX /oauth/callbackX /oauth/authorizeX; do
+	guard_number=$((guard_number + 1))
+	id="edge-log-b12-guard-$guard_number-$RUN_TAG"
+	log_get "$id" coves.social "$guard_path?cursor=$private_guard_marker"
+	LOG_WANT_URI[$id]="$guard_path?cursor=$private_guard_marker"
+done
+
+# B13: the plain-HTTP OAuth callback redirect keeps its whole query in the
+# real Location, while the log drops it from request.uri and Location; a
+# callback Referer on an asset request loses its query in the ordinary log.
+callback_code="prvcode$RUN_TAG"
+callback_state="prvstate$RUN_TAG"
+callback_uri="/oauth/callback?code=$callback_code&state=$callback_state"
+id="edge-log-b13-redirect-$RUN_TAG"
+result="$(curl -s --max-time 10 --noproxy '*' --path-as-is \
+	--resolve "coves.social:$HTTP_PORT:127.0.0.1" -H "X-Edge-Test-Id: $id" \
+	-o /dev/null -w '%{http_code} %header{location}' "http://coves.social:$HTTP_PORT$callback_uri")" ||
+	result="curl-failed"
+if [[ "$result" != "308 https://coves.social$callback_uri" ]]; then
+	echo "FAIL redirect:  GET http://coves.social$callback_uri -> $result, want 308 https://coves.social$callback_uri"
+	failures=$((failures + 1))
+else
+	echo "ok   redirect:  GET http://coves.social/oauth/callback -> 308 with its query"
+fi
+LOG_REQUEST_IDS+=("$id")
+LOG_DESC[$id]="GET http://coves.social$callback_uri (status ${result%% *})"
+LOG_WANT_URI[$id]=/oauth/callback
+LOG_NO_QUERY[$id]=yes
+LOG_WANT_LOCATION[$id]=https://coves.social/oauth/callback
+SEARCH_BATCH_IDS+=("$id")
+SEARCH_MARKERS+=("$callback_code" "$callback_state")
+callback_referer_marker="prvref$RUN_TAG"
+id="edge-log-b13-referer-$RUN_TAG"
+log_get "$id" coves.social "/_app/immutable/entry/start.js" \
+	-H "Referer: https://coves.social/oauth/callback?code=$callback_referer_marker&state=st"
+LOG_WANT_URI[$id]=/_app/immutable/entry/start.js
+LOG_WANT_REFERER[$id]=https://coves.social/oauth/callback
+SEARCH_MARKERS+=("$callback_referer_marker")
+
+# B14: the AppView's callback redirect carries the saves outcome in the
+# Location fragment. Neither the private return path nor the outcome may log.
+fragment_number=0
+for return_path in /saved "/c/test/post/prvpath$RUN_TAG?sort=prvretq$RUN_TAG"; do
+	fragment_number=$((fragment_number + 1))
+	fragment_marker="prvfrag${fragment_number}x$RUN_TAG"
+	location="$return_path#saves_authorization=$fragment_marker&code=$fragment_marker"
+	id="edge-log-b14-$fragment_number-$RUN_TAG"
+	log_get "$id" coves.social "/oauth/callback?code=cbcode$RUN_TAG&state=st" \
+		-G --data-urlencode "edge_location=$location"
+	if [[ "${LOG_DESC[$id]}" != *"(status 302)" ]]; then
+		echo "FAIL redirect:  ${LOG_DESC[$id]}, want 302"
+		failures=$((failures + 1))
+	fi
+	LOG_WANT_URI[$id]=/oauth/callback
+	LOG_WANT_LOCATION[$id]=""
+	SEARCH_MARKERS+=("$fragment_marker")
+done
+SEARCH_MARKERS+=("prvpath$RUN_TAG" "prvretq$RUN_TAG" "cbcode$RUN_TAG")
+
+# The hosted PDS redirects with the code before the AppView callback.
+id="edge-log-pds-redirect-$RUN_TAG"
+log_get_http "$id" pds.coves.me "/oauth/authorize/redirect?code=pdscode$RUN_TAG&state=pdsstate$RUN_TAG"
+LOG_WANT_URI[$id]=/oauth/authorize/redirect
+LOG_WANT_LOCATION[$id]=https://pds.coves.me/oauth/authorize/redirect
+SEARCH_MARKERS+=("pdscode$RUN_TAG" "pdsstate$RUN_TAG")
+
+# Hosted PDS Space reads must not log the space URI, record key or cursor.
+for space_method in getSpace getDelegationToken getRecord listRecords; do
+	space_path="/xrpc/com.atproto.space.$space_method"
+	space_marker="pds$space_method$RUN_TAG"
+	id="edge-log-pds-$space_method-$RUN_TAG"
+	log_get "$id" pds.coves.me "$space_path?space=$space_marker&rkey=$space_marker&cursor=$space_marker"
+	LOG_WANT_URI[$id]="$space_path"
+	SEARCH_MARKERS+=("$space_marker")
+done
+
+csrf_post() {
+	local id="edge-log-csrf-$1-$RUN_TAG"
+	log_get "$id" coves.social "/oauth/authorize/cancel?subject=private-$id" -X POST -H "X-CSRF-Token: secret-$id"
+	LOG_DESC[$id]="${LOG_DESC[$id]/#GET/POST}"
+	LOG_WANT_URI[$id]=/oauth/authorize/cancel
+	SEARCH_MARKERS+=("secret-$id" "private-$id")
+	if [[ "${LOG_DESC[$id]}" != *"(status $1)" ]] ||
+		[[ "$1" == 200 && "$(upstream_records "$id")" != *"csrf_match=True"* ]]; then
+		echo "FAIL csrf: ${LOG_DESC[$id]}, expected $1 and header forwarded when available"
+		failures=$((failures + 1))
+	fi
+}
+csrf_post 200
+
+# An upstream outage also emits a separate HTTP error record. Include it
+# in the all-output marker scan below, not just the access-line checks.
+docker stop -t 1 "$NAME-upstream" >/dev/null
+csrf_post 502
+id="edge-log-outage-$RUN_TAG"
+log_get "$id" coves.social "/api/proxy/xrpc/social.coves.actor.getSaved?cursor=outcursor$RUN_TAG" \
+	-H "X-CSRF-Token: outcsrf$RUN_TAG" \
+	-H "Referer: https://coves.social/oauth/callback?code=outref$RUN_TAG"
+if [[ "${LOG_DESC[$id]}" != *"(status 502)" ]]; then
+	echo "FAIL outage: ${LOG_DESC[$id]}, want 502"
+	failures=$((failures + 1))
+fi
+LOG_WANT_URI[$id]=/api/proxy/xrpc/social.coves.actor.getSaved
+LOG_WANT_REFERER[$id]=https://coves.social/oauth/callback
+SEARCH_MARKERS+=("outcursor$RUN_TAG" "outref$RUN_TAG" "outcsrf$RUN_TAG")
+
 # Access lines (msg "handled request") for one id, from a log snapshot file.
 access_lines_for() { # snapshot id
 	jq -cR --arg id "$2" 'fromjson? | select(type == "object" and .msg == "handled request")
@@ -670,6 +830,12 @@ for _ in $(seq 1 50); do
 	sleep 0.2
 done
 docker logs "$NAME-caddy" >"$LOG_SNAPSHOT" 2>&1
+
+if ! jq -eR --arg id "edge-log-csrf-502-$RUN_TAG" 'fromjson? | select(.logger == "http.log.error.search" and .status == 502)
+	| select((.request.headers["X-Edge-Test-Id"] // []) | index($id))' "$LOG_SNAPSHOT" >/dev/null; then
+	echo "FAIL csrf: missing proxy error log for failed POST"
+	failures=$((failures + 1))
+fi
 
 # Every string value in every JSON log line, JSON-decoded, one per line.
 LOG_DECODED="$WORKDIR/caddy-log-decoded"
@@ -706,6 +872,16 @@ for id in "${LOG_REQUEST_IDS[@]}"; do
 		failures=$((failures + 1))
 	else
 		echo "ok   log-uri:   $desc -> request.uri $uri"
+	fi
+	want_location="${LOG_WANT_LOCATION[$id]:-}"
+	if [[ -v LOG_WANT_LOCATION[$id] ]]; then
+		location="$(jq -r '(.resp_headers.Location // []) | join(",")' <<<"$lines")"
+		if [[ "$location" != "$want_location" ]]; then
+			echo "FAIL log-loc:   $desc -> Location $location, want $want_location"
+			failures=$((failures + 1))
+		else
+			echo "ok   log-loc:   $desc -> Location $location"
+		fi
 	fi
 	want_referer="${LOG_WANT_REFERER[$id]:-}"
 	if [[ -n "$want_referer" ]]; then

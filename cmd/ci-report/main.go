@@ -158,7 +158,7 @@ func main() {
 		"when true, an allowlist entry that did not skip this run is reported but does not fail the gate")
 	flag.Parse()
 
-	code, err := run(os.Stdin, os.Stdout, *allowlistPath, *summaryPath, *allowStale == "true")
+	code, err := run(os.Stdin, os.Stdout, *allowlistPath, *summaryPath, *allowStale == "true", flag.Args()...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ci-report: %v\n", err)
 		os.Exit(2)
@@ -171,7 +171,7 @@ func main() {
 // ci-report itself could not do its job, which is exit code 2 — deliberately
 // distinct, because "the gate failed" and "the gate did not run" must never
 // look the same to a caller.
-func run(stdin io.Reader, stdout io.Writer, allowlistPath, summaryPath string, allowStale bool) (int, error) {
+func run(stdin io.Reader, stdout io.Writer, allowlistPath, summaryPath string, allowStale bool, required ...string) (int, error) {
 	allow, err := loadAllowlist(allowlistPath)
 	if err != nil {
 		return 0, err
@@ -183,6 +183,17 @@ func run(stdin io.Reader, stdout io.Writer, allowlistPath, summaryPath string, a
 	}
 
 	sum := evaluate(results, pkgResults, buildFailures, allow, allowStale)
+	// Positional package.Test arguments must have explicit passing events.
+	for _, name := range required {
+		i := strings.LastIndexByte(name, '.')
+		if i <= 0 || i == len(name)-1 {
+			return 0, fmt.Errorf("expected package.Test, got %q", name)
+		}
+		if result := results[testKey{Pkg: name[:i], Test: name[i+1:]}]; result == nil || result.action != "pass" {
+			sum.OK = false
+			sum.Violations = append(sum.Violations, "required test did not pass: "+name)
+		}
+	}
 	// The summary is written before the stdout report: a write to a closed
 	// stdout pipe kills the process with SIGPIPE, which would otherwise lose
 	// the machine-readable verdict too.

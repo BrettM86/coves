@@ -153,10 +153,11 @@ Published: `richtext.*`, `embed.*`, `actor.*` except
 `actor/getViewerAuthority.json` (and `actor/getLikes.json`,
 `actor/searchActors.json` and `actor/searchActorsTypeahead.json`, pending their
 first publish), `actor/checkHandleAvailability.json`,
-`actor/requestEmailVerification.json`, `actor/confirmEmailVerification.json`, `actor/getFirstSignIn.json` and
-`actor/dismissFirstSignIn.json`, `feed.*`, `aggregator.*`, and
+`actor/requestEmailVerification.json`, `actor/confirmEmailVerification.json`, `actor/getFirstSignIn.json`,
+`actor/dismissFirstSignIn.json` and `actor/getSaved.json`, `feed.*` except the
+four private saves files below, `aggregator.*`, and
 `community.*` (including `post.*` and `comment.*`) except the held-back files
-below, and `notification/defs.json` with its five endpoint files (notifications
+and the pending saves viewer fields below, and `notification/defs.json` with its five endpoint files (notifications
 release, 2026-11-05). Once the moderation release runs, also the reviewed moderation package:
 `moderation/defs.json` and the eleven endpoint files
 `moderation/removeContent.json`, `moderation/restoreContent.json`,
@@ -212,6 +213,15 @@ instance reports through its trusted bridge's
 step 7 publishes it, once its publish is decided. Until then no other
 `community/defs.json` change can be published. Step 2, including the
 `community/search.json` republish below, runs without it.
+
+Not yet published, pending operator review ([SAVES_COMPATIBILITY.md](SAVES_COMPATIBILITY.md)):
+the five private saves files `feed/saves.json`, `feed/bookmark.json`,
+`feed/bookmark/create.json`, `feed/bookmark/delete.json` and
+`actor/getSaved.json`, and the additive viewer fields they bring:
+`saveVersion` on `community/post/defs.json` `#viewerState`, and `saved` and
+`saveVersion` on `community/comment/defs.json` `#commentViewerState`. Both
+viewer fields reference `feed.bookmark#saveVersion`, so neither defs file may
+be republished before step 8b. Only step 8 publishes any of them.
 
 Additive change, not yet published: `community/search.json` gained the
 optional `sort` parameter (`relevance`, the default, or `popular`). It needs
@@ -330,20 +340,25 @@ DNS delegation is one TXT record per unique NSID authority, each with content
 | `_lexicon.moderation.coves.social` | live (created 2026-12-06) |
 | `_lexicon.notification.coves.social` | live (created 2026-11-05) |
 | `_lexicon.media.coves.social` | created in the media release, step 5a |
+| `_lexicon.bookmark.feed.coves.social` | not created; saves release, step 8a |
 
 `scripts/publish-lexicon-dns.sh` creates or updates them through the
 Cloudflare API and is idempotent. It needs `CF_API_TOKEN` (Zone:DNS:Edit on
 `coves.social`) and `LEXICON_DID`, read from the environment or from the
 gitignored `scripts/.env.lexicon`. Never put the token in the script.
 `--include-moderation` adds `_lexicon.moderation`, and `--include-notification`
-adds `_lexicon.notification`. `--include-media` adds `_lexicon.media`.
+adds `_lexicon.notification`. `--include-media` adds `_lexicon.media`, and
+`--include-bookmark` adds `_lexicon.bookmark.feed` for the two
+`social.coves.feed.bookmark.*` procedures. `feed.saves`, `feed.bookmark` and
+`actor.getSaved` use the live `feed` and `actor` authorities.
 
 ## Publish and update workflow
 
 Step 0 runs on every publish. Steps 1 and 2 republish the live namespaces.
 Step 3 is the moderation release, step 4 the notifications release, step 5 the media release and
 step 6 the community roster release, each run once in the order given. Step 7 is the pending
-`community/defs.json` update, run once after its publish is decided. Step 8 verifies. Every
+`community/defs.json` update, run once after its publish is decided. Step 8 is the private
+saves release, run once only after the operator review below. Step 9 verifies. Every
 operand is an explicit file.
 
 ```sh
@@ -352,6 +367,22 @@ export LEXICONS_DIR=internal/atproto/lexicon   # goat defaults to ./lexicons/
 # 0. Gates. All must pass; review the lint/breaking/diff output by hand.
 go run ./cmd/validate-lexicon                              # schemas + fixtures (also runs at T0)
 go run ./cmd/validate-live -pds https://pds.coves.me       # live-record compatibility: no live record invalidated
+#    For saves use a Space-aware goat (tested: v0.2.11). It accepts a
+#    non-main Space, so check all seven step 8 files independently too.
+go version -m "$(command -v goat)"
+#    Before step 8, validate the saves contract with
+#    @atproto/lex-document 0.2.3 installed in a scratch directory $LEXDOC
+#    (npm install --ignore-scripts @atproto/lex-document@0.2.3). Each file
+#    must print ok; any other output blocks publication.
+LEXDOC="$LEXDOC" node --input-type=module -e '
+  import fs from "node:fs"
+  const {lexiconDocumentSchema} = await import(process.env.LEXDOC + "/node_modules/@atproto/lex-document/dist/index.js")
+  for (const name of process.argv.slice(1)) {
+    const path = `internal/atproto/lexicon/social/coves/${name}.json`
+    lexiconDocumentSchema.parse(JSON.parse(fs.readFileSync(path, "utf8")))
+    console.log("ok", path)
+  }' feed/saves feed/bookmark feed/bookmark/create feed/bookmark/delete \
+     actor/getSaved community/post/defs community/comment/defs
 goat lex lint internal/atproto/lexicon/social/coves        # style (large-string warnings are intentional)
 goat lex breaking internal/atproto/lexicon/social/coves    # evolution rules vs published state; only the accepted exceptions may appear
 goat lex diff internal/atproto/lexicon/social/coves        # read every changed schema before --update
@@ -463,7 +494,12 @@ goat lex resolve social.coves.moderation.defs
 #        accountBanNotice uses moderation.defs#reasonType) and the content
 #        views (the commentView.record exception is expected in
 #        `goat lex breaking`), then community.post.get, whose output union
-#        references post.defs#moderatedPost and so must follow post.defs:
+#        references post.defs#moderatedPost and so must follow post.defs.
+#        Step 3 ran on 2026-12-06. While the saves viewer fields are pending,
+#        the comment and post defs reference feed.bookmark#saveVersion: do not
+#        rerun this defs publish. Step 8c republishes both defs only after
+#        step 8's operator review and 8b. Rerunning 3d first would publish
+#        saves fields before the review and before feed.bookmark resolves.
 goat lex publish --update \
   internal/atproto/lexicon/social/coves/actor/defs.json \
   internal/atproto/lexicon/social/coves/community/comment/defs.json \
@@ -571,7 +607,36 @@ goat lex resolve social.coves.community.banAccount
 goat lex publish --update \
   internal/atproto/lexicon/social/coves/community/defs.json
 
-# 8. Verify resolution end-to-end, and unpublish anything retired.
+# 8. Private saves release (once). Run only after an operator has reviewed the
+#    _lexicon.bookmark.feed delegation, sandbox evidence, this step and
+#    docs/SAVES_COMPATIBILITY.md. Publishing a schema does not make a PDS
+#    enforce it; the AppView validates writes and imports itself.
+#    8a. DNS delegation for the new authority, then confirm resolution:
+CF_API_TOKEN=... LEXICON_DID=did:web:coves.social ./scripts/publish-lexicon-dns.sh --include-bookmark
+goat lex check-dns internal/atproto/lexicon/social/coves/feed/bookmark/create.json
+#    8b. The bookmark record and its shared scalar defs (subject, saveVersion,
+#        requestId), which everything below references:
+goat lex publish \
+  internal/atproto/lexicon/social/coves/feed/bookmark.json
+goat lex resolve social.coves.feed.bookmark
+#    8c. The additive viewer fields (saved, saveVersion) in the content views:
+goat lex publish --update \
+  internal/atproto/lexicon/social/coves/community/comment/defs.json \
+  internal/atproto/lexicon/social/coves/community/post/defs.json
+goat lex resolve social.coves.community.comment.defs
+goat lex resolve social.coves.community.post.defs
+#    8d. The Space, the two procedures and the query, last:
+goat lex publish \
+  internal/atproto/lexicon/social/coves/feed/saves.json \
+  internal/atproto/lexicon/social/coves/feed/bookmark/create.json \
+  internal/atproto/lexicon/social/coves/feed/bookmark/delete.json \
+  internal/atproto/lexicon/social/coves/actor/getSaved.json
+goat lex resolve social.coves.feed.saves
+goat lex resolve social.coves.feed.bookmark.create
+goat lex resolve social.coves.feed.bookmark.delete
+goat lex resolve social.coves.actor.getSaved
+
+# 9. Verify resolution end-to-end, and unpublish anything retired.
 goat lex check-dns internal/atproto/lexicon/social/coves
 goat lex status internal/atproto/lexicon/social/coves
 goat lex resolve social.coves.community.post

@@ -618,6 +618,30 @@ func (r *postgresUserRepo) Delete(ctx context.Context, did string) error {
 	// Delete in correct order to avoid foreign key violations
 	// Tables without FK constraints on user_did are deleted first
 
+	// 0a. Delete the private saves authorization rows (migration 135),
+	// before the OAuth sessions and in the saves store's lock order (fences,
+	// authorizations, their requests and grants, then the ordinary session),
+	// so a callback, activation or cleanup holding them finishes first
+	// instead of deadlocking with this transaction. Pending requests go by
+	// account, or by authorization for any stored without one.
+	for _, statement := range []struct{ query, what string }{
+		// Snapshot the authorizations only after any in-flight activation commits.
+		{`SELECT 1 FROM saves_enrollment_fences WHERE owner_did=$1 FOR UPDATE`, "saves enrollment locks"},
+		{`WITH removed AS (DELETE FROM saves_enrollment_fences WHERE owner_did = $1 RETURNING *)
+			INSERT INTO saves_erasures(owner_did, origin, incarnation, generation)
+			SELECT owner_did, origin, incarnation, generation FROM removed f WHERE EXISTS (
+				SELECT 1 FROM saves_authorizations a WHERE a.owner_did=f.owner_did AND a.origin=f.origin
+				AND a.generation=f.generation AND (a.phase='active' OR a.lost_at IS NOT NULL))`, "saves_enrollment_fences"},
+		{`DELETE FROM saves_session_fences WHERE owner_did = $1`, "saves_session_fences"},
+		{`WITH removed AS (DELETE FROM saves_authorizations WHERE owner_did = $1 RETURNING state)
+			DELETE FROM saves_auth_requests WHERE did = $1 OR state IN (SELECT state FROM removed)`, "saves_authorizations"},
+		{`DELETE FROM saves_grant_sessions WHERE did = $1`, "saves_grant_sessions"},
+	} {
+		if _, err := tx.ExecContext(ctx, statement.query, did); err != nil {
+			return fmt.Errorf("failed to delete %s for did=%s: %w", statement.what, did, err)
+		}
+	}
+
 	// 1. Delete OAuth sessions (explicit DELETE)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_sessions WHERE did = $1`, did); err != nil {
 		return fmt.Errorf("failed to delete oauth_sessions for did=%s: %w", did, err)

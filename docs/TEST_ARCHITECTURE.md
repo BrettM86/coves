@@ -145,10 +145,19 @@ make ci-clean          # Drop the CI module and build caches; the next make ci i
 
 - `make test-e2e` cannot run from the host: the hermetic stack publishes no host ports (§3.7). It brings the stack up, or reuses one kept with `COVES_CI_KEEP_STACK`, and runs the tier in the runner's network namespace. `run_pipeline_tier` in `scripts/lib/runner-ready.sh` is the one definition of the T2 invocation, shared by `make ci`, `make test-e2e` and `make test-e2e-dev`.
 - `make test-e2e-dev` excludes by name (`-skip "^TestReliability|Federat|^TestTrustedHost|^TestModeration|^TestCIPDSRequiresInviteCodes$"`): the reliability suite needs the AppView container, federation needs `pds2` and the relay, moderation needs the bootstrap admins, and the CI PDS invite check requires invites on (the dev PDS keeps invites off). All four exist only in the hermetic stack.
-- `make ci` runs, in order: build from the tree, `make lint` in the runner image, staged compose up, bootstrap, contract manifest, `go vet` per tag set, `test-audit.sh` and `ssrf-audit.sh`, template provisioning, T0+T1 with `-tags integration`, the `-tags dev` OAuth run, T2, then `ci-report`.
+- `make ci` runs, in order: build from the tree, `make lint` in the runner image, Caddy checks, private bookmark contracts, staged compose up, bootstrap, contract manifest, `go vet` per tag set, `test-audit.sh` and `ssrf-audit.sh`, template provisioning, T0+T1 with `-tags integration`, the `-tags dev` OAuth run, T2, then `ci-report`.
 - `go test`'s exit code is not the verdict; `ci-report` is, but a mismatch between them fails the gate. Two rules in `scripts/ci-runner.sh`: a `go test` status above 1 (a crashed or OOM-killed run) fails regardless of the report, and a nonzero status with an "ok" report means a truncated capture and fails. These rules are shell and have no automated test of their own.
 - One stack per worktree. `scripts/lib/ci-stack.sh` derives the Compose project from the checkout directory (`coves` gives `coves-ci`, `coves-<suffix>` gives `coves-ci-<suffix>`), and `COVES_CI_PROJECT` overrides it. Only the Go module and build cache volumes are shared. Worktrees branched before 2026-09-01 still default to `coves-ci` and collide; pass `COVES_CI_PROJECT` there.
 - `make test-integration` fails without the dev stack instead of skipping. Each package's `TestMain` declares what it needs, so a single `go test -tags integration,nodynamic ./internal/foo` needs only that.
+
+#### Private bookmark contracts
+
+Run `time bash scripts/ci-saves.sh` from the repository root for just these two required T2 passes. Each starts a fresh private stack, waits for real credential renewal and removes the containers and volumes on exit. `ci-report` requires an explicit pass for each top-level test and the named delivery subtests, with no allowed skips.
+
+1. `TestPrivateBookmarkInstances` runs two AppViews with separate OAuth origins, keys, databases, brokers, callbacks and archives. The disposable server account uses a PLC DID rather than the instance's web DID, so this pass uses the local PDS as a trusted bridge for public community and post ingestion. Private access still requires each instance's own ordinary sign-in.
+2. `TestPrivateBookmarkDelivery` runs the single-instance delivery, writes, privacy and recovery checks without bridge trust.
+
+Measured locally with cached build layers: 11m01s for the two-instance pass and 20m10s for delivery, including startup. Total wall time including teardown was 31m15s.
 
 ### 3.6 Enforcement
 

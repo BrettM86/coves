@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"Coves/internal/api/handlers/common"
 	"Coves/internal/api/middleware"
 	"Coves/internal/atproto/identity"
 	"Coves/internal/atproto/jetstream"
@@ -40,6 +41,7 @@ import (
 	"Coves/internal/core/moderation"
 	"Coves/internal/core/notifications"
 	"Coves/internal/core/posts"
+	"Coves/internal/core/saves"
 	"Coves/internal/core/signupemail"
 	"Coves/internal/core/unfurl"
 	"Coves/internal/core/userblocks"
@@ -85,8 +87,9 @@ const (
 // then read-only. It exists so the wiring can be split across focused
 // functions without threading a dozen parameters through each one.
 type application struct {
-	cfg *config.Config
-	db  *sql.DB
+	cfg         *config.Config
+	db          *sql.DB
+	savedLookup common.SavedLookup
 	// sessionCoordinationDB is the dedicated pool OAuth session operations hold
 	// connections from; see openSessionCoordinationDatabase.
 	sessionCoordinationDB *sql.DB
@@ -423,6 +426,12 @@ func buildApplication(
 	app.buildJetstreamInfrastructure()
 	if err = app.buildBridgedVotePoller(); err != nil {
 		return nil, err
+	}
+	if tokens := app.savedTokens(); tokens != (saves.PageTokens{}) {
+		app.savedLookup = common.SavedLookup{
+			Access: app.oauthHandler, Tokens: tokens,
+			Targets: app.postRepo.SavedTargets, Identities: app.postRepo.SavedIdentities,
+		}
 	}
 	return app, nil
 }
@@ -810,9 +819,12 @@ func (a *application) buildServices(ctx context.Context) error {
 
 	// The OAuth handler indexes users into the AppView after login, so it
 	// must be built after userService.
-	a.oauthHandler = oauth.NewOAuthHandler(a.oauthClient, a.oauthStore,
+	handlerOptions := []oauth.OAuthHandlerOption{
 		oauth.WithUserIndexer(a.userService),
-		oauth.WithProfileRecordEnsurer(a.ensureCovesProfileRecord))
+		oauth.WithProfileRecordEnsurer(a.ensureCovesProfileRecord),
+	}
+	a.oauthHandler = oauth.NewOAuthHandler(a.oauthClient, a.oauthStore,
+		append(handlerOptions, a.savesAuthorizationOptions()...)...)
 
 	// The remote-fetch SSRF guard is ON in production and off only in dev, where
 	// the PDS, the PLC and every fixture origin live on loopback — exactly what

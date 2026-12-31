@@ -59,7 +59,9 @@ func TestGetFeed_ServesCommunityViewerModeration(t *testing.T) {
 			}}
 		}
 		inC := post(postInC, plainAuthor, communityC)
-		inC.Post.Viewer = &posts.ViewerState{Saved: true, SavedURI: &saved}
+		inC.Post.Viewer = &posts.ViewerState{
+			Tags: []string{"discussion"}, Saved: new(true), SavedURI: &saved, SaveVersion: "inherited",
+		}
 		return &feedgen.GetFeedResponse{Feed: []*feedgen.FeedViewPost{
 			inC, post(postInD, plainAuthor, communityD), post(roleAuthorPost, roleAuthor, communityC),
 		}}
@@ -127,8 +129,10 @@ func TestGetFeed_ServesCommunityViewerModeration(t *testing.T) {
 				assertActionList(t, item.Post.Viewer, "communityModeration", expected.community, item.Post.URI)
 				assertActionList(t, item.Post.Viewer, "moderation", expected.instance, item.Post.URI)
 				if item.Post.URI == postInC {
-					assert.Equal(t, true, item.Post.Viewer["saved"], "saved state kept beside the action lists")
-					assert.Equal(t, savedURI, item.Post.Viewer["savedUri"], "saved URI kept beside the action lists")
+					assert.Equal(t, []any{"discussion"}, item.Post.Viewer["tags"], "tags kept beside the action lists")
+					assert.NotContains(t, item.Post.Viewer, "saved")
+					assert.NotContains(t, item.Post.Viewer, "savedUri")
+					assert.NotContains(t, item.Post.Viewer, "saveVersion")
 				}
 			}
 		})

@@ -36,8 +36,7 @@ func PopulateCommentViewerVoteState(r *http.Request, voteService votes.Service, 
 
 	viewerVotes, err := voteService.ViewerVotes(r.Context(), viewerDID, subjects)
 	if err != nil {
-		log.Printf("Warning: failed to resolve comment viewer votes for user %s (%d comments): %v",
-			viewerDID, len(subjects), err)
+		log.Print("Warning: failed to resolve comment viewer votes")
 		viewerVotes = nil
 	}
 	for _, view := range views {

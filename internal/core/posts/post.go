@@ -523,7 +523,8 @@ type ViewerState struct {
 	// CommunityModeration lists the community moderation actions the viewer
 	// may take on the post. Omitted when there are none.
 	CommunityModeration []string `json:"communityModeration,omitempty"`
-	Saved               bool     `json:"saved"`
+	Saved               *bool    `json:"saved,omitempty"`
+	SaveVersion         string   `json:"saveVersion,omitempty"`
 }
 
 // Filter constants for GetAuthorPosts

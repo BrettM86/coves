@@ -36,6 +36,7 @@ func RegisterCommunityFeedRoutes(
 	cfg := newViewerModerationRouteConfig(opts)
 	searchPostsHandler := communityFeed.NewSearchPostsHandler(feedService, voteService, blueskyService).
 		WithViewerModeration(authority, instanceDID)
+	searchPostsHandler.SavedLookup = cfg.savedLookup
 	if cfg.communityViewer != nil {
 		searchPostsHandler.WithCommunityViewerModeration(cfg.communityViewer)
 	}

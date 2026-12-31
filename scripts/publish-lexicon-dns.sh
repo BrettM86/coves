@@ -5,7 +5,7 @@
 # Usage:
 #   CF_API_TOKEN=<token with Zone:DNS:Edit on coves.social> \
 #   LEXICON_DID=did:plc:xxxxxxxxxxxx \
-#   ./scripts/publish-lexicon-dns.sh [--include-moderation] [--include-notification] [--include-media]
+#   ./scripts/publish-lexicon-dns.sh [--include-moderation] [--include-notification] [--include-media] [--include-bookmark]
 #
 # Idempotent: existing records are updated in place, missing ones created.
 set -euo pipefail
@@ -46,6 +46,8 @@ for FLAG in "$@"; do
     --include-moderation) AUTHORITIES+=("_lexicon.moderation.${ZONE_NAME}") ;;
     --include-notification) AUTHORITIES+=("_lexicon.notification.${ZONE_NAME}") ;;
     --include-media) AUTHORITIES+=("_lexicon.media.${ZONE_NAME}") ;;
+    # Private saves procedures social.coves.feed.bookmark.{create,delete}.
+    --include-bookmark) AUTHORITIES+=("_lexicon.bookmark.feed.${ZONE_NAME}") ;;
     *) echo "error: unknown flag ${FLAG}" >&2; exit 1 ;;
   esac
 done

@@ -54,6 +54,8 @@ func newRouter(otelMiddleware func(http.Handler) http.Handler) chi.Router {
 	// tier); this bound only has to make "one giant request OOMs the AppView"
 	// impossible.
 	r.Use(chiMiddleware.RequestSize(int64(reqbody.LimitGlobal)))
+	// Before the limiter and routing, so their rejections stay uncacheable.
+	r.Use(routes.PrivateAuthResponses)
 	r.Use(middleware.NewNamedRateLimiter("global", globalRateLimit, globalRateWindow).Middleware)
 
 	if otelMiddleware != nil {
@@ -90,6 +92,8 @@ func registerImageRoutes(r chi.Router, app *application) {
 
 // registerXRPCRoutes mounts the atProto XRPC surface.
 func registerXRPCRoutes(r chi.Router, app *application) {
+	registerSavedRoute(r, app.authMiddleware, app.savedHandler())
+	registerCreateBookmarkRoute(r, app.authMiddleware, app.createBookmarkHandler())
 	// communityViewer decides the viewer's community moderation actions
 	// (viewer.communityModeration) on every read serving posts, comments or a
 	// community.
@@ -127,6 +131,7 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 	routes.RegisterPostRoutes(r, app.postService, app.voteService, app.blueskyService,
 		app.dualAuth, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID,
 		routes.WithPostStatusService(app.postStatusService),
+		routes.WithPostSavedLookup(app.savedLookup),
 		routes.WithPostCommunityViewerModeration(communityViewer))
 
 	routes.RegisterVoteRoutes(r, app.voteService, app.authMiddleware)
@@ -173,19 +178,20 @@ func registerXRPCRoutes(r chi.Router, app *application) {
 
 	// searchPosts, getFeed and its aliases, and actor routes take optional auth: they are
 	// public, but an authenticated viewer additionally gets vote state,
-	// moderation actions, and block filtering.
+	// saved state, moderation actions, and block filtering.
 	communityViewerOption := routes.WithCommunityViewerModeration(communityViewer)
+	savedOption := routes.WithFeedSavedLookup(app.savedLookup)
 	routes.RegisterCommunityFeedRoutes(r, app.feedService, app.voteService,
-		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
+		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption, savedOption)
 	routes.RegisterCommentSearchRoute(r, app.commentService, app.voteService,
-		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
+		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption, savedOption)
 	routes.RegisterFeedRoutes(r, app.feedGeneratorService, app.feedRegistry, app.communityService, app.voteService,
-		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
+		app.blueskyService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption, savedOption)
 	routes.RegisterFeedGeneratorRoutes(r, app.feedRegistry)
 	routes.RegisterSendInteractionsRoute(r, app.feedRegistry, postgresRepo.NewFeedSeenRepository(app.db), app.authMiddleware)
 	routes.RegisterActorSearchRoutes(r, app.actorSearchService, app.authMiddleware)
 	routes.RegisterActorRoutes(r, app.postService, app.userService, app.voteService,
-		app.blueskyService, app.commentService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption)
+		app.blueskyService, app.commentService, app.authMiddleware, app.moderationAuthority, app.cfg.Instance.DID, communityViewerOption, savedOption)
 
 	// The registration handler fetches .well-known/atproto-did from a domain an
 	// unauthenticated caller supplies, so its client is guarded; the hatch is
@@ -231,6 +237,7 @@ func registerCommentQueryRoute(r chi.Router, app *application, configure ...func
 		commentQueryRateLimit, commentQueryRateWindow)
 	handler := commentsAPI.NewGetCommentsHandler(commentsAPI.NewServiceAdapter(app.commentService), app.voteService,
 		app.moderationAuthority, app.cfg.Instance.DID)
+	handler.SavedLookup = app.savedLookup
 	for _, apply := range configure {
 		apply(handler)
 	}

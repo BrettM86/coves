@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,6 +36,7 @@ type CommunityResolver interface {
 
 // GetFeedHandler serves GET /xrpc/social.coves.feed.getFeed.
 type GetFeedHandler struct {
+	SavedLookup    common.SavedLookup
 	service        feedgen.Service
 	resolver       CommunityResolver
 	voteService    votes.Service
@@ -129,23 +131,33 @@ func (h *GetFeedHandler) HandleGetFeed(w http.ResponseWriter, r *http.Request) {
 func (h *GetFeedHandler) serve(w http.ResponseWriter, r *http.Request, req feedgen.GetFeedRequest) {
 	// The cursor is not length-checked: the server signs it, and an envelope
 	// around a long post URI may exceed the lexicon maxLength yet must page.
-	response, err := h.service.GetFeed(r.Context(), req)
+	page, err := h.service.GetFeed(r.Context(), req)
 	if err != nil {
 		handleServiceError(w, err)
 		return
 	}
 
+	response := *page
+	response.Feed = slices.Clone(page.Feed)
+	cards := make([]*posts.PostView, 0, len(response.Feed))
+	for i, item := range page.Feed {
+		card := new(*item)
+		if card.Post != nil {
+			card.Post = common.ResponsePost(card.Post)
+			cards = append(cards, card.Post)
+		}
+		response.Feed[i] = card
+	}
 	common.PopulateViewerVoteState(r.Context(), r, h.voteService, response.Feed)
 	common.PopulateViewerModeration(r, h.authority, h.instanceDID, response.Feed)
 	common.PopulateCommunityViewerModeration(r, h.communities, response.Feed)
-	for _, item := range response.Feed {
-		if item.Post != nil {
-			posts.TransformBlobRefsToURLs(item.Post)
-			posts.TransformPostEmbeds(r.Context(), item.Post, h.blueskyService)
-		}
+	for _, card := range cards {
+		posts.TransformBlobRefsToURLs(card)
+		posts.TransformPostEmbeds(r.Context(), card, h.blueskyService)
 	}
 
-	xrpc.WriteJSON(w, http.StatusOK, response)
+	h.SavedLookup.Populate(r, cards, nil)
+	xrpc.WriteJSON(w, http.StatusOK, &response)
 }
 
 // requestViewerDID is the signed-in viewer's DID, or "" when the request has

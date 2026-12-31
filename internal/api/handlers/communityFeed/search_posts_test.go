@@ -272,6 +272,20 @@ func TestSearchPosts_WritesTheFeed(t *testing.T) {
 		}
 	})
 
+	t.Run("a nil feed is normalized only on the response copy", func(t *testing.T) {
+		t.Parallel()
+		page := &communityFeeds.FeedResponse{}
+		svc := &fakeCommunityFeedService{searchResponse: page}
+		rec := runSearchPosts(t, svc, http.MethodGet, "q=rust", "")
+		var body communityFeeds.FeedResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Feed == nil || len(body.Feed) != 0 || page.Feed != nil {
+			t.Errorf("wire feed = %#v, service feed = %#v; want [] and nil", body.Feed, page.Feed)
+		}
+	})
+
 	t.Run("an empty feed is an array with no cursor key", func(t *testing.T) {
 		t.Parallel()
 		svc := &fakeCommunityFeedService{searchResponse: &communityFeeds.FeedResponse{Feed: []*communityFeeds.FeedViewPost{}}}

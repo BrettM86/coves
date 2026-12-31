@@ -22,7 +22,11 @@ var (
 
 // PostgresOAuthStore implements oauth.ClientAuthStore interface using PostgreSQL
 type PostgresOAuthStore struct {
-	db *sql.DB
+	db                  *sql.DB
+	login               *PostgresSavesAuthorizationStore
+	loginScopes         []string
+	loginOrigin         string
+	loginConsentVersion string
 	// coordination serves session operations: each holds one of its
 	// connections, under a session advisory lock, for a whole PDS round trip.
 	// Keeping that off db means lock waits and long PDS writes never consume
@@ -57,7 +61,15 @@ func NewCoordinatedPostgresOAuthStore(db, coordination *sql.DB, sessionTTL time.
 
 // GetSession retrieves a session by DID and session ID
 func (s *PostgresOAuthStore) GetSession(ctx context.Context, did syntax.DID, sessionID string) (*oauth.ClientSessionData, error) {
-	return getSession(ctx, s.sessionDatabase(ctx), did, sessionID)
+	database := s.sessionDatabase(ctx)
+	data, err := getSession(ctx, database, did, sessionID)
+	if err != nil || data.AccessToken != loginReference {
+		return data, err
+	}
+	if s.login == nil {
+		return nil, ErrSessionNotFound
+	}
+	return s.login.readLogin(ctx, database, did, sessionID, false)
 }
 
 func getSession(ctx context.Context, database sessionDatabase, did syntax.DID, sessionID string) (*oauth.ClientSessionData, error) {
@@ -128,11 +140,25 @@ func getSession(ctx context.Context, database sessionDatabase, did syntax.DID, s
 
 // SaveSession saves or updates a session (upsert operation)
 func (s *PostgresOAuthStore) SaveSession(ctx context.Context, sess oauth.ClientSessionData) error {
+	if s.login != nil {
+		if request, ok := ctx.Value(loginCallbackKey{}).(*loginRequest); ok && request.Info.State == sess.SessionID && request.Info.AccountDID != nil && *request.Info.AccountDID == sess.AccountDID && hasSpaceScope(sess.Scopes) {
+			return s.createLogin(ctx, sess, request)
+		}
+		if renew, refreshing := ctx.Value(sessionRefreshKey{}).(bool); refreshing {
+			if shared, err := s.rotateLogin(ctx, sess, renew); shared || err != nil {
+				return err
+			}
+		}
+	}
 	return s.saveSession(ctx, s.sessionDatabase(ctx), sess)
 }
 
 func (s *PostgresOAuthStore) saveSession(ctx context.Context, database sessionDatabase, sess oauth.ClientSessionData) error {
-	// Input validation per atProto OAuth security requirements
+	// Indigo persists the issuer's returned scopes before the callback returns.
+	// Neither login nor refresh may put Space credentials in ordinary storage.
+	if hasSpaceScope(sess.Scopes) {
+		return errors.New("ordinary OAuth session cannot hold Space scopes")
+	}
 
 	// Validate DID format
 	if _, err := syntax.ParseDID(sess.AccountDID.String()); err != nil {
@@ -207,9 +233,18 @@ func (s *PostgresOAuthStore) saveSession(ctx context.Context, database sessionDa
 			expires_at = EXCLUDED.expires_at,
 			updated_at = NOW()
 	`
-
-	// Calculate token expiration using configured TTL
-	expiresAt := time.Now().Add(s.sessionTTL)
+	expiresAt := sql.NullTime{Time: time.Now().Add(s.sessionTTL), Valid: true}
+	if renew, refreshing := ctx.Value(sessionRefreshKey{}).(bool); refreshing {
+		expiresAt.Valid = renew
+		// A refresh may finish after account erasure. Never upsert a row
+		// deleted while the provider was processing the request.
+		query = `UPDATE oauth_sessions SET
+			handle=$3, pds_url=$4, host_url=$5, access_token=$6, refresh_token=$7,
+			dpop_private_key_multibase=$8, dpop_authserver_nonce=$9, dpop_pds_nonce=$10,
+			auth_server_iss=$11, auth_server_token_endpoint=$12, auth_server_revocation_endpoint=$13,
+			scopes=$14, expires_at=COALESCE($15,expires_at), updated_at=CASE WHEN $15 IS NULL THEN updated_at ELSE NOW() END
+			WHERE did=$1 AND session_id=$2`
+	}
 
 	// Convert empty strings to NULL for optional fields
 	var authServerRevocationEndpoint sql.NullString
@@ -228,7 +263,7 @@ func (s *PostgresOAuthStore) saveSession(ctx context.Context, database sessionDa
 		pdsURL = sess.AuthServerURL // Fallback to auth server URL
 	}
 
-	_, err := database.ExecContext(
+	result, err := database.ExecContext(
 		ctx, query,
 		sess.AccountDID.String(),
 		sess.SessionID,
@@ -248,6 +283,13 @@ func (s *PostgresOAuthStore) saveSession(ctx context.Context, database sessionDa
 	)
 	if err != nil {
 		return fmt.Errorf("failed to save session: %w", err)
+	}
+	written, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check saved session: %w", err)
+	}
+	if written == 0 {
+		return ErrSessionNotFound
 	}
 
 	return nil
@@ -344,16 +386,9 @@ func (s *PostgresOAuthStore) undoSessionRename(ctx context.Context, did syntax.D
 
 // DeleteSession deletes a session by DID and session ID
 func (s *PostgresOAuthStore) DeleteSession(ctx context.Context, did syntax.DID, sessionID string) error {
-	query := `DELETE FROM oauth_sessions WHERE did = $1 AND session_id = $2`
-
-	result, err := s.sessionDatabase(ctx).ExecContext(ctx, query, did.String(), sessionID)
+	rows, err := s.deleteSessions(ctx, `did = $2 AND session_id = $3`, loginReference, did.String(), sessionID)
 	if err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("failed to get rows affected: %w", err)
 	}
 
 	if rows == 0 {
@@ -432,12 +467,58 @@ func (s *PostgresOAuthStore) GetAuthRequestInfo(ctx context.Context, state strin
 		info.AuthServerRevocationEndpoint = authServerRevocationEndpoint.String
 	}
 	info.Scopes = scopes
+	if info.PKCEVerifier == loginReference {
+		request, ok := ctx.Value(loginCallbackKey{}).(*loginRequest)
+		if !ok || s.login == nil {
+			return nil, ErrAuthRequestNotFound
+		}
+		var sealed []byte
+		if err := s.db.QueryRowContext(ctx, `SELECT sealed_request FROM saves_login_requests WHERE state=$1`, state).Scan(&sealed); err != nil {
+			return nil, fmt.Errorf("read login request: %w", err)
+		}
+		if err := s.login.open(sealed, "login-request:"+state, request); err != nil {
+			return nil, fmt.Errorf("open login request: %w", err)
+		}
+		// Order verification before the provider exchange, never at later
+		// mobile redemption. A marker outage suppresses only enrollment.
+		request.Offer.Verification, err = s.login.verificationMarker(ctx)
+		if err != nil {
+			slog.Warn("login verification unavailable")
+		}
+		return &request.Info, nil
+	}
 
 	return &info, nil
 }
 
 // SaveAuthRequestInfo saves auth request information (create only, not upsert)
 func (s *PostgresOAuthStore) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestData) error {
+	if offer, ok := ctx.Value(loginOfferKey{}).(loginOffer); ok {
+		if s.login == nil || info.AccountDID == nil || *info.AccountDID != offer.Owner || !savesScopeSatisfied(s.loginScopes, info.Scopes, offer.Owner) {
+			return ErrSavesNotAuthorized
+		}
+		sealed, err := s.login.seal(loginRequest{Info: info, Offer: offer}, "login-request:"+info.State)
+		if err != nil {
+			return fmt.Errorf("seal login request: %w", err)
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin login request: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		info.PKCEVerifier, info.DPoPPrivateKeyMultibase, info.Scopes = loginReference, "", []string{}
+		if err := insertAuthRequest(ctx, tx, info); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO saves_login_requests(state,sealed_request) VALUES($1,$2)`, info.State, sealed); err != nil {
+			return fmt.Errorf("store login request: %w", err)
+		}
+		return tx.Commit()
+	}
+	return insertAuthRequest(ctx, s.db, info)
+}
+
+func insertAuthRequest(ctx context.Context, db sessionDatabase, info oauth.AuthRequestData) error {
 	query := `
 		INSERT INTO oauth_requests (
 			state, did, handle, pds_url, pkce_verifier,
@@ -477,7 +558,7 @@ func (s *PostgresOAuthStore) SaveAuthRequestInfo(ctx context.Context, info oauth
 		pdsURL = info.AuthServerURL       // Temporary placeholder
 	}
 
-	_, err := s.db.ExecContext(
+	_, err := db.ExecContext(
 		ctx, query,
 		info.State,
 		didStr,
@@ -527,19 +608,35 @@ func (s *PostgresOAuthStore) DeleteAuthRequestInfo(ctx context.Context, state st
 // CleanupExpiredSessions removes sessions that have expired
 // Should be called periodically (e.g., via cron job)
 func (s *PostgresOAuthStore) CleanupExpiredSessions(ctx context.Context) (int64, error) {
-	query := `DELETE FROM oauth_sessions WHERE expires_at < NOW()`
+	return s.deleteSessions(ctx, `expires_at < NOW()`, loginReference)
+}
 
-	result, err := s.db.ExecContext(ctx, query)
+// The parent deletion cascades to the sealed family. Retire only its linked
+// grants in the same transaction, including when enrollment is disabled.
+func (s *PostgresOAuthStore) deleteSessions(ctx context.Context, condition string, args ...any) (int64, error) {
+	tx, err := s.beginSessionTransaction(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("failed to cleanup expired sessions: %w", err)
+		return 0, fmt.Errorf("begin session deletion: %w", err)
 	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get rows affected: %w", err)
+	defer func() { _ = tx.Rollback() }()
+	var count int64
+	var owners, sessions pq.StringArray
+	if err := tx.QueryRowContext(ctx, `WITH removed AS (
+		DELETE FROM oauth_sessions WHERE `+condition+` RETURNING did, session_id, access_token=$1 AS combined)
+		SELECT count(*), array_agg(did) FILTER (WHERE combined),
+		array_agg(session_id) FILTER (WHERE combined) FROM removed`, args...).Scan(&count, &owners, &sessions); err != nil {
+		return 0, fmt.Errorf("delete sessions: %w", err)
 	}
-
-	return rows, nil
+	if len(owners) > 0 {
+		if _, err := retireSavesRows(ctx, tx, `(owner_did, grant_session_id) IN
+			(SELECT did, $3 || id FROM unnest($1::text[], $2::text[]) AS ended(did,id))`, owners, sessions, loginGrantPrefix); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit session deletion: %w", err)
+	}
+	return count, nil
 }
 
 // CleanupExpiredAuthRequests removes auth requests older than 30 minutes
@@ -753,37 +850,25 @@ func NewMobileAwareStoreWrapper(store oauth.ClientAuthStore) *MobileAwareStoreWr
 
 // SaveAuthRequestInfo saves the auth request and also saves mobile CSRF data
 // if mobile flow data is present in the context.
-func (w *MobileAwareStoreWrapper) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestData) error {
-	// First, save the auth request to the underlying store
+func (w *MobileAwareStoreWrapper) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestData) (err error) {
+	if receipt, ok := ctx.Value(webPersistenceContextKey{}).(*webPersistenceReceipt); ok {
+		defer func() { receipt.err = err }()
+	}
 	if err := w.ClientAuthStore.SaveAuthRequestInfo(ctx, info); err != nil {
-		if receipt, ok := ctx.Value(webPersistenceContextKey{}).(*webPersistenceReceipt); ok {
-			receipt.err = err
-		}
 		return err
 	}
 
 	if webData, ok := ctx.Value(webFlowContextKey{}).(WebOAuthData); ok {
-		err := w.SaveWebOAuthData(ctx, info.State, webData)
-		if receipt, ok := ctx.Value(webPersistenceContextKey{}).(*webPersistenceReceipt); ok {
-			receipt.err = err
-		}
-		if err != nil {
+		if err := w.SaveWebOAuthData(ctx, info.State, webData); err != nil {
 			return err
 		}
 	}
 
-	// Check if this is a mobile flow (mobile data in context)
-	if mobileData, ok := getMobileFlowDataFromContext(ctx); ok && w.mobileStore != nil {
-		// Save mobile CSRF data tied to this OAuth state
-		// IMPORTANT: If this fails, we MUST propagate the error. Otherwise:
-		// 1. No server-side CSRF record is stored
-		// 2. Every mobile callback will "fail closed" to web flow
-		// 3. Mobile sign-in silently breaks with no indication
-		// Failing loudly here lets the user retry rather than being confused
-		// about why they're getting a web flow instead of mobile.
+	if mobileData, ok := getMobileFlowDataFromContext(ctx); ok {
+		if w.mobileStore == nil {
+			return errors.New("mobile OAuth store unavailable")
+		}
 		if err := w.mobileStore.SaveMobileOAuthData(ctx, info.State, mobileData); err != nil {
-			slog.Error("failed to save mobile CSRF data - mobile login will fail",
-				"state", info.State, "error", err)
 			return fmt.Errorf("failed to save mobile OAuth data: %w", err)
 		}
 	}

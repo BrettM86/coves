@@ -88,6 +88,16 @@ func NewOAuthAuthMiddleware(unsealer SessionUnsealer, store oauthlib.ClientAuthS
 // If not authenticated, returns 401.
 // If authenticated, injects user DID into context.
 func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
+	return m.requireAuth(next, false)
+}
+
+// RequirePrivateAuth authenticates normally without logging the account or
+// underlying errors alongside requests for private data.
+func (m *OAuthAuthMiddleware) RequirePrivateAuth(next http.Handler) http.Handler {
+	return m.requireAuth(next, true)
+}
+
+func (m *OAuthAuthMiddleware) requireAuth(next http.Handler, private bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var token string
 
@@ -118,8 +128,10 @@ func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Authenticate using sealed token
 		sealedSession, err := m.unsealer.UnsealSession(token)
 		if err != nil {
-			log.Printf("[AUTH_FAILURE] type=unseal_failed method=%s path=%s error=%v",
-				r.Method, r.URL.Path, err)
+			if !private {
+				log.Printf("[AUTH_FAILURE] type=unseal_failed method=%s path=%s error=%v",
+					r.Method, r.URL.Path, err)
+			}
 			writeAuthError(w, "Invalid or expired token")
 			return
 		}
@@ -127,8 +139,10 @@ func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Parse DID
 		did, err := syntax.ParseDID(sealedSession.DID)
 		if err != nil {
-			log.Printf("[AUTH_FAILURE] type=invalid_did method=%s path=%s did=%s error=%v",
-				r.Method, r.URL.Path, sealedSession.DID, err)
+			if !private {
+				log.Printf("[AUTH_FAILURE] type=invalid_did method=%s path=%s did=%s error=%v",
+					r.Method, r.URL.Path, sealedSession.DID, err)
+			}
 			writeAuthError(w, "Invalid DID in token")
 			return
 		}
@@ -136,20 +150,28 @@ func (m *OAuthAuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Load full OAuth session from database
 		session, err := m.store.GetSession(r.Context(), did, sealedSession.SessionID)
 		if err != nil && !errors.Is(err, oauth.ErrSessionNotFound) {
-			writeSessionStoreError(w, r, sealedSession.DID, err)
+			if private {
+				writeSessionUnavailable(w)
+			} else {
+				writeSessionStoreError(w, r, sealedSession.DID, err)
+			}
 			return
 		}
 		if err != nil {
-			log.Printf("[AUTH_FAILURE] type=session_not_found method=%s path=%s did=%s error=%v",
-				r.Method, r.URL.Path, sealedSession.DID, err)
+			if !private {
+				log.Printf("[AUTH_FAILURE] type=session_not_found method=%s path=%s did=%s error=%v",
+					r.Method, r.URL.Path, sealedSession.DID, err)
+			}
 			writeAuthError(w, "Session not found or expired")
 			return
 		}
 
 		// Verify session DID matches token DID
 		if session.AccountDID.String() != sealedSession.DID {
-			log.Printf("[AUTH_FAILURE] type=did_mismatch method=%s path=%s token_did=%s session_did=%s",
-				r.Method, r.URL.Path, sealedSession.DID, session.AccountDID.String())
+			if !private {
+				log.Printf("[AUTH_FAILURE] type=did_mismatch method=%s path=%s token_did=%s session_did=%s",
+					r.Method, r.URL.Path, sealedSession.DID, session.AccountDID.String())
+			}
 			writeAuthError(w, "Session DID mismatch")
 			return
 		}
@@ -366,6 +388,10 @@ func writeAuthError(w http.ResponseWriter, message string) {
 func writeSessionStoreError(w http.ResponseWriter, r *http.Request, did string, err error) {
 	log.Printf("[AUTH_ERROR] type=session_store_failure method=%s path=%s did=%s error=%v",
 		r.Method, r.URL.Path, did, err)
+	writeSessionUnavailable(w)
+}
+
+func writeSessionUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	if err := json.NewEncoder(w).Encode(map[string]string{

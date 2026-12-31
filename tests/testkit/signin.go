@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -174,9 +175,14 @@ func (f *signInFlow) authorize(ctx context.Context, authorizeURL, handle, passwo
 		} `json:"account"`
 		EphemeralToken string `json:"ephemeralToken"`
 	}
+	// The separate Spaces provider (0.7.3) renamed this strict UI field.
+	identifier := "username"
+	if os.Getenv("COVES_CI_PDS_VERSION") == "0.7.3" {
+		identifier = "identifier"
+	}
 	err := f.callProviderAPI(ctx, "sign-in", map[string]any{
 		"locale":   "en",
-		"username": handle,
+		identifier: handle,
 		"password": password,
 		"remember": false,
 	}, "", &signIn)

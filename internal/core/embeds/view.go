@@ -173,8 +173,6 @@ func HydrateView(embed map[string]interface{}, ownerDID, ownerPDSURL string) {
 		// is worth a line.
 		slog.Warn("[EMBED-VIEW] embed could not be projected to its view shape; serving the record shape",
 			"embed_type", embedType,
-			"owner_did", ownerDID,
-			"owner_pds_url", ownerPDSURL,
 			"proxy_enabled", blobs.GetImageURLConfig().ProxyEnabled,
 		)
 		return

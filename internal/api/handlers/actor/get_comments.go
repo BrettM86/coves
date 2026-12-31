@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,7 @@ type GetCommentsHandler struct {
 	authority      moderation.Authority
 	instanceDID    string
 	communities    moderation.CommunityViewer
+	SavedLookup    common.SavedLookup
 }
 
 // NewGetCommentsHandler creates a new actor comments handler
@@ -101,10 +103,17 @@ func (h *GetCommentsHandler) HandleGetComments(w http.ResponseWriter, r *http.Re
 	}
 
 	// Populate viewer vote state and moderation actions if authenticated
-	h.populateViewerVoteState(r, response)
 	if response != nil {
+		var cards common.ResponseCards
+		response = new(*response)
+		response.Comments = slices.Clone(response.Comments)
+		for i, comment := range response.Comments {
+			response.Comments[i] = cards.Comment(comment)
+		}
+		h.populateViewerVoteState(r, response)
 		common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, response.Comments)
 		common.PopulateCommentCommunityViewerModeration(r, h.communities, response.Comments)
+		h.SavedLookup.Populate(r, nil, response.Comments)
 	}
 
 	// Pre-encode response to buffer before writing headers

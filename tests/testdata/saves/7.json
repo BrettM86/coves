@@ -1,0 +1,1 @@
+{"$type":"message","payload":{"$type":"network.bsky.jetstream.subscribeEvents#sync","did":"did:plc:author","seq":7,"space":"at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.example.board/self","sync":{"blocks":{"$bytes":""},"did":"did:plc:author","rev":"3l3qo2vutsw2b","seq":0,"time":""},"time":"2024-10-27T03:33:20.000006Z"}}

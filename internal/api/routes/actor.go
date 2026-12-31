@@ -36,6 +36,9 @@ func RegisterActorRoutes(
 		WithViewerModeration(authority, instanceDID)
 	getLikesHandler := actor.NewGetLikesHandler(commentService, userService, voteService, blueskyService).
 		WithViewerModeration(authority, instanceDID)
+	getPostsHandler.SavedLookup = cfg.savedLookup
+	getCommentsHandler.SavedLookup = cfg.savedLookup
+	getLikesHandler.SavedLookup = cfg.savedLookup
 	if cfg.communityViewer != nil {
 		getPostsHandler.WithCommunityViewerModeration(cfg.communityViewer)
 		getCommentsHandler.WithCommunityViewerModeration(cfg.communityViewer)

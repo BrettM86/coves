@@ -23,6 +23,7 @@ type SearchPostsHandler struct {
 	authority      moderation.Authority
 	instanceDID    string
 	communities    moderation.CommunityViewer
+	SavedLookup    common.SavedLookup
 }
 
 // NewSearchPostsHandler creates the post search handler.
@@ -88,15 +89,25 @@ func (h *SearchPostsHandler) HandleSearchPosts(w http.ResponseWriter, r *http.Re
 		errorMapper.WriteWithoutErrorText(w, err)
 		return
 	}
-	if response.Feed == nil {
-		response.Feed = []*communityFeeds.FeedViewPost{}
+	var cards common.ResponseCards
+	feed := make([]*communityFeeds.FeedViewPost, len(response.Feed))
+	for i, item := range response.Feed {
+		feed[i] = new(*item)
+		feed[i].Post = cards.Post(item.Post)
 	}
 
-	processFeedPosts(r, response.Feed, h.voteService, h.blueskyService, h.authority, h.instanceDID, h.communities)
+	common.PopulateViewerVoteState(r.Context(), r, h.voteService, feed)
+	common.PopulateViewerModeration(r, h.authority, h.instanceDID, feed)
+	common.PopulateCommunityViewerModeration(r, h.communities, feed)
+	for _, post := range cards.Posts {
+		posts.TransformBlobRefsToURLs(post)
+		posts.TransformPostEmbeds(r.Context(), post, h.blueskyService)
+	}
+	h.SavedLookup.Populate(r, cards.Posts, nil)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	if err := json.NewEncoder(w).Encode(response); err != nil {
+	if err := json.NewEncoder(w).Encode(communityFeeds.FeedResponse{Feed: feed, Cursor: response.Cursor}); err != nil {
 		log.Printf("ERROR: Failed to encode post search response: %v", err)
 	}
 }
@@ -110,20 +121,4 @@ func (h *SearchPostsHandler) WithCommunityViewerModeration(viewer moderation.Com
 	}
 	h.communities = viewer
 	return h
-}
-
-// processFeedPosts adds the viewer's vote state and moderation actions to each
-// post and resolves its blob URLs and embeds.
-func processFeedPosts(r *http.Request, feed []*communityFeeds.FeedViewPost, voteService votes.Service, blueskyService blueskypost.Service,
-	authority moderation.Authority, instanceDID string, communityViewer moderation.CommunityViewer,
-) {
-	common.PopulateViewerVoteState(r.Context(), r, voteService, feed)
-	common.PopulateViewerModeration(r, authority, instanceDID, feed)
-	common.PopulateCommunityViewerModeration(r, communityViewer, feed)
-	for _, feedPost := range feed {
-		if feedPost.Post != nil {
-			posts.TransformBlobRefsToURLs(feedPost.Post)
-			posts.TransformPostEmbeds(r.Context(), feedPost.Post, blueskyService)
-		}
-	}
 }

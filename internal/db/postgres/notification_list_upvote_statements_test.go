@@ -112,6 +112,19 @@ func (c *listCountingConn) BeginTx(ctx context.Context, options driver.TxOptions
 
 func listCountingRepository(t *testing.T, source *sql.DB) (notifications.ReadRepository, *listStatementCounter) {
 	t.Helper()
+	db, counter := countingDatabase(t, source)
+	return NewNotificationRepository(db).(notifications.ReadRepository), counter
+}
+
+// CountingDatabase exposes the statement count to external-package integration tests.
+func CountingDatabase(t *testing.T, source *sql.DB) (*sql.DB, func() int) {
+	t.Helper()
+	db, counter := countingDatabase(t, source)
+	return db, counter.total
+}
+
+func countingDatabase(t *testing.T, source *sql.DB) (*sql.DB, *listStatementCounter) {
+	t.Helper()
 	var database string
 	require.NoError(t, source.QueryRowContext(context.Background(), `SELECT current_database()`).Scan(&database))
 	connector, err := pq.NewConnector(testkit.Endpoints().Postgres.URL(database))
@@ -119,7 +132,7 @@ func listCountingRepository(t *testing.T, source *sql.DB) (notifications.ReadRep
 	counter := &listStatementCounter{}
 	db := sql.OpenDB(&listCountingConnector{underlying: connector, counter: counter})
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return NewNotificationRepository(db).(notifications.ReadRepository), counter
+	return db, counter
 }
 
 func TestNotificationList_UpvoteAggregatesUseBoundedStatements(t *testing.T) {

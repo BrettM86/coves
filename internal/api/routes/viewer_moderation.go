@@ -1,6 +1,9 @@
 package routes
 
-import "Coves/internal/core/moderation"
+import (
+	"Coves/internal/api/handlers/common"
+	"Coves/internal/core/moderation"
+)
 
 // ViewerModerationRouteOption configures the viewer moderation lists the
 // feed, timeline, discover and actor reads serve.
@@ -8,6 +11,11 @@ type ViewerModerationRouteOption func(*viewerModerationRouteConfig)
 
 type viewerModerationRouteConfig struct {
 	communityViewer moderation.CommunityViewer
+	savedLookup     common.SavedLookup
+}
+
+func WithFeedSavedLookup(lookup common.SavedLookup) ViewerModerationRouteOption {
+	return func(c *viewerModerationRouteConfig) { c.savedLookup = lookup }
 }
 
 // WithCommunityViewerModeration supplies the community viewer reader, so the

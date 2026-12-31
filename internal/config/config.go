@@ -157,6 +157,9 @@ type Config struct {
 	Signup    SignupConfig
 	Media     MediaConfig
 
+	// Saves holds the optional private saves authorization settings.
+	Saves SavesConfig
+
 	// Submissions bounds what one author may post into one community.
 	Submissions SubmissionsConfig
 
@@ -182,6 +185,31 @@ type Config struct {
 	// because ENCRYPTION_KEY was unset in dev. Credentials sealed under a
 	// generated key do not survive a restart.
 	EncryptionKeyGenerated bool
+}
+
+// SavesConfig holds the optional private saves authorization settings.
+// Offering Saves requires a dedicated key and verified local archive.
+type SavesConfig struct {
+	// PilotFile is the optional instance-wide emergency control (on/off/delayed).
+	PilotFile string
+
+	// AuthorizationEnabled is SAVES_AUTHORIZATION_ENABLED (default true).
+	AuthorizationEnabled bool
+
+	// CredentialKey is SAVES_CREDENTIAL_KEY: the base64 32-byte key that
+	// seals saves grants and pending DPoP keys. Dedicated to saves, separate
+	// from ENCRYPTION_KEY, and never stored in the database.
+	CredentialKey string `json:"-"`
+
+	// Changing SAVES_CONSENT_VERSION invalidates pending offers and stops
+	// access and sync under existing grants. Ordinary sign-in continues,
+	// but renewal no longer extends those grants' retention deadlines.
+	ConsentVersion string
+
+	// Empty by default. The secret itself never enters Config.
+	DebugAddr       string `json:"-"`
+	BrokerURL       string `json:"-"`
+	BrokerTokenFile string `json:"-"`
 }
 
 // ClassifierConfig holds the content classifier settings.
@@ -783,6 +811,19 @@ func Load() (*Config, error) {
 	}
 	if err := cfg.loadInstance(); err != nil {
 		return nil, err
+	}
+	savesEnabled, err := boolVar("SAVES_AUTHORIZATION_ENABLED", true)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Saves = SavesConfig{
+		PilotFile:            lookup("SAVES_PILOT_FILE"),
+		AuthorizationEnabled: savesEnabled,
+		CredentialKey:        lookup("SAVES_CREDENTIAL_KEY"),
+		ConsentVersion:       stringVar("SAVES_CONSENT_VERSION", "saves-consent-draft-1"),
+		BrokerURL:            lookup("SAVES_BROKER_URL"),
+		DebugAddr:            lookup("SAVES_SPACES_DEBUG_ADDR"),
+		BrokerTokenFile:      lookup("SAVES_BROKER_TOKEN_FILE"),
 	}
 	if err := cfg.loadJetstream(); err != nil {
 		return nil, err

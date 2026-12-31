@@ -1,0 +1,29 @@
+# Standalone example only. Join a dedicated AppView/proxy namespace; never
+# publish the daemon ports or attach untrusted containers to this namespace.
+services:
+  spaces:
+    image: ${SPACES_IMAGE:?local build of jetstream-spaces 7916fc1dad44 required}
+    network_mode: container:${SPACES_NAMESPACE:?dedicated network namespace container required}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none
+    environment:
+      JETSTREAM_SPACES_ADDR: 127.0.0.1:3002
+      JETSTREAM_SPACES_DEBUG_ADDR: 127.0.0.1:3003
+      JETSTREAM_SPACES_NOTIFICATION_LISTEN: 127.0.0.1:3004
+      JETSTREAM_SPACES_PUBLIC_ORIGIN: https://sync.example.invalid
+      JETSTREAM_SPACES_PUBLIC_JETSTREAM_URL: ${ACCOUNT_FEED_URL:?public Jetstream HTTPS root required}
+      JETSTREAM_SPACES_BROKER_TOKEN_FILE: /run/secrets/broker
+      JETSTREAM_SPACES_DATA_DIR: /data
+      JETSTREAM_SPACES_RELAY_ONLY: "false"
+      JETSTREAM_SPACES_RECONCILE_INTERVAL: 1m
+    secrets: [broker]
+    volumes:
+      - archive:/data
+secrets:
+  broker:
+    file: ${BROKER_FILE:?private absolute token file path required}
+volumes:
+  archive:

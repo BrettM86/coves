@@ -557,6 +557,34 @@ func TestAPIKeyService_GenerateKey_SetAPIKeyError(t *testing.T) {
 	}
 }
 
+func TestAPIKeyService_GenerateKeyCannotTransferSaves(t *testing.T) {
+	const did = "did:plc:aggregator123"
+	combined := oauth.ClientSessionData{
+		AccountDID: did, SessionID: "browser", AccessToken: "fixture-access", RefreshToken: "fixture-refresh",
+		HostURL: "https://pds.example.com", AuthServerURL: "https://auth.example.com", AuthServerTokenEndpoint: "https://auth.example.com/token", DPoPPrivateKeyMultibase: "z1234567890",
+		Scopes: []string{"atproto", "blob:*/*", "space:social.coves.feed.saves?authority=self&skey=self&action=read&action=create&action=delete&collection=social.coves.feed.bookmark&manage=create"},
+	}
+	for _, stale := range []bool{false, true} {
+		stored := map[string]oauth.ClientSessionData{"browser": combined}
+		request := combined
+		if stale {
+			request.Scopes = request.Scopes[:2]
+		}
+		repo := &mockRepository{
+			getAggregatorFunc: func(context.Context, string) (*Aggregator, error) { return &Aggregator{DID: did}, nil },
+			setAPIKeyFunc: func(context.Context, string, string, string, *OAuthCredentials) error {
+				t.Error("combined credentials reached the aggregator repository")
+				return nil
+			},
+		}
+		service := NewAPIKeyService(repo, &oauth.ClientApp{Store: newMapOAuthStore(stored)})
+		key, _, err := service.GenerateKey(t.Context(), did, &request)
+		if err == nil || key != "" || len(stored) != 1 || stored["browser"].RefreshToken != combined.RefreshToken {
+			t.Errorf("combined session must stay with the signed-in owner (stale request: %t)", stale)
+		}
+	}
+}
+
 func TestAPIKeyService_GenerateKey_Success(t *testing.T) {
 	aggregatorDID := "did:plc:aggregator123"
 	var storedKeyPrefix, storedKeyHash string

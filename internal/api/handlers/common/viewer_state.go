@@ -59,8 +59,7 @@ func PopulateViewerVoteState[T FeedPostProvider](
 
 	viewerVotes, err := voteService.ViewerVotes(ctx, userDID, subjectURIs)
 	if err != nil {
-		log.Printf("Warning: failed to resolve viewer votes for user %s (%d posts): %v",
-			userDID, len(subjectURIs), err)
+		log.Print("Warning: failed to resolve post viewer votes")
 		return
 	}
 

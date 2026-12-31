@@ -143,6 +143,34 @@ func startOAuthCleanupJob(ctx context.Context, wg *sync.WaitGroup, cleaner expir
 	})
 }
 
+// savesAbandonedRequestAge is how old a private saves pending request must be
+// before the cleanup removes it with no live start holding it: well past a
+// start's ten-minute lifetime, so a start still between its provider round
+// trip and its record is never swept.
+const savesAbandonedRequestAge = 30 * time.Minute
+
+// savesAuthorizationCleaner sweeps abandoned private saves authorization
+// secrets. An interface so the job body is testable without a database.
+type savesAuthorizationCleaner interface {
+	CleanupExpiredSavesAuthorizations(ctx context.Context, abandonAfter time.Duration) (int64, error)
+}
+
+// startSavesAuthorizationCleanupJob retires unfinished saves authorizations
+// past their deadline with their pending requests and grants, and removes
+// orphan pending requests, on the OAuth cleanup interval. It runs whether or
+// not saves enrollment is enabled, since rows can outlive enrollment.
+func startSavesAuthorizationCleanupJob(ctx context.Context, wg *sync.WaitGroup, cleaner savesAuthorizationCleaner) {
+	runTicker(ctx, wg, "saves-authorization-cleanup", oauthCleanupInterval, func(ctx context.Context) {
+		removed, err := cleaner.CleanupExpiredSavesAuthorizations(ctx, savesAbandonedRequestAge)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("failed to clean up expired saves authorizations", "operation", "saves_cleanup", "category", "store")
+		}
+		if removed > 0 {
+			slog.Info("saves authorization cleanup completed", "removed", removed)
+		}
+	})
+}
+
 // expiringTokenRefresher renews aggregator OAuth tokens that are close to
 // expiry. An interface rather than the concrete service so the job body can be
 // exercised without a database.

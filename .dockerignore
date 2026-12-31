@@ -25,10 +25,9 @@ integration.test
 
 # Secrets that must never enter an image layer. .env.dev and .env.ci are
 # localhost-only and tracked, but the build has no use for either.
-.env
-.env.prod
-.env.dev
-.env.ci
+.amp/in/
+**/.env
+**/.env.*
 
 # Editor and OS noise.
 .DS_Store

@@ -21,6 +21,7 @@ const maxURILength = 512
 // GetHandler handles batch post retrieval by AT-URI.
 // Implements social.coves.community.post.get (feed hydration + permalink/cold-load).
 type GetHandler struct {
+	SavedLookup    common.SavedLookup
 	service        posts.Service
 	voteService    votes.Service
 	blueskyService blueskypost.Service
@@ -82,7 +83,7 @@ func (h *GetHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	// Optional viewer DID (set by OptionalAuth) for viewer-specific state
 	viewerDID := middleware.GetUserDID(r)
 
-	results, err := h.service.GetPosts(r.Context(), posts.GetPostsRequest{
+	shared, err := h.service.GetPosts(r.Context(), posts.GetPostsRequest{
 		URIs:      uris,
 		ViewerDID: viewerDID,
 	})
@@ -91,26 +92,43 @@ func (h *GetHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enrich found posts with the authenticated viewer's vote state and moderation
-	// actions (no-op if unauthenticated)
-	common.PopulateViewerVoteState(r.Context(), r, h.voteService, results)
-	common.PopulateViewerModeration(r, h.authority, h.instanceDID, results)
+	results := make([]*posts.PostResult, len(shared))
+	cards := make([]*posts.PostView, 0, len(results))
+	projected := make(map[*posts.PostView]*posts.PostView)
 	tombstones := make([]*posts.ModeratedPost, 0, len(results))
-	for _, res := range results {
-		if res != nil && res.Moderated != nil {
+	for i, original := range shared {
+		res := new(*original)
+		if source := original.Post; source != nil {
+			// Repeated URIs share a source. Resolve even unavailable quotes once,
+			// but keep each occurrence's viewer independent.
+			if card := projected[source]; card != nil {
+				res.Post = common.ResponsePost(card)
+			} else {
+				res.Post = common.ResponsePost(source)
+				posts.TransformBlobRefsToURLs(res.Post)
+				posts.TransformPostEmbeds(r.Context(), res.Post, h.blueskyService)
+				projected[source] = res.Post
+			}
+			cards = append(cards, res.Post)
+		}
+		if res.Removed != nil {
+			res.Removed = new(*res.Removed)
+			res.Removed.Viewer = nil
+		}
+		if res.Moderated != nil {
+			res.Moderated = new(*res.Moderated)
+			if res.Moderated.Viewer != nil {
+				res.Moderated.Viewer = new(*res.Moderated.Viewer)
+			}
 			tombstones = append(tombstones, res.Moderated)
 		}
+		results[i] = res
 	}
+	common.PopulateViewerVoteState(r.Context(), r, h.voteService, results)
+	common.PopulateViewerModeration(r, h.authority, h.instanceDID, results)
 	common.PopulateModeratedPostViewerModeration(r, h.authority, h.instanceDID, tombstones)
 	common.PopulatePostResultsCommunityViewerModeration(r, h.communities, results)
-
-	// Transform blob refs to URLs and resolve embedded Bluesky posts for found posts
-	for _, res := range results {
-		if res.Post != nil {
-			posts.TransformBlobRefsToURLs(res.Post)
-			posts.TransformPostEmbeds(r.Context(), res.Post, h.blueskyService)
-		}
-	}
+	h.SavedLookup.Populate(r, cards, nil)
 
 	// Build the union output array in request order. Every slot must be exactly one
 	// union member (postView, blockedPost, or notFoundPost); a result with no member

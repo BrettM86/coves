@@ -103,6 +103,9 @@ if ! scripts/caddy-edge-test.sh; then
 fi
 ok "Caddy edge checks passed"
 
+step "Private bookmark delivery"
+bash scripts/ci-saves.sh
+
 stack_start
 
 # ---------------------------------------------------------------------------

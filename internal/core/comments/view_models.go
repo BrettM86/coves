@@ -57,8 +57,10 @@ type CommentStats struct {
 // Includes voting state, vote record reference, and the moderation actions the
 // viewer may take
 type CommentViewerState struct {
-	Vote    *string `json:"vote,omitempty"`    // "up" or "down"
-	VoteURI *string `json:"voteUri,omitempty"` // URI of the vote record
+	Saved       *bool   `json:"saved,omitempty"`
+	SaveVersion string  `json:"saveVersion,omitempty"`
+	Vote        *string `json:"vote,omitempty"`    // "up" or "down"
+	VoteURI     *string `json:"voteUri,omitempty"` // URI of the vote record
 	// Moderation lists the moderation actions the viewer may take on the
 	// comment, as modlog action tokens. Omitted when there are none.
 	Moderation []string `json:"moderation,omitempty"`
@@ -70,7 +72,7 @@ type CommentViewerState struct {
 // IsEmpty reports whether the viewer state carries no field, so the viewer
 // object can be omitted from the comment view.
 func (s *CommentViewerState) IsEmpty() bool {
-	return s.Vote == nil && s.VoteURI == nil && len(s.Moderation) == 0 && len(s.CommunityModeration) == 0
+	return s.Saved == nil && s.Vote == nil && s.VoteURI == nil && len(s.Moderation) == 0 && len(s.CommunityModeration) == 0
 }
 
 // GetCommentsResponse represents the response for fetching comments on a post
@@ -181,4 +183,12 @@ type LikedSubjectRef struct {
 	Kind         LikedSubjectKind
 	RootURI      string
 	CommunityDID string
+}
+
+// SavedSubjectRef binds public eligibility to both current record versions,
+// not the historical root CID recorded when a comment was written.
+type SavedSubjectRef struct {
+	URI, CID                       string
+	Kind                           LikedSubjectKind
+	RootURI, RootCID, CommunityDID string
 }

@@ -140,6 +140,32 @@ func run() error {
 			"expired sessions and auth requests could never be cleaned up")
 	}
 	startOAuthCleanupJob(backgroundCtx, &backgroundWG, sessionStore)
+	// Metadata only, so it needs no saves credential key.
+	privateStore := oauth.NewPostgresSavesAuthorizationStore(db, nil)
+	startSavesAuthorizationCleanupJob(backgroundCtx, &backgroundWG, privateStore)
+	// Do not race retained grants against their first startup check. Each
+	// frame still has to independently prove current permission.
+	startStream := sync.OnceFunc(func() {
+		startSavesStream(backgroundCtx, &backgroundWG, app.oauthHandler, app.cfg.Saves.BrokerURL, app.cfg.Saves.DebugAddr)
+	})
+	startSavesRevalidationJob(backgroundCtx, &backgroundWG, func(ctx context.Context) error {
+		complete, err := app.oauthHandler.CheckSavesGrantCoverage(ctx)
+		if complete && backgroundCtx.Err() == nil {
+			startStream()
+		}
+		return err
+	})
+	startSavesDiscoveryJob(backgroundCtx, &backgroundWG, app.oauthHandler)
+	startSavesBroker(backgroundCtx, &backgroundWG, app.oauthHandler, app.cfg.Saves.BrokerURL, app.cfg.Saves.BrokerTokenFile,
+		min(app.cfg.Database.MaxOpenConns, app.cfg.Database.SessionCoordinationMaxOpenConns))
+	runTicker(backgroundCtx, &backgroundWG, "saves-lapse", time.Minute, func(ctx context.Context) {
+		if _, err := privateStore.DisconnectLapsedSavesEnrollments(ctx, time.Time{}); err != nil {
+			slog.Error("cannot sweep lapsed saves enrollments")
+		}
+	})
+	runTicker(backgroundCtx, &backgroundWG, "saves-erasure", time.Minute, func(ctx context.Context) {
+		runSavesErasureCycle(ctx, privateStore, time.Now())
+	})
 	startAggregatorTokenRefreshJob(backgroundCtx, &backgroundWG, app.apiKeyService)
 	startDiscoverHotCleanupJob(backgroundCtx, &backgroundWG, app.discoverHotStateCleaner,
 		discoverHotCleanupInterval, discoverHotCleanupDerivedRowBatchSize)

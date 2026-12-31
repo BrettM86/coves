@@ -1,0 +1,15 @@
+{
+	order respond after reverse_proxy
+	log {
+		output discard
+	}
+}
+
+https://sync.example.invalid {
+	@callbacks {
+		method POST
+		path /xrpc/com.atproto.space.confirmRegistration /xrpc/com.atproto.space.notifySpaceUpdate
+	}
+	reverse_proxy @callbacks 127.0.0.1:3004
+	respond 404
+}

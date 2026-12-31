@@ -83,7 +83,7 @@ func (s *PostgresOAuthStore) withSessionOperation(ctx context.Context, did synta
 		if err := acquireSessionLock(ctx, owned.connection, lockKey, s.lockTimeout); err != nil {
 			return err
 		}
-		defer s.releaseSessionLock(ctx, owned.connection, lockKey, did, sessionID)
+		defer s.releaseSessionLock(ctx, owned.connection, lockKey)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -98,7 +98,7 @@ func (s *PostgresOAuthStore) withSessionOperation(ctx context.Context, did synta
 	if err := acquireSessionLock(ctx, connection, lockKey, s.lockTimeout); err != nil {
 		return err
 	}
-	defer s.releaseSessionLock(ctx, connection, lockKey, did, sessionID)
+	defer s.releaseSessionLock(ctx, connection, lockKey)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func acquireSessionLock(ctx context.Context, connection *sql.Conn, lockKey int64
 // the PDS mutation has already happened, so surfacing a cleanup failure would
 // turn a committed write into a retryable error. Discarding the connection
 // closes it, which releases the session lock server-side regardless.
-func (s *PostgresOAuthStore) releaseSessionLock(ctx context.Context, connection *sql.Conn, lockKey int64, did syntax.DID, sessionID string) {
+func (s *PostgresOAuthStore) releaseSessionLock(ctx context.Context, connection *sql.Conn, lockKey int64) {
 	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var released bool
@@ -148,8 +148,7 @@ func (s *PostgresOAuthStore) releaseSessionLock(ctx context.Context, connection 
 	if err == nil {
 		err = errors.New("OAuth session lock was not held")
 	}
-	slog.Error("failed to release OAuth session coordination; discarding its connection",
-		"error", err, "did", did, "session_id", sessionID)
+	slog.Error("failed to release OAuth session coordination; discarding its connection", "error", err)
 }
 
 func discardSessionConnection(connection *sql.Conn) {

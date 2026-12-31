@@ -632,13 +632,17 @@ func (s *commentService) buildLevelViews(
 	}
 
 	// Fetch all users in one query to avoid N+1 problem
+	private := ctx.Value(privateHydrationKey{}) != nil
 	var usersByDID map[string]*users.User
 	if len(authorDIDs) > 0 {
 		var err error
 		usersByDID, err = s.userRepo.GetByDIDs(ctx, authorDIDs)
 		if err != nil {
-			// Log error but don't fail the request - user data is optional
-			slog.Warn("failed to batch fetch users for comment authors", "error", err)
+			if private {
+				return nil, fmt.Errorf("fetching comment authors: %w", err)
+			}
+			// Author data is optional on ordinary comment reads.
+			slog.Warn("failed to batch fetch users for comment authors")
 			usersByDID = make(map[string]*users.User)
 		}
 	} else {
@@ -677,6 +681,10 @@ func (s *commentService) buildLevelViews(
 		} else {
 			// Active comment - build full view with author info and stats
 			commentView = s.buildCommentView(comment, usersByDID)
+			// A comment can arrive before its author is indexed.
+			if private && commentView.Author.Handle == "" {
+				commentView.Author.Handle = syntax.HandleInvalid.String()
+			}
 			commentView.Moderation = labelledModerationView(contentLabels[comment.URI])
 		}
 
@@ -836,7 +844,7 @@ func (s *commentService) buildCommentView(
 		var storedEmbed map[string]interface{}
 		if err := json.Unmarshal([]byte(*comment.Embed), &storedEmbed); err != nil {
 			// Log error but don't fail request - embed is optional
-			slog.Warn("failed to unmarshal embed for comment", "comment_uri", comment.URI, "error", err)
+			slog.Warn("failed to unmarshal embed for comment")
 		} else if embedMap, servable := embeds.ServableEmbed(storedEmbed).(map[string]interface{}); servable {
 			var authorPDSURL string
 			if user, found := usersByDID[comment.CommenterDID]; found && user != nil {
@@ -952,7 +960,7 @@ func (s *commentService) buildCommentRecord(comment *Comment) *CommentRecord {
 		var facets []interface{}
 		if err := json.Unmarshal([]byte(*comment.ContentFacets), &facets); err != nil {
 			// Log error but don't fail request - facets are optional
-			slog.Warn("failed to unmarshal facets for comment record", "comment_uri", comment.URI, "error", err)
+			slog.Warn("failed to unmarshal facets for comment record")
 		} else {
 			record.Facets = facets
 		}
@@ -963,7 +971,7 @@ func (s *commentService) buildCommentRecord(comment *Comment) *CommentRecord {
 		var embed map[string]interface{}
 		if err := json.Unmarshal([]byte(*comment.Embed), &embed); err != nil {
 			// Log error but don't fail request - embed is optional
-			slog.Warn("failed to unmarshal embed for comment record", "comment_uri", comment.URI, "error", err)
+			slog.Warn("failed to unmarshal embed for comment record")
 		} else {
 			record.Embed = embed
 		}
@@ -974,7 +982,7 @@ func (s *commentService) buildCommentRecord(comment *Comment) *CommentRecord {
 		var labels SelfLabels
 		if err := json.Unmarshal([]byte(*comment.ContentLabels), &labels); err != nil {
 			// Log error but don't fail request - labels are optional
-			slog.Warn("failed to unmarshal labels for comment record", "comment_uri", comment.URI, "error", err)
+			slog.Warn("failed to unmarshal labels for comment record")
 		} else {
 			record.Labels = &labels
 		}
@@ -1483,12 +1491,7 @@ func (s *commentService) buildPostView(ctx context.Context, post *posts.Post, vi
 	// Build viewer state if authenticated
 	var viewer *posts.ViewerState
 	if viewerDID != nil {
-		// TODO: Query viewer's vote state.
-		viewer = &posts.ViewerState{
-			Vote:    nil,
-			VoteURI: nil,
-			Saved:   false,
-		}
+		viewer = &posts.ViewerState{}
 	}
 
 	// Build minimal post record to satisfy lexicon contract
@@ -1563,6 +1566,14 @@ func (s *commentService) buildPostRecord(post *posts.Post) map[string]interface{
 	// - Unmarshal post.ContentLabels (*string) → record["labels"]
 
 	return record
+}
+
+type privateHydrationKey struct{}
+
+// WithPrivateHydration marks a private Saved read. Nested author lookups
+// must propagate failures for retry instead of logging and serving fallbacks.
+func WithPrivateHydration(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateHydrationKey{}, true)
 }
 
 // GetCommentViewsByURIs returns the views of the indexed comments among uris

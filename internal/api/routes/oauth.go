@@ -2,6 +2,7 @@ package routes
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"Coves/internal/api/middleware"
@@ -39,7 +40,15 @@ func RegisterOAuthRoutes(r chi.Router, handler *oauth.OAuthHandler, allowedOrigi
 
 	// OAuth callback - needs CORS for potential cross-origin redirects from PDS
 	// Use login limiter since callback completes the authentication flow
-	r.With(corsMiddleware(allowedOrigins), loginLimiter.Middleware).Get("/oauth/callback", handler.HandleCallback)
+	r.With(corsMiddleware(allowedOrigins), privateNoStore, loginLimiter.Middleware).Get("/oauth/callback", handler.HandleCallback)
+
+	// Saves Settings. Keep the router's own 404 and 405 answers private too.
+	savesLimiter := middleware.NewRateLimiter(20, 1*time.Minute)
+	r.Route("/oauth/authorize", func(authorize chi.Router) {
+		authorize.Use(privateNoStore, savesLimiter.Middleware)
+		authorize.Get("/", handler.HandleAuthorizationDisclosure)
+		authorize.Get("/retention", handler.HandleSavesRetention)
+	})
 
 	// Session management - dedicated rate limits
 	r.With(logoutLimiter.Middleware).Post("/oauth/logout", handler.HandleLogout)
@@ -49,6 +58,44 @@ func RegisterOAuthRoutes(r chi.Router, handler *oauth.OAuthHandler, allowedOrigi
 	// 20 req/min per IP bucket, separate from refresh.
 	mobileTokenLimiter := middleware.NewRateLimiter(20, 1*time.Minute)
 	r.With(mobileTokenLimiter.Middleware).Post("/oauth/mobile/token", handler.HandleMobileToken)
+}
+
+// privateNoStore marks auth responses, including errors, private and uncacheable.
+func privateNoStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+const (
+	GetSavedPath       = "/xrpc/social.coves.actor.getSaved"
+	CreateBookmarkPath = "/xrpc/social.coves.feed.bookmark.create"
+	DeleteBookmarkPath = "/xrpc/social.coves.feed.bookmark.delete"
+)
+
+// PrivateAuthResponses marks OAuth and saved-state responses private, no-store. Mount
+// it ahead of routing and the global limiter, so their 404, 405 and 429
+// answers carry the policy as well as the handlers' own responses.
+func PrivateAuthResponses(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path := r.URL.Path; {
+		case strings.HasPrefix(path, "/oauth/"), path == GetSavedPath, path == CreateBookmarkPath, path == DeleteBookmarkPath,
+			path == "/xrpc/social.coves.actor.getPosts",
+			path == "/xrpc/social.coves.actor.getComments",
+			path == "/xrpc/social.coves.actor.getLikes",
+			path == "/xrpc/social.coves.community.comment.getComments",
+			path == "/xrpc/social.coves.feed.searchComments",
+			path == "/xrpc/social.coves.feed.searchPosts",
+			path == "/xrpc/social.coves.community.post.get",
+			path == "/xrpc/social.coves.feed.getFeed",
+			path == "/xrpc/social.coves.feed.getTimeline",
+			path == "/xrpc/social.coves.feed.getDiscover",
+			path == "/xrpc/social.coves.communityFeed.getCommunity":
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // corsMiddleware creates a CORS middleware for OAuth callback with specific allowed origins

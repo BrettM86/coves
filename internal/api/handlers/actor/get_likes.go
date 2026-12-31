@@ -25,6 +25,7 @@ type GetLikesHandler struct {
 	authority      moderation.Authority
 	instanceDID    string
 	communities    moderation.CommunityViewer
+	SavedLookup    common.SavedLookup
 }
 
 // NewGetLikesHandler creates a new actor likes handler.
@@ -98,31 +99,27 @@ func (h *GetLikesHandler) HandleGetLikes(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	common.PopulateViewerVoteState(r.Context(), r, h.voteService, response.Feed)
-	common.PopulateViewerModeration(r, h.authority, h.instanceDID, response.Feed)
-	common.PopulateCommunityViewerModeration(r, h.communities, response.Feed)
-
-	commentViews := make([]*comments.CommentView, 0, len(response.Feed))
-	// A post can back more than one item (a liked post and a liked comment in
-	// its thread share one view), and the transforms rewrite the view in place.
-	transformed := make(map[*posts.PostView]bool, len(response.Feed))
-	items := make([]likedItemView, 0, len(response.Feed))
-	for _, item := range response.Feed {
-		if item.Post != nil && !transformed[item.Post] {
-			transformed[item.Post] = true
-			posts.TransformBlobRefsToURLs(item.Post)
-			posts.TransformPostEmbeds(r.Context(), item.Post, h.blueskyService)
-		}
-		view := likedItemView{Type: likedPostType, Post: item.Post}
+	var cards common.ResponseCards
+	feed := make([]*comments.LikedItem, len(response.Feed))
+	items := make([]likedItemView, len(response.Feed))
+	for i, item := range response.Feed {
+		feed[i] = &comments.LikedItem{Post: cards.Post(item.Post), Comment: cards.Comment(item.Comment)}
+		items[i] = likedItemView{Type: likedPostType, Post: feed[i].Post, Comment: feed[i].Comment}
 		if item.Comment != nil {
-			commentViews = append(commentViews, item.Comment)
-			view = likedItemView{Type: likedCommentType, Comment: item.Comment, Post: item.Post}
+			items[i].Type = likedCommentType
 		}
-		items = append(items, view)
 	}
-	common.PopulateCommentViewerVoteState(r, h.voteService, commentViews)
-	common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, commentViews)
-	common.PopulateCommentCommunityViewerModeration(r, h.communities, commentViews)
+	common.PopulateViewerVoteState(r.Context(), r, h.voteService, feed)
+	common.PopulateViewerModeration(r, h.authority, h.instanceDID, feed)
+	common.PopulateCommunityViewerModeration(r, h.communities, feed)
+	for _, post := range cards.Posts {
+		posts.TransformBlobRefsToURLs(post)
+		posts.TransformPostEmbeds(r.Context(), post, h.blueskyService)
+	}
+	common.PopulateCommentViewerVoteState(r, h.voteService, cards.Comments)
+	common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, cards.Comments)
+	common.PopulateCommentCommunityViewerModeration(r, h.communities, cards.Comments)
+	h.SavedLookup.Populate(r, cards.Posts, cards.Comments)
 
 	// Pre-encode response to buffer before writing headers so an encoding
 	// failure can still be reported as an error.

@@ -153,13 +153,8 @@ func (emptyDatabase) Query([]driver.Value) (driver.Rows, error)    { return empt
 func (emptyDatabase) Columns() []string                            { return nil }
 func (emptyDatabase) Next([]driver.Value) error                    { return io.EOF }
 
-// TestRegisterXRPCRoutesServesCommunityViewerModeration proves every
-// production registration of a read that serves posts, comments or a
-// community hands its handler a community viewer reader built from the
-// application's role authorizer: a moderator of the community gets
-// viewer.communityModeration on the served item. Which actions apply is owned
-// by the moderation rule tests.
-func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
+func communityViewerApplication(t *testing.T) (*application, string) {
+	t.Helper()
 	pipeline, err := media.NewPipeline(media.Config{MaxConcurrent: 1, MaxLongEdge: media.DefaultMaxLongEdge})
 	require.NoError(t, err)
 	unsealer, store, moderatorToken := viewerModerationSessions(communityViewerModeratorDID)
@@ -190,6 +185,17 @@ func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
 		feedGeneratorService:    communityPostFeeds{},
 		feedRegistry:            feedgen.NewRegistry(viewerModerationInstanceDID),
 	}
+	return app, moderatorToken
+}
+
+// TestRegisterXRPCRoutesServesCommunityViewerModeration proves every
+// production registration of a read that serves posts, comments or a
+// community hands its handler a community viewer reader built from the
+// application's role authorizer: a moderator of the community gets
+// viewer.communityModeration on the served item. Which actions apply is owned
+// by the moderation rule tests.
+func TestRegisterXRPCRoutesServesCommunityViewerModeration(t *testing.T) {
+	app, moderatorToken := communityViewerApplication(t)
 	router := chi.NewRouter()
 	registerXRPCRoutes(router, app)
 

@@ -1,0 +1,144 @@
+x-local: &local
+  network_mode: service:netns
+  logging: {driver: none}
+  volumes: [fixture:/fixture:ro]
+  depends_on:
+    netns: {condition: service_healthy}
+
+services:
+  netns:
+    build: {context: docker/ci-saves, target: namespace}
+    network_mode: none
+    dns: [127.0.0.1]
+    cap_add: [NET_ADMIN]
+    volumes: [fixture:/fixture]
+    healthcheck:
+      test: [CMD, nslookup, -type=A, coves.social, 127.0.0.1]
+      interval: 1s
+      retries: 20
+  postgres:
+    extends: {file: docker-compose.ci.yml, service: postgres}
+  postgres-b:
+    extends: {file: docker-compose.ci.yml, service: postgres}
+    command: ["-p", "5438"]
+    volumes: [postgres-b-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -p 5438 -U dev_user -d coves_dev]
+  postgres-plc:
+    extends: {file: docker-compose.ci.yml, service: postgres-plc}
+  plc-directory:
+    extends: {file: docker-compose.ci.yml, service: plc-directory}
+    logging: {driver: none}
+  edge:
+    <<: *local
+    image: caddy:2.11.7
+    volumes: [fixture:/fixture:ro, ./docker/ci-saves/Caddyfile:/etc/caddy/Caddyfile:ro]
+  provider:
+    <<: *local
+    build: {context: docker/ci-saves, target: provider}
+    tmpfs: [/pds]
+    environment:
+      PDS_HOSTNAME: pds.coves.social
+      PDS_PORT: 3001
+      PDS_DATA_DIRECTORY: /pds
+      PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+      PDS_SERVICE_HANDLE_DOMAINS: .pds.coves.social,.coves.social
+      PDS_DID_PLC_URL: https://plc.directory
+      NODE_EXTRA_CA_CERTS: /fixture/ca.crt
+      PDS_INVITE_REQUIRED: 'false'
+      PDS_ADMIN_PASSWORD: ${DELIVERY_ADMIN:?}
+      PDS_JWT_SECRET: ${DELIVERY_JWT:?}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${DELIVERY_ROTATION:?}
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:3001/xrpc/_health]
+      interval: 2s
+      retries: 15
+  legacy:
+    extends: {file: docker-compose.ci.yml, service: jetstream}
+    depends_on: !override
+      provider: {condition: service_healthy}
+    environment:
+      JETSTREAM_WS_URL: ws://127.0.0.1:3001/xrpc/com.atproto.sync.subscribeRepos
+  accounts:
+    <<: *local
+    image: ghcr.io/bluesky-social/jetstream@sha256:46f1842779a46271e31543bbf4b32bf7f9ac947d7e797bfc1c2d65ca1c9692b7
+    command: [serve, --addr, '127.0.0.1:6108', --relay-url, 'https://pds.coves.social', --plc-url, 'https://plc.directory', --data-dir, /tmp/accounts]
+    environment:
+      SSL_CERT_FILE: /fixture/ca.crt
+      JETSTREAM_BACKFILL_REPOS: ${DELIVERY_SEED:-}
+    depends_on:
+      provider: {condition: service_healthy}
+  spaces: &spaces
+    <<: *local
+    build: {context: docker/ci-saves, target: spaces}
+    environment: &spaces-env
+      SSL_CERT_FILE: /fixture/ca.crt
+      JETSTREAM_SPACES_ADDR: 127.0.0.1:3102
+      JETSTREAM_SPACES_DEBUG_ADDR: 127.0.0.1:3103
+      JETSTREAM_SPACES_NOTIFICATION_LISTEN: 127.0.0.1:3004
+      JETSTREAM_SPACES_PUBLIC_ORIGIN: https://sync.coves.social
+      JETSTREAM_SPACES_PUBLIC_JETSTREAM_URL: https://accounts.coves.social
+      JETSTREAM_SPACES_BROKER_TOKEN_FILE: /fixture/broker
+      JETSTREAM_SPACES_PLC_URL: https://plc.directory
+      JETSTREAM_SPACES_RELAY_ONLY: 'false'
+      JETSTREAM_SPACES_DATA_DIR: /tmp/archive
+  spaces-b:
+    <<: *spaces
+    environment:
+      <<: *spaces-env
+      JETSTREAM_SPACES_ADDR: 127.0.0.1:3202
+      JETSTREAM_SPACES_DEBUG_ADDR: 127.0.0.1:3203
+      JETSTREAM_SPACES_NOTIFICATION_LISTEN: 127.0.0.1:3204
+      JETSTREAM_SPACES_PUBLIC_ORIGIN: https://sync-b.coves.social
+      JETSTREAM_SPACES_BROKER_TOKEN_FILE: /fixture/broker-b
+      JETSTREAM_SPACES_DATA_DIR: /tmp/archive-b
+  runner:
+    <<: *local
+    build: {context: ., dockerfile: docker/ci-saves/Dockerfile, target: runner}
+    env_file: .env.ci
+    environment:
+      COVES_CI_PDS_VERSION: '0.7.3'
+      SSL_CERT_FILE: /fixture/ca.crt
+      IS_DEV_ENV: 'false'
+      ENV: production
+      NODE_ENV: production
+      SKIP_DID_WEB_VERIFICATION: 'false'
+      AUTH_SKIP_VERIFY: 'false'
+      DID_WEB_HOSTS: ''
+      HANDLE_WELL_KNOWN_HOSTS: ''
+      TRUSTED_BRIDGE_PDS_HOSTS: ''
+      TURNSTILE_SITEVERIFY_URL: ''
+      TURNSTILE_SECRET_KEY: ''
+      TURNSTILE_SITE_KEY: ''
+      IMAGE_PROXY_ENABLED: 'true'
+      IMAGE_PROXY_BASE_URL: https://media.coves.social
+      APPVIEW_PUBLIC_URL: https://coves.social
+      APPVIEW_URL: https://coves.social
+      PLC_DIRECTORY_URL: https://plc.directory
+      PDS_URL: https://pds.coves.social
+      PDS_SERVICE_ENDPOINT: https://pds.coves.social
+      PDS_SERVICE_HANDLE_DOMAINS: .pds.coves.social,.coves.social
+      PDS_HOSTNAME: pds.coves.social
+      # This unpatched PDS has open registration and rejects the custom
+      # admin header the hosted long-handles image uses for createAccount.
+      PDS_ADMIN_PASSWORD: ''
+      SERVER_HANDLE: instance.pds.coves.social
+      SAVES_BROKER_URL: http://127.0.0.1:3102
+      SAVES_SPACES_DEBUG_ADDR: 127.0.0.1:3103
+      SAVES_BROKER_TOKEN_FILE: /fixture/broker
+      INSTANCE_B_PORT: 8082
+      INSTANCE_B_SERVER_DID: did:web:b.coves.social
+      INSTANCE_B_SERVER_HANDLE: instance-b.pds.coves.social
+      INSTANCE_B_SERVER_REPO_PASSWORD: ${DELIVERY_B_PASSWORD:?}
+      INSTANCE_B_APPVIEW_PUBLIC_URL: https://b.coves.social
+      INSTANCE_B_DATABASE_URL: postgres://dev_user:dev_password@localhost:5438/coves_dev?sslmode=disable
+      INSTANCE_B_SAVES_BROKER_URL: http://127.0.0.1:3202
+      INSTANCE_B_SAVES_SPACES_DEBUG_ADDR: 127.0.0.1:3203
+      INSTANCE_B_SAVES_BROKER_TOKEN_FILE: /fixture/broker-b
+
+volumes:
+  fixture:
+  postgres-data:
+  postgres-b-data:
+  postgres-plc-data:
+  jetstream-data:

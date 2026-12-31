@@ -1,0 +1,39 @@
+{
+    admin off
+    auto_https off
+}
+https://coves.social, https://*.coves.social, https://*.pds.coves.social, https://plc.directory {
+    tls /fixture/tls.crt /fixture/tls.key
+    @plc host plc.directory
+    @app host coves.social
+    @appB host b.coves.social
+    @accounts host accounts.coves.social
+    @sync host sync.coves.social sync-b.coves.social
+    handle @plc {
+        reverse_proxy 127.0.0.1:3002
+    }
+    handle @app {
+        reverse_proxy 127.0.0.1:8081
+    }
+    handle @appB {
+        reverse_proxy 127.0.0.1:8082
+    }
+    handle @accounts {
+        reverse_proxy 127.0.0.1:6108
+    }
+    handle @sync {
+        @callbacks {
+            method POST
+            path /xrpc/com.atproto.space.confirmRegistration /xrpc/com.atproto.space.notifySpaceUpdate
+        }
+        handle @callbacks {
+            @syncB host sync-b.coves.social
+            reverse_proxy @syncB 127.0.0.1:3204
+            reverse_proxy 127.0.0.1:3004
+        }
+        respond 404
+    }
+    handle {
+        reverse_proxy 127.0.0.1:3001
+    }
+}

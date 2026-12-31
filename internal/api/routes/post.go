@@ -3,6 +3,7 @@ package routes
 import (
 	"time"
 
+	"Coves/internal/api/handlers/common"
 	"Coves/internal/api/handlers/post"
 	"Coves/internal/api/middleware"
 	"Coves/internal/core/blueskypost"
@@ -39,6 +40,11 @@ type PostRouteOption func(*postRouteConfig)
 type postRouteConfig struct {
 	statusService   posts.StatusService
 	communityViewer moderation.CommunityViewer
+	savedLookup     common.SavedLookup
+}
+
+func WithPostSavedLookup(lookup common.SavedLookup) PostRouteOption {
+	return func(c *postRouteConfig) { c.savedLookup = lookup }
 }
 
 // WithPostCommunityViewerModeration supplies the community viewer reader, so
@@ -101,6 +107,7 @@ func RegisterPostRoutes(
 	updateHandler := post.NewUpdateHandler(service)
 	deleteHandler := post.NewDeleteHandler(service)
 	getHandler := post.NewGetHandler(service, voteService, blueskyService).WithViewerModeration(authority, instanceDID)
+	getHandler.SavedLookup = cfg.savedLookup
 	if cfg.communityViewer != nil {
 		getHandler.WithCommunityViewerModeration(cfg.communityViewer)
 	}

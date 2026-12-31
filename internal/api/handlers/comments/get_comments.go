@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"Coves/internal/api/handlers/common"
@@ -25,6 +26,7 @@ type GetCommentsHandler struct {
 	authority   moderation.Authority
 	instanceDID string
 	communities moderation.CommunityViewer
+	SavedLookup common.SavedLookup
 }
 
 // Service defines the interface for comment business logic.
@@ -185,7 +187,10 @@ func (h *GetCommentsHandler) HandleGetComments(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	h.populateViewerState(r, resp)
+	if resp != nil {
+		resp = new(*resp)
+		h.populateViewerState(r, resp)
+	}
 
 	// 11. Return JSON response
 	w.Header().Set("Content-Type", "application/json")
@@ -204,33 +209,32 @@ func ptrOrNil(s string) *string {
 	return &s
 }
 
-// populateViewerState overlays the viewer's votes and moderation actions on
-// every returned comment, including replies, removed placeholders and subtree
-// queries, and the viewer's moderation actions on the thread's header post.
+func responseThread(nodes []*comments.ThreadViewComment, cards *common.ResponseCards) []*comments.ThreadViewComment {
+	result := slices.Clone(nodes)
+	for i, node := range nodes {
+		if node != nil {
+			result[i] = new(*node)
+			result[i].Comment = cards.Comment(node.Comment)
+			result[i].Replies = responseThread(node.Replies, cards)
+		}
+	}
+	return result
+}
+
+// Include the separate header in the same saved lookup, even on an empty page.
 func (h *GetCommentsHandler) populateViewerState(r *http.Request, response *comments.GetCommentsResponse) {
-	if response == nil {
-		return
-	}
-	var views []*comments.CommentView
-	pending := append([]*comments.ThreadViewComment(nil), response.Comments...)
-	for len(pending) > 0 {
-		node := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if node == nil {
-			continue
-		}
-		if node.Comment != nil {
-			views = append(views, node.Comment)
-		}
-		pending = append(pending, node.Replies...)
-	}
-	common.PopulateCommentViewerVoteState(r, h.voteService, views)
-	common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, views)
+	var cards common.ResponseCards
+	response.Comments = responseThread(response.Comments, &cards)
+	common.PopulateCommentViewerVoteState(r, h.voteService, cards.Comments)
+	common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, cards.Comments)
 	header, _ := response.Post.(*posts.PostView)
 	if header != nil {
+		header = cards.Post(header)
+		response.Post = header
 		common.PopulateViewerModeration(r, h.authority, h.instanceDID, []*posts.FeedViewPost{{Post: header}})
 	}
-	common.PopulateThreadCommunityViewerModeration(r, h.communities, views, header)
+	common.PopulateThreadCommunityViewerModeration(r, h.communities, cards.Comments, header)
+	h.SavedLookup.Populate(r, cards.Posts, cards.Comments)
 }
 
 // WithCommunityViewerModeration makes the handler report, in

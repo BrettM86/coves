@@ -186,6 +186,10 @@ type OAuthHandler struct {
 	// ensureProfileRecord writes the signed-in user's Coves profile record
 	// after the login's identity has been indexed; nil when not configured.
 	ensureProfileRecord func(ctx context.Context, did, sessionID string)
+	// saves is the optional private saves authorization; nil when disabled.
+	saves *savesAuthorization
+	// Logout remains available even when enrollment is off.
+	savesWithdrawal SavesWithdrawalStore
 }
 
 // profileRecordEnsureTimeout bounds the sign-in profile record hook, which
@@ -303,6 +307,8 @@ func (h *OAuthHandler) isAllowedRedirectURI(redirectURI string) bool {
 // GET /oauth-client-metadata.json
 func (h *OAuthHandler) HandleClientMetadata(w http.ResponseWriter, r *http.Request) {
 	metadata := h.client.ClientMetadata()
+	// One client ID declares the union; only eligible logins request it.
+	metadata.Scope = strings.Join(h.declaredScopes(), " ")
 
 	// Validate metadata before returning (skip in dev mode - localhost doesn't need https validation)
 	if !h.client.Config.DevMode {
@@ -418,7 +424,7 @@ func (h *OAuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if h.devAuthResolver != nil {
 		redirectURL, err = h.devAuthResolver.StartDevAuthFlow(ctx, h.client, identifier, h.client.ClientApp.Dir)
 	} else {
-		redirectURL, err = h.client.ClientApp.StartAuthFlow(ctx, identifier)
+		redirectURL, err = h.startLogin(ctx, identifier, true)
 	}
 	if err != nil || receipt.err != nil {
 		failure := err
@@ -546,10 +552,17 @@ func (h *OAuthHandler) HandleMobileLogin(w http.ResponseWriter, r *http.Request)
 		}
 	} else {
 		// Production mode: use standard indigo OAuth flow
-		redirectURL, err = h.client.ClientApp.StartAuthFlow(mobileCtx, identifier)
+		receipt := &webPersistenceReceipt{err: errors.New("mobile OAuth binding was not persisted")}
+		mobileCtx = context.WithValue(mobileCtx, webPersistenceContextKey{}, receipt)
+		redirectURL, err = h.startLogin(mobileCtx, identifier, codeChallenge != "")
 		if err != nil {
-			slog.Error("failed to start OAuth flow", "error", err, "identifier", identifier)
-			http.Error(w, fmt.Sprintf("failed to start OAuth flow: %v", err), http.StatusBadRequest)
+			logOAuthFailure(ctx, "mobile_login_start", err)
+			http.Error(w, "failed to start OAuth flow", http.StatusBadRequest)
+			return
+		}
+		if receipt.err != nil {
+			logOAuthFailure(ctx, "mobile_login_start", receipt.err)
+			http.Error(w, "failed to start OAuth flow", http.StatusInternalServerError)
 			return
 		}
 	}
@@ -642,6 +655,17 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		h.webErrorRedirect(w, r, "server_error")
 		return
 	}
+	// Reject unknown states before claiming a browser binding or exchanging a code.
+	if oauthState != "" && !stateRowExists {
+		if h.mobileStore == nil {
+			info, err := h.store.GetAuthRequestInfo(ctx, oauthState)
+			stateRowExists = err == nil && info != nil && info.State == oauthState
+		}
+		if !stateRowExists {
+			h.webErrorRedirect(w, r, "invalid_request")
+			return
+		}
+	}
 	if serverMobileData == nil {
 		cookie, cookieErr := r.Cookie(webOAuthCookieName)
 		webStore, supportsWeb := h.store.(WebOAuthStore)
@@ -718,7 +742,8 @@ func (h *OAuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Process the callback (this deletes the oauth_requests row)
-	sessData, err := h.client.ClientApp.ProcessCallback(ctx, r.URL.Query())
+	callbackCtx := context.WithValue(ctx, loginCallbackKey{}, &loginRequest{policy: h.saves})
+	sessData, err := h.client.ClientApp.ProcessCallback(callbackCtx, r.URL.Query())
 	if err != nil {
 		logOAuthFailure(ctx, "callback", err)
 		// Give mobile flows closure in the app rather than a dead-end page.
@@ -990,6 +1015,7 @@ func (h *OAuthHandler) handleWebCallback(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	h.completeLogin(r.Context(), sessData.AccountDID, sessData.SessionID)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "coves_session",
 		Value:    sealedToken,
@@ -1352,36 +1378,43 @@ func (h *OAuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 	// Wait for earlier operations before revoking and deleting this session.
 	// Otherwise their delayed persistence can recreate the logged-out row.
-	// Indigo's Logout resumes through its own parser, which returns a raw
-	// key-parse error for a corrupt row and never deletes it. Resume through
-	// ResumeSession instead so a corrupt row is deleted and reported as
-	// ErrSessionCorrupt; the revoke and delete steps mirror Indigo's Logout.
+	// Do not let a corrupt key trigger a separate, early local deletion.
 	logout := func(ctx context.Context) error {
-		session, err := ResumeSession(ctx, h.client.ClientApp, did, sessionID)
-		if err != nil {
+		session, err := readSession(ctx, h.client.ClientApp, did, sessionID)
+		if err != nil && !errors.Is(err, ErrSessionNotFound) && !errors.Is(err, ErrSessionCorrupt) {
 			return err
 		}
-		if session.Data.AuthServerRevocationEndpoint == "" {
-			slog.Info("authorization server does not support token revocation; skipping", "did", did, "session_id", sessionID)
-		} else if err := session.RevokeSession(ctx); err != nil {
-			// Best effort, as in Indigo: the local row is deleted regardless.
-			slog.Warn("failed to revoke OAuth tokens on authorization server", "error", err, "did", did, "session_id", sessionID)
+		if session != nil && session.Data.AuthServerRevocationEndpoint != "" {
+			if err := session.RevokeSession(ctx); err != nil {
+				logOAuthFailure(ctx, "logout_revoke", err)
+			}
 		}
-		return h.client.ClientApp.Store.DeleteSession(ctx, did, sessionID)
+		if h.savesWithdrawal != nil {
+			return h.savesWithdrawal.LogoutSession(ctx, did, sessionID)
+		}
+		if errors.Is(err, ErrSessionNotFound) {
+			return err
+		}
+		if deleteErr := h.client.ClientApp.Store.DeleteSession(ctx, did, sessionID); deleteErr != nil {
+			return deleteErr
+		}
+		return err // nil or a corrupt session now removed
 	}
 	if coordinator, ok := h.client.ClientApp.Store.(sessionOperationCoordinator); ok {
 		err = coordinator.withSessionOperation(ctx, did, sessionID, logout)
 	} else {
 		err = logout(ctx)
 	}
-	if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrSessionCorrupt) {
-		// A corrupt row has already been deleted by ResumeSession; either way
-		// there is nothing left to revoke, so the credential can go.
+	if h.savesWithdrawal == nil && (errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrSessionCorrupt)) {
 		slog.Info("logout: session already removed", "did", did, "session_id", sessionID)
 	} else if err != nil {
 		// Keep the cookie: the row may still exist, so reporting success would
 		// leave a replayable token behind. Clients retry on 503.
-		slog.Error("failed to revoke or delete OAuth session", "error", err, "did", did, "session_id", sessionID)
+		if h.savesWithdrawal != nil {
+			logOAuthFailure(ctx, "logout", err)
+		} else {
+			slog.Error("failed to revoke or delete OAuth session", "error", err, "did", did, "session_id", sessionID)
+		}
 		http.Error(w, "logout temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}

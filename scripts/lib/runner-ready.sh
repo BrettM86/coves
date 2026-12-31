@@ -146,6 +146,8 @@ check_contract_manifest() {
 #
 # Extra arguments are appended, which is how the caller adds -json or -v.
 run_pipeline_tier() {
+    # Private delivery needs a different PDS and production OAuth. ci.sh runs
+    # that package separately on its own disposable stack.
     go test -tags e2e,nodynamic -p 1 -parallel 1 -count=1 \
-        -timeout "${COVES_CI_TEST_TIMEOUT:-1800s}" "$@" ./tests/e2e/...
+        -timeout "${COVES_CI_TEST_TIMEOUT:-1800s}" "$@" ./tests/e2e
 }

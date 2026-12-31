@@ -59,6 +59,7 @@ type SearchCommentsHandler struct {
 	authority      moderation.Authority
 	instanceDID    string
 	communities    moderation.CommunityViewer
+	SavedLookup    common.SavedLookup
 }
 
 // NewSearchCommentsHandler creates the comment search handler.
@@ -112,32 +113,24 @@ func (h *SearchCommentsHandler) HandleSearchComments(w http.ResponseWriter, r *h
 		searchErrorMapper.WriteWithoutErrorText(w, err)
 		return
 	}
-	results := response.Comments
-	if results == nil {
-		results = []*comments.CommentSearchResult{}
+	var cards common.ResponseCards
+	results := make([]*comments.CommentSearchResult, len(response.Comments))
+	for i, result := range response.Comments {
+		results[i] = &comments.CommentSearchResult{Post: cards.Post(result.Post), Comment: cards.Comment(result.Comment)}
 	}
 
 	common.PopulateViewerVoteState(r.Context(), r, h.voteService, results)
 	common.PopulateViewerModeration(r, h.authority, h.instanceDID, results)
 	common.PopulateCommunityViewerModeration(r, h.communities, results)
 
-	commentViews := make([]*comments.CommentView, 0, len(results))
-	// Two results can share a root post view, and the transforms rewrite the
-	// view in place.
-	transformed := make(map[*posts.PostView]bool, len(results))
-	for _, result := range results {
-		if result.Post != nil && !transformed[result.Post] {
-			transformed[result.Post] = true
-			posts.TransformBlobRefsToURLs(result.Post)
-			posts.TransformPostEmbeds(r.Context(), result.Post, h.blueskyService)
-		}
-		if result.Comment != nil {
-			commentViews = append(commentViews, result.Comment)
-		}
+	for _, post := range cards.Posts {
+		posts.TransformBlobRefsToURLs(post)
+		posts.TransformPostEmbeds(r.Context(), post, h.blueskyService)
 	}
-	common.PopulateCommentViewerVoteState(r, h.voteService, commentViews)
-	common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, commentViews)
-	common.PopulateCommentCommunityViewerModeration(r, h.communities, commentViews)
+	common.PopulateCommentViewerVoteState(r, h.voteService, cards.Comments)
+	common.PopulateCommentViewerModeration(r, h.authority, h.instanceDID, cards.Comments)
+	common.PopulateCommentCommunityViewerModeration(r, h.communities, cards.Comments)
+	h.SavedLookup.Populate(r, cards.Posts, cards.Comments)
 
 	// Pre-encode so an encoding failure can still be answered as an error.
 	responseBytes, err := json.Marshal(comments.SearchCommentsResponse{Comments: results, Cursor: response.Cursor})
