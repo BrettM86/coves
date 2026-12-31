@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
+	"Coves/internal/notify"
 )
 
 // ScoreAlertScope describes which alerts a subject qualifies for.
@@ -142,43 +142,28 @@ func RenderScoreAlert(alert ScoreAlert, webBaseURL string) string {
 // needed AT-URI (the subject, or a comment's root post) does not parse to a
 // repository and record key.
 func scoreAlertLink(alert ScoreAlert, webBaseURL string) (string, bool) {
-	base := strings.TrimSuffix(webBaseURL, "/")
-	if base == "" || alert.CommunityDID == "" {
-		return "", false
-	}
-	community := base + "/c/" + url.PathEscape(alert.CommunityDID)
 	switch alert.SubjectKind {
 	case SubjectKindCommunity:
-		return community, true
+		base := strings.TrimSuffix(webBaseURL, "/")
+		if base == "" || alert.CommunityDID == "" {
+			return "", false
+		}
+		return base + "/c/" + url.PathEscape(alert.CommunityDID), true
 	case SubjectKindPost:
-		author, rkey, ok := scoreAlertRecord(alert.SubjectURI)
-		if !ok {
-			return "", false
-		}
-		return community + "/post/" + author + "/" + rkey, true
+		return notify.PostLink(webBaseURL, alert.CommunityDID, alert.SubjectURI)
 	case SubjectKindComment:
-		rootAuthor, rootKey, ok := scoreAlertRecord(alert.RootURI)
+		post, ok := notify.PostLink(webBaseURL, alert.CommunityDID, alert.RootURI)
 		if !ok {
 			return "", false
 		}
-		commenter, commentKey, ok := scoreAlertRecord(alert.SubjectURI)
+		comment, ok := notify.RecordPath(alert.SubjectURI)
 		if !ok {
 			return "", false
 		}
-		return community + "/post/" + rootAuthor + "/" + rootKey + "/comment/" + commenter + "/" + commentKey, true
+		return post + "/comment/" + comment, true
 	default:
 		return "", false
 	}
-}
-
-// scoreAlertRecord returns the escaped repository and record key of a record
-// AT-URI; ok is false when uri does not parse or has no record key.
-func scoreAlertRecord(uri string) (repository, recordKey string, ok bool) {
-	parsed, err := syntax.ParseATURI(uri)
-	if err != nil || parsed.RecordKey() == "" {
-		return "", "", false
-	}
-	return url.PathEscape(parsed.Authority().String()), url.PathEscape(parsed.RecordKey().String()), true
 }
 
 // MessageSender delivers one plain-text message to operators.

@@ -167,7 +167,7 @@ func newAppealHarness() *appealHarness {
 func (h *appealHarness) serve(t *testing.T, callerDID string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	service := adminreports.NewService(h.repository,
-		adminreports.WithNotifier(adminreports.NewMessageNotifier(h.sender, nil)),
+		adminreports.WithNotifier(adminreports.NewMessageNotifier(h.sender, nil, "")),
 		adminreports.WithAppealSubjectReader(h.reader),
 		adminreports.WithReportableSubjectReader(h.reportable),
 	)

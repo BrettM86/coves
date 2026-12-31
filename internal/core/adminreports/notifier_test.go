@@ -40,7 +40,7 @@ func testReport(reason Reason) *Report {
 
 func TestNotifyNewReport_SendsAlert(t *testing.T) {
 	sender := &stubSender{}
-	notifier := NewMessageNotifier(sender, nil)
+	notifier := NewMessageNotifier(sender, nil, "")
 	report := testReport(ReasonSpam)
 
 	if err := notifier.NotifyNewReport(context.Background(), report); err != nil {
@@ -55,8 +55,52 @@ func TestNotifyNewReport_SendsAlert(t *testing.T) {
 	// did. The privacy guarantee belongs to the notifier: checking only
 	// FormatReportAlert leaves `SendMessage(ctx, alert + report.Explanation)`
 	// passing every test in this file.
-	if got := sender.messages[0]; got != FormatReportAlert(report) {
+	if got := sender.messages[0]; got != FormatReportAlert(report, "") {
 		t.Errorf("notifier sent something other than the formatted alert:\n%s", got)
+	}
+}
+
+func TestNotifyNewReport_PostV2Link(t *testing.T) {
+	for _, communityDID := range []string{"did:plc:community", ""} {
+		name := "with community"
+		if communityDID == "" {
+			name = "without community"
+		}
+		t.Run(name, func(t *testing.T) {
+			sender := &stubSender{}
+			report := testReport(ReasonSpam)
+			report.TargetURI = "at://did:plc:author123/social.coves.community.postv2/abc123"
+			report.TargetCommunityDID = communityDID
+			notifier := NewMessageNotifier(sender, nil, "https://coves.social/")
+
+			if err := notifier.NotifyNewReport(context.Background(), report); err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if len(sender.messages) != 1 {
+				t.Fatalf("expected exactly 1 message, got %d", len(sender.messages))
+			}
+			sent := sender.messages[0]
+			if communityDID != "" {
+				want := "Open:    https://coves.social/c/did:plc:community/post/did:plc:author123/abc123"
+				found := false
+				for _, line := range strings.Split(sent, "\n") {
+					if line == want {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("alert missing exact post link line %q:\n%s", want, sent)
+				}
+			} else if strings.Contains(sent, "Open:") || strings.Contains(sent, "https://coves.social") {
+				t.Errorf("alert without a community included a bogus web link:\n%s", sent)
+			}
+			if strings.Contains(sent, report.ReporterDID) {
+				t.Errorf("message sent to the transport leaked the reporter DID:\n%s", sent)
+			}
+			if strings.Contains(sent, report.Explanation) {
+				t.Errorf("message sent to the transport leaked the explanation:\n%s", sent)
+			}
+		})
 	}
 }
 
@@ -68,7 +112,7 @@ func TestNotifyNewReport_SentMessageWithholdsReporterAndExplanation(t *testing.T
 			sender := &stubSender{}
 			report := testReport(reason)
 
-			if err := NewMessageNotifier(sender, nil).NotifyNewReport(context.Background(), report); err != nil {
+			if err := NewMessageNotifier(sender, nil, "").NotifyNewReport(context.Background(), report); err != nil {
 				t.Fatalf("expected no error, got: %v", err)
 			}
 			if len(sender.messages) != 1 {
@@ -93,7 +137,7 @@ func TestFormatReportAlert_BoundsOversizedTargetURI(t *testing.T) {
 	report := testReport(ReasonCSAM)
 	report.TargetURI = "at://did:plc:" + strings.Repeat("a", 9000) + "/social.coves.post/abc123"
 
-	alert := FormatReportAlert(report)
+	alert := FormatReportAlert(report, "")
 
 	if runes := len([]rune(alert)); runes > maxAlertLength {
 		t.Errorf("alert is %d runes, want <= %d", runes, maxAlertLength)
@@ -147,7 +191,7 @@ func TestTruncateRunes(t *testing.T) {
 // the very content being reported.
 func TestFormatReportAlert_WithholdsReporterAndExplanation(t *testing.T) {
 	report := testReport(ReasonCSAM)
-	alert := FormatReportAlert(report)
+	alert := FormatReportAlert(report, "")
 
 	if strings.Contains(alert, report.ReporterDID) {
 		t.Errorf("alert leaked the reporter DID:\n%s", alert)
@@ -159,7 +203,7 @@ func TestFormatReportAlert_WithholdsReporterAndExplanation(t *testing.T) {
 
 func TestFormatReportAlert_CarriesActionableFields(t *testing.T) {
 	report := testReport(ReasonDoxing)
-	alert := FormatReportAlert(report)
+	alert := FormatReportAlert(report, "")
 
 	for _, want := range []string{
 		"#47",
@@ -192,7 +236,7 @@ func TestFormatReportAlert_FlagsUrgentReasons(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(string(tt.reason), func(t *testing.T) {
-			alert := FormatReportAlert(testReport(tt.reason))
+			alert := FormatReportAlert(testReport(tt.reason), "")
 			gotUrgent := strings.Contains(alert, "URGENT")
 
 			if gotUrgent != tt.wantUrgent {
@@ -205,7 +249,7 @@ func TestFormatReportAlert_FlagsUrgentReasons(t *testing.T) {
 
 func TestNotifyNewReport_FiltersByReason(t *testing.T) {
 	sender := &stubSender{}
-	notifier := NewMessageNotifier(sender, []Reason{ReasonCSAM, ReasonIllegal})
+	notifier := NewMessageNotifier(sender, []Reason{ReasonCSAM, ReasonIllegal}, "")
 
 	if err := notifier.NotifyNewReport(context.Background(), testReport(ReasonSpam)); err != nil {
 		t.Fatalf("a filtered reason must not error, got: %v", err)
@@ -226,7 +270,7 @@ func TestNotifyNewReport_FiltersByReason(t *testing.T) {
 // the default configuration silently delivering no alerts at all.
 func TestNotifyNewReport_EmptyFilterAlertsOnEveryReason(t *testing.T) {
 	sender := &stubSender{}
-	notifier := NewMessageNotifier(sender, nil)
+	notifier := NewMessageNotifier(sender, nil, "")
 
 	for _, reason := range ValidReasons() {
 		if err := notifier.NotifyNewReport(context.Background(), testReport(reason)); err != nil {
@@ -244,7 +288,7 @@ func TestNotifyNewReport_PropagatesSenderError(t *testing.T) {
 	sender := &stubSender{
 		sendFunc: func(ctx context.Context, text string) error { return sendErr },
 	}
-	notifier := NewMessageNotifier(sender, nil)
+	notifier := NewMessageNotifier(sender, nil, "")
 
 	err := notifier.NotifyNewReport(context.Background(), testReport(ReasonCSAM))
 	if !errors.Is(err, sendErr) {
@@ -254,14 +298,14 @@ func TestNotifyNewReport_PropagatesSenderError(t *testing.T) {
 
 func TestNotifyNewReport_RejectsNilInputs(t *testing.T) {
 	t.Run("nil report", func(t *testing.T) {
-		notifier := NewMessageNotifier(&stubSender{}, nil)
+		notifier := NewMessageNotifier(&stubSender{}, nil, "")
 		if err := notifier.NotifyNewReport(context.Background(), nil); !errors.Is(err, ErrNilReport) {
 			t.Fatalf("expected ErrNilReport, got: %v", err)
 		}
 	})
 
 	t.Run("nil sender", func(t *testing.T) {
-		notifier := NewMessageNotifier(nil, nil)
+		notifier := NewMessageNotifier(nil, nil, "")
 		err := notifier.NotifyNewReport(context.Background(), testReport(ReasonCSAM))
 		if !errors.Is(err, ErrNoMessageSender) {
 			t.Fatalf("expected ErrNoMessageSender, got: %v", err)
@@ -329,7 +373,7 @@ func TestNotifyNewReport_AppealAlertsRegardlessOfReasonFilter(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sender := &stubSender{}
-			notifier := NewMessageNotifier(sender, []Reason{ReasonCSAM})
+			notifier := NewMessageNotifier(sender, []Reason{ReasonCSAM}, "")
 
 			if err := notifier.NotifyNewReport(context.Background(), test.report); err != nil {
 				t.Fatalf("expected no error, got: %v", err)

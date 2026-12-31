@@ -187,10 +187,13 @@ func TestAdminReportOrdinary_ReportReachesTheCommunityQueue(t *testing.T) {
 	postURI := f.acceptedPost(t, communityDID, "did:web:comments.example", "3mabcdef2345a")
 	require.Equal(t, "at://did:web:comments.example/social.coves.community.postv2/3mabcdef2345a", postURI)
 
-	_, err := f.service.SubmitOrdinaryReport(t.Context(), adminreports.OrdinaryReportRequest{
+	report, err := f.service.SubmitOrdinaryReport(t.Context(), adminreports.OrdinaryReportRequest{
 		ReporterDID: "did:plc:orqueuereporter", SubjectURI: postURI, Reason: "spam",
 	})
 	require.NoError(t, err)
+	assert.Contains(t, adminreports.FormatReportAlert(report, "https://coves.social"),
+		"Open:    https://coves.social/c/"+communityDID+"/post/did:web:comments.example/3mabcdef2345a\n",
+		"the operator alert links to the reported post in its indexed community")
 
 	page, err := NewCommunityReportQueueRepository(f.db).ListCommunityQueue(t.Context(), communityDID, 50, "")
 	require.NoError(t, err)

@@ -1027,7 +1027,7 @@ func (a *application) buildServices(ctx context.Context) error {
 	a.notificationListService = notifications.NewListService(a.notificationRepo.(notifications.ReadRepository), a.userRepo, a.postRepo, a.commentRepo)
 	a.preferencesService = notifications.NewPreferencesService(a.notificationRepo.(notifications.PreferencesRepository))
 	a.userBlockService = userblocks.NewService(a.userBlockRepo, nil, a.oauthClient, a.oauthStore, nil)
-	adminReportOptions, err := adminReportAlertOptions()
+	adminReportOptions, err := adminReportAlertOptions(a.cfg.OAuth.PublicURL)
 	if err != nil {
 		return err
 	}
@@ -1227,7 +1227,7 @@ func (a *application) buildAcceptanceEngine() *posts.AcceptanceEngine {
 // Telegram account to boot. When it is switched on, however, a misconfiguration
 // fails startup rather than degrading to "no alerts" — a silent alerter is
 // indistinguishable from a quiet week, which is the fault this exists to fix.
-func adminReportAlertOptions() ([]adminreports.ServiceOption, error) {
+func adminReportAlertOptions(webBaseURL string) ([]adminreports.ServiceOption, error) {
 	cfg, err := telegram.ConfigFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("telegram alerts: %w", err)
@@ -1270,7 +1270,7 @@ func adminReportAlertOptions() ([]adminreports.ServiceOption, error) {
 	slog.Info("admin report alerts enabled", "channel", "telegram", "reasons", alerting)
 
 	return []adminreports.ServiceOption{
-		adminreports.WithNotifier(adminreports.NewMessageNotifier(client, reasons)),
+		adminreports.WithNotifier(adminreports.NewMessageNotifier(client, reasons, webBaseURL)),
 	}, nil
 }
 

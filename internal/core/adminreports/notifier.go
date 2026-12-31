@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"Coves/internal/notify"
 )
 
 // Notifier raises an out-of-band alert when a report is filed.
@@ -106,7 +108,8 @@ func ParseAlertReasons(names []string) ([]Reason, error) {
 
 // messageNotifier formats reports as plain text and hands them to a sender.
 type messageNotifier struct {
-	sender MessageSender
+	sender     MessageSender
+	webBaseURL string
 
 	// reasons restricts which categories raise an alert. Nil or empty means
 	// every reason alerts.
@@ -114,15 +117,15 @@ type messageNotifier struct {
 }
 
 // NewMessageNotifier builds a Notifier that renders reports as plain text and
-// delivers them through sender.
+// delivers them through sender. An empty webBaseURL disables post links.
 //
 // reasons filters which categories alert; passing nil alerts on every reason.
 // The filter exists because alert fatigue is the standard way systems like
 // this die — an operator who has learned to swipe away spam reports will swipe
 // away a CSAM report too — but it defaults to open on purpose: there is no
 // admin read endpoint yet, so a filtered-out report is one nobody ever sees.
-func NewMessageNotifier(sender MessageSender, reasons []Reason) Notifier {
-	notifier := &messageNotifier{sender: sender}
+func NewMessageNotifier(sender MessageSender, reasons []Reason, webBaseURL string) Notifier {
+	notifier := &messageNotifier{sender: sender, webBaseURL: webBaseURL}
 	if len(reasons) > 0 {
 		notifier.reasons = make(map[Reason]bool, len(reasons))
 		for _, reason := range reasons {
@@ -146,7 +149,7 @@ func (n *messageNotifier) NotifyNewReport(ctx context.Context, report *Report) e
 	if report.Reason != ReasonAppeal && len(n.reasons) > 0 && !n.reasons[report.Reason] {
 		return nil
 	}
-	return n.sender.SendMessage(ctx, FormatReportAlert(report))
+	return n.sender.SendMessage(ctx, FormatReportAlert(report, n.webBaseURL))
 }
 
 // FormatReportAlert renders a report as the plain-text body of an operator
@@ -159,7 +162,7 @@ func (n *messageNotifier) NotifyNewReport(ctx context.Context, report *Report) e
 // being reported, and the reporter's identity, which links a real person to an
 // accusation. Both are one indexed lookup away for an operator who needs them,
 // which is the point of leading with the report ID.
-func FormatReportAlert(report *Report) string {
+func FormatReportAlert(report *Report, webBaseURL string) string {
 	var text strings.Builder
 
 	switch {
@@ -175,6 +178,11 @@ func FormatReportAlert(report *Report) string {
 	fmt.Fprintf(&text, "Reason:  %s\n", report.Reason)
 	fmt.Fprintf(&text, "Target:  %s\n", report.TargetType)
 	fmt.Fprintf(&text, "URI:     %s\n", truncateRunes(report.TargetURI, maxAlertTargetURI))
+	if report.TargetType == TargetTypePost {
+		if link, ok := notify.PostLink(webBaseURL, report.TargetCommunityDID, report.TargetURI); ok {
+			fmt.Fprintf(&text, "Open:    %s\n", link)
+		}
+	}
 	if report.AppealedActionID != nil {
 		fmt.Fprintf(&text, "Action:  %s\n", truncateRunes(*report.AppealedActionID, maxAlertTargetURI))
 	}

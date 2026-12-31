@@ -24,6 +24,9 @@ type Report struct {
 	ResolutionNotes *string    `json:"resolutionNotes,omitempty" db:"resolution_notes"`
 	CreatedAt       time.Time  `json:"createdAt" db:"created_at"`
 	ResolvedAt      *time.Time `json:"resolvedAt,omitempty" db:"resolved_at"`
+	// TargetCommunityDID is set only by Create for indexed posts. Appeals
+	// and reports read back from storage leave it empty.
+	TargetCommunityDID string `json:"-" db:"-"`
 	// SubjectCID is the appealed record version; set only for appeals.
 	SubjectCID *string `json:"subjectCid,omitempty" db:"subject_cid"`
 	// AppealedActionID is the appealed label action; set only for appeals.

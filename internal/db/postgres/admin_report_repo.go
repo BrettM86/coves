@@ -88,7 +88,7 @@ func (r *postgresAdminReportRepo) ReportableSubject(ctx context.Context, uri str
 }
 
 // Create inserts a new admin report into the database
-// Returns the created report with ID and CreatedAt populated
+// It populates ID, CreatedAt and, for an indexed post, TargetCommunityDID.
 //
 // KNOWN DEFECT: the branch below that maps a "valid_target_type" violation to
 // ErrInvalidTargetType is dead code — migration 028 declares no such constraint
@@ -104,7 +104,7 @@ func (r *postgresAdminReportRepo) Create(ctx context.Context, report *adminrepor
 			$1, $2, $3,
 			$4, $5, $6
 		)
-		RETURNING id, created_at
+		RETURNING id, created_at, COALESCE((SELECT community_did FROM posts WHERE uri = $2), '')
 	`
 
 	// Default status to 'open' if not set
@@ -139,7 +139,7 @@ func (r *postgresAdminReportRepo) Create(ctx context.Context, report *adminrepor
 		ctx, query,
 		report.ReporterDID, report.TargetURI, string(report.TargetType),
 		string(report.Reason), explanation, string(status),
-	).Scan(&report.ID, &report.CreatedAt)
+	).Scan(&report.ID, &report.CreatedAt, &report.TargetCommunityDID)
 	if err != nil {
 		// Check for constraint violations using pq.Error type
 		if pqErr := extractPQError(err); pqErr != nil {
