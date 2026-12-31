@@ -96,7 +96,7 @@ services:
     build:
       context: ./docker/pds
       dockerfile: Dockerfile
-    image: coves/pds:0.4.5044-longhandles-4
+    image: coves/pds:0.4.7001-longhandles-1
     container_name: coves-dev-pds
     ports:
       - "3001:3001"  # PDS XRPC API (avoiding production PDS on :3000)

@@ -11,8 +11,8 @@ import (
 )
 
 func TestSavesBackupPublication(t *testing.T) {
-	// A readable archive is not necessarily an ordinary-only archive. Model
-	// those outcomes independently, without contacting a Docker daemon.
+	// A readable archive is not necessarily complete. Saves schema without
+	// matching table data must not be published; pre-Saves databases are valid.
 	const docker = `#!/bin/sh
 set -eu
 case "$*" in
@@ -26,11 +26,12 @@ case "$*" in
     cat >/dev/null
     case " $* " in
       *' --list '*|*' -l '*)
-        echo '220; 1259 16424 TABLE public saves_records postgres'
+        [ "$FAULT" = pre_saves ] || echo '220; 1259 16424 TABLE public saves_records postgres'
         echo '3400; 0 16419 TABLE DATA public moderation_decisions postgres'
         case "$FAULT" in
           list) exit 1 ;;
-          private) echo '3401; 0 16424 TABLE DATA public saves_records postgres' ;;
+          pre_saves|missing_saves_data) ;;
+          *) echo '3401; 0 16424 TABLE DATA public saves_records postgres' ;;
         esac ;;
       *) [ "$FAULT" != read ] ;;
     esac ;;
@@ -39,11 +40,12 @@ esac
 `
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0o700))
-	for _, fault := range []string{"clean", "dump", "interrupt", "read", "list", "private"} {
+	for _, fault := range []string{"full", "pre_saves", "missing_saves_data", "dump", "interrupt", "read", "list"} {
 		t.Run(fault, func(t *testing.T) {
 			dir := t.TempDir()
 			stale := []string{"coves-last-failed.dump.partial", "coves-old.dump.partial.abcdef"}
-			if fault == "clean" {
+			success := fault == "full" || fault == "pre_saves"
+			if success {
 				for _, name := range stale {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
 				}
@@ -53,7 +55,7 @@ esac
 			output, err := cmd.CombinedOutput()
 			files, readErr := os.ReadDir(dir)
 			require.NoError(t, readErr)
-			if fault == "clean" {
+			if success {
 				require.NoError(t, err, "%s", output)
 				for _, name := range stale {
 					assert.Contains(t, string(output), "WARNING: stale partial from a failed run: "+filepath.Join(dir, name))

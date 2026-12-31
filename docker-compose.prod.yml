@@ -5,8 +5,6 @@
 #   - pds.coves.me: PDS domain (canonical hostname for relay registration)
 #   - coves.me: PDS domain (legacy, kept for compatibility)
 #
-# Hardware: AMD Epyc 7351p (16c/32t), 256GB RAM, 2x500GB NVMe RAID
-#
 # Usage: deploy one service at a time with up -d --no-deps <service>;
 # see docs/PRODUCTION_DEPLOY.md.
 #
@@ -80,6 +78,9 @@ services:
     ports:
       - "127.0.0.1:8080:8080"  # Only expose to localhost (Caddy proxies)
     environment:
+      # Base-only rollback still needs to open existing combined OAuth sessions.
+      SAVES_AUTHORIZATION_ENABLED: "false"
+      SAVES_CREDENTIAL_KEY: ${SAVES_CREDENTIAL_KEY:-}
       # Database
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       # Rollback escape hatch: lets an image older than the database schema
@@ -382,7 +383,7 @@ services:
     build:
       context: ./docker/pds
       dockerfile: Dockerfile
-    image: coves/pds:0.4.5044-longhandles-4
+    image: coves/pds:0.4.7001-longhandles-1
     container_name: coves-prod-pds
     logging: *journald-logging
     restart: unless-stopped
@@ -393,6 +394,9 @@ services:
       PDS_HOSTNAME: pds.coves.me
       PDS_PORT: 3000
       PDS_DATA_DIRECTORY: /pds
+      # Pause existing-account PLC publication until the migration is approved.
+      # New accounts still publish their Spaces key at creation.
+      PDS_SPACES_MIGRATION: ${PDS_SPACES_MIGRATION:-disabled}
       PDS_BLOB_UPLOAD_LIMIT: 104857600  # 100 MB
 
       # S3-compatible blob storage
@@ -454,6 +458,9 @@ services:
       NODE_ENV: production
       LOG_ENABLED: "true"
       LOG_LEVEL: info
+      # HTTP and XRPC loggers include private Space queries, even on errors.
+      # Migration logs identify accounts. Use the aggregate health counts instead.
+      LOG_SYSTEMS: "pds:db pds:sequencer pds:events pds:crawler pds:redis"
 
       # AppView proxy (for app.bsky.* methods like getProfile, notifications, etc.)
       PDS_BSKY_APP_VIEW_URL: https://api.bsky.app

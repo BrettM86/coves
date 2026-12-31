@@ -27,6 +27,10 @@
                 request>uri regexp \?.*$ ""
                 request>headers>Referer regexp \?.*$ ""
                 request>headers>X-Csrf-Token delete
+                request>headers>Dpop delete
+                request>headers>Signature delete
+                request>headers>Signature-Input delete
+                request>headers>Accept-Signature delete
             }
         }
     }
@@ -105,8 +109,8 @@
 # strict-origin-when-cross-origin, every same-origin request from a page whose
 # URL holds a search (/explore/communities?q=, /search?q=) carries that URL.
 (search_query_log_redaction) {
-    @search_paths path_regexp ^(?i)/(api/proxy/)?(xrpc/(social\.coves\.(community\.search|feed\.(search(posts|comments)|bookmark\.(create|delete))|actor\.(searchactors(typeahead)?|getsaved))|com\.atproto\.space\.(confirmregistration|notifyspaceupdate|getspace|getdelegationtoken|getrecord|listrecords))|oauth/(callback|authorize(/.*)?))(/|;.*)*$
-    @other_paths not path_regexp ^(?i)/(api/proxy/)?(xrpc/(social\.coves\.(community\.search|feed\.(search(posts|comments)|bookmark\.(create|delete))|actor\.(searchactors(typeahead)?|getsaved))|com\.atproto\.space\.(confirmregistration|notifyspaceupdate|getspace|getdelegationtoken|getrecord|listrecords))|oauth/(callback|authorize(/.*)?))(/|;.*)*$
+    @search_paths path_regexp ^(?i)/(api/proxy/)?(xrpc/(social\.coves\.(community\.search|feed\.(search(posts|comments)|bookmark\.(create|delete))|actor\.(searchactors(typeahead)?|getsaved))|com\.atproto\.space\.(applywrites|authorizespacesync|clearrecords|confirmregistration|create(record|space)|delete(record|space)|exportspacemeta|get(blob|delegationtoken|latestcommit|record|repo|space)|import(repo|spacemeta)|list(blobs|records|repoops|spaces|writers)|notify(credentialsrevoked|repoupdate|spaceupdate)|putrecord|removewriter|updatespace))|oauth/(callback|authorize(/.*)?))(/|;.*)*$
+    @other_paths not path_regexp ^(?i)/(api/proxy/)?(xrpc/(social\.coves\.(community\.search|feed\.(search(posts|comments)|bookmark\.(create|delete))|actor\.(searchactors(typeahead)?|getsaved))|com\.atproto\.space\.(applywrites|authorizespacesync|clearrecords|confirmregistration|create(record|space)|delete(record|space)|exportspacemeta|get(blob|delegationtoken|latestcommit|record|repo|space)|import(repo|spacemeta)|list(blobs|records|repoops|spaces|writers)|notify(credentialsrevoked|repoupdate|spaceupdate)|putrecord|removewriter|updatespace))|oauth/(callback|authorize(/.*)?))(/|;.*)*$
     log_name @search_paths search
     log_name @other_paths access
 
@@ -117,6 +121,10 @@
             fields {
                 request>headers>Referer regexp \?.*$ ""
                 request>headers>X-Csrf-Token delete
+                request>headers>Dpop delete
+                request>headers>Signature delete
+                request>headers>Signature-Input delete
+                request>headers>Accept-Signature delete
             }
         }
     }
@@ -129,6 +137,10 @@
                 request>uri regexp \?.*$ ""
                 request>headers>Referer regexp \?.*$ ""
                 request>headers>X-Csrf-Token delete
+                request>headers>Dpop delete
+                request>headers>Signature delete
+                request>headers>Signature-Input delete
+                request>headers>Accept-Signature delete
                 resp_headers>Location regexp ^.*#.*$|\?.*$ ""
             }
         }
@@ -155,6 +167,17 @@ http://*.coves.social {
 
 # AppView Domain (root)
 coves.social {
+    # Match before the general /xrpc/* handler. Never proxy arbitrary paths
+    # to the private listener, including status, archives or metrics.
+    @spaces_callbacks {
+        method POST
+        path /xrpc/com.atproto.space.confirmRegistration /xrpc/com.atproto.space.notifySpaceUpdate
+    }
+    handle @spaces_callbacks {
+        log_skip
+        reverse_proxy spaces-callback:3005
+    }
+
     # ── Tidepool's native-user AP surface (AP_USER_ORIGIN) ──────────────
     # These paths belong to the bridge, not the AppView. More specific than
     # the /.well-known/* static block below, so they win the handle sort.

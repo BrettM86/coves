@@ -1,0 +1,73 @@
+# Combine with docker-compose.prod.yml after provisioning (docker/jetstream-spaces/README.md).
+# Keep the namespace stable across AppView upgrades. Never replace the daemon
+# underneath a running worker: fence, verify the archive, then recreate the joiners.
+x-broker: &broker
+  type: bind
+  source: /opt/coves-private/spaces/broker
+  target: /run/secrets/broker
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  spaces:
+    image: ghcr.io/bluesky-social/jetstream-spaces:7916fc1dad4476a09818550f9e52c7899ec26946@sha256:e6269df20390b1c8714167eea48fa198290bc23e597c017ade05a6cf510fa542
+    restart: "no"
+    network_mode: service:spaces-callback
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: {driver: none}
+    environment:
+      JETSTREAM_SPACES_ADDR: 127.0.0.1:3002
+      JETSTREAM_SPACES_DEBUG_ADDR: 127.0.0.1:3003
+      JETSTREAM_SPACES_NOTIFICATION_LISTEN: 127.0.0.1:3004
+      JETSTREAM_SPACES_PUBLIC_ORIGIN: https://coves.social
+      JETSTREAM_SPACES_PUBLIC_JETSTREAM_URL: ${SAVES_ACCOUNT_FEED_URL:-https://jetstream.us-east.bsky.network}
+      JETSTREAM_SPACES_BROKER_TOKEN_FILE: /run/secrets/broker
+      JETSTREAM_SPACES_DATA_DIR: /data
+      JETSTREAM_SPACES_RELAY_ONLY: "false"
+    volumes:
+      - *broker
+      - type: bind
+        source: /opt/coves-private/spaces/archive
+        target: /data
+        bind: {create_host_path: false}
+
+  # Only this filter bridges the production network to the callback listener.
+  spaces-callback:
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    # Keep AppView DNS and ingress alive even when the archive is stopped.
+    restart: unless-stopped
+    networks:
+      coves-internal:
+        aliases: [appview, coves-prod-appview]
+    ports:
+      - "127.0.0.1:8080:8080"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: {driver: none}
+    volumes:
+      - ./docker/jetstream-spaces/Callback.Caddyfile:/etc/caddy/Caddyfile:ro
+
+  appview:
+    network_mode: service:spaces-callback
+    networks: !reset []
+    ports: !reset []
+    group_add: ["65532"]
+    volumes:
+      - *broker
+      - type: bind
+        source: /opt/coves-private/spaces/control
+        target: /run/saves-control
+        read_only: true
+        bind: {create_host_path: false}
+    environment:
+      SAVES_PILOT_FILE: /run/saves-control/mode
+      SAVES_AUTHORIZATION_ENABLED: ${SAVES_AUTHORIZATION_ENABLED:-false}
+      SAVES_CONSENT_VERSION: ${SAVES_CONSENT_VERSION:-saves-consent-draft-1}
+      SAVES_CREDENTIAL_KEY: ${SAVES_CREDENTIAL_KEY:?dedicated AppView key required}
+      SAVES_BROKER_URL: http://127.0.0.1:3002
+      SAVES_SPACES_DEBUG_ADDR: 127.0.0.1:3003
+      SAVES_BROKER_TOKEN_FILE: /run/secrets/broker

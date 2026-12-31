@@ -10,7 +10,7 @@ Tidepool's own database backup runs on the same host on the same pattern; it is 
 | `coves-pg-backup.timer` | 02:47 | `/usr/local/sbin/coves-pg-backup` from `scripts/pg-backup.sh` | `/opt/coves/backups/coves-<stamp>.dump` |
 | `coves-pds-backup.timer` | 03:07 | `/usr/local/sbin/coves-pds-backup` from `scripts/pds-backup.sh` | `/opt/coves/backups/pds-<stamp>.tar.gz` |
 
-The AppView Postgres backup is `pg_dump -Fc --exclude-table-data="public.saves_*"`. Before publication the script requires both a full read (`pg_restore -f /dev/null`) and a successful `pg_restore --list` showing public table data but no `TABLE DATA public saves_*`. Neither check alone is enough. Copy only completed, verified `.dump` files, never the entire directory.
+The full AppView Postgres backup (`pg_dump -Fc`) includes private bookmarks, authorization state, sealed credentials and checkpoints. Protect every copy as private data. Before publication the script requires a full read (`pg_restore -f /dev/null`) and a successful `pg_restore --list` showing ordinary table data and data for each Saves table present. Copy only verified `.dump` files, never the entire directory.
 
 The PDS backup copies every SQLite database through the online backup API, checks each copy with `PRAGMA integrity_check`, and adds the per-actor signing `key` files. The PDS is the source of truth for every hosted community and native account; nothing else can rebuild it. The run fails if any account in `account.sqlite` lacks its store or signing key in the snapshot. Blobs are in object storage (`PDS_BLOBSTORE_S3_BUCKET`), not in this archive.
 
@@ -20,7 +20,7 @@ The `moderation_*` tables in the AppView database are admin decisions, not index
 
 Retention is 14 days (`RETENTION_DAYS`). Files are root-only (`umask 077`) and the directory is mode 700.
 
-The AppView script removes its staging file on failure, including TERM and INT. A hard kill, power loss or failed unlink can leave bytes behind. After an interruption and before enabling Saves, inspect `coves-*.dump.partial.*` and legacy `coves-*.dump*.partial` (including `coves-last-failed.dump.partial`) with jobs stopped. Quarantine and securely retire leftover and pre-exclusion copies, including downstream versions. Never restore them. Later successful runs warn about remaining partials; the completed-dump retention job does not remove them.
+The AppView script removes its staging file on failure, including TERM and INT. A hard kill, power loss or failed unlink can leave private bytes behind. With jobs stopped, quarantine and retire `coves-*.dump.partial.*` and legacy `coves-*.dump*.partial`, including downstream copies. Never restore partials. Successful runs warn about them; dump rotation does not remove them.
 
 The PDS script still keeps `pds-last-failed.tar.gz.partial`, overwritten on failed retries, and leaves nothing if it fails before writing the archive. A `.pds-stage.*` directory left by a killed PDS run holds plaintext database copies and signing keys. Later successful runs warn about either after a day.
 
@@ -30,7 +30,7 @@ Output goes to the journal (`journalctl -u coves-pg-backup.service`). A failed r
 
 ## Not backed up
 
-- Private AppView Saves data. Retain `public.saves_*` schemas only: no consent, pending flows, grants, fences, catalogue, queues, index, issues, checkpoints or admissions. Keep new private tables under this prefix. Exclude Jetstream Spaces storage, broker secrets and the dedicated credential key from ordinary copies. This does not alter the hosted PDS backup or delete originals.
+- The Jetstream Spaces archive and broker token. Keep the dedicated `SAVES_CREDENTIAL_KEY` separately in secure key custody: recovering sealed OAuth sessions requires the matching key. This does not change the hosted PDS backup.
 - Secrets in `.env` files: `/opt/coves/.env` (`ENCRYPTION_KEY`, OAuth keys, the PDS PLC rotation key and admin password, S3 keys), `/opt/tidepool/.env` (`BRIDGE_KEK`), and the aggregators' `.env` files. A dump restored without `ENCRYPTION_KEY` has community and aggregator credentials as unreadable ciphertext. Keep these in a password manager, not on this host.
 - Off-host copies. The dumps sit on the same disk array as the data. They cover a dropped database or a bad migration, not loss of the host.
 - The S3 blob bucket. It has one copy, in object storage.
@@ -54,17 +54,15 @@ systemctl list-timers 'coves-*' 'tidepool-*'
 
 ## Restore AppView Postgres
 
-**Before restoring, including every retry:** turn off `SAVES_AUTHORIZATION_ENABLED` in the effective runtime configuration (recreate containers if needed; `start` alone retains old settings). Stop and fence all prior workers, block old callbacks and traffic, isolate prior archives and outstanding delegations, and retire old broker and private grant keys. Do not replay requests or queues. Verify isolation independently; a still-valid token, elapsed time, a missing catalogue entry or a database flag cannot establish it. Reject old snapshots with private rows even if they contain a verified admission. Do not restore physical database copies or attach an old daemon volume.
-
-Set `SAVES_CONSENT_VERSION` to a never-used value for **each restore attempt**, including retries of the same dump. Keep the version on ordinary restarts. Verify every AppView uses the new version and Settings returns it when enrollment reopens. Base-only sessions may survive restore but cannot authorize Saves. Migration 141 stores combined requests and rotating credentials only in `saves_login_requests` and `saves_login_sessions`; restored ordinary references lack the sealed secrets. Verify old callbacks and mobile codes cannot enroll. Require fresh approval at ordinary sign-in. Keep Saves explicitly disabled (`SAVES_AUTHORIZATION_ENABLED=false`) if any check fails; removing the variable restores the enabled default.
+**Before every restore:** block traffic and callbacks, stop and fence all workers, isolate the archive and outstanding delegations, and set `SAVES_AUTHORIZATION_ENABLED=false`. Preserve the credential key and disclosure version. Recovery alone does not revoke valid grants. A snapshot can predate a logout, deletion or withdrawal, even if a PDS token still works. Preserve any newer authoritative state before replacing the database. Do not replay queued actions, login callbacks or mobile codes.
 
 Restore into a freshly created database, never over the live one. `pg_restore --clean` drops only objects in the archive, so tables or columns from a later migration survive and goose then fails on them. `--exit-on-error --single-transaction` aborts the whole restore on any error.
 
-Set `DUMP` on the block's second line, then run it. It stops at the first failed step. The dump must pass a full read before the AppView is stopped or the database dropped, and the AppView starts only after the restore succeeds: it applies migrations on startup, so it must not boot against an empty database. The script goes through `-c`, not stdin, because `pg_restore` reads the dump from stdin. It is one single-quoted string, so it must not contain a single quote.
+Set `DUMP` on the block's second line. This replaces the database and leaves AppView stopped. The dump must pass a full read before the database is dropped. The script goes through `-c`, not stdin, because `pg_restore` reads the dump from stdin. It is one single-quoted string, so it must not contain a single quote.
 
 ```bash
 sudo bash -euo pipefail -c '
-DUMP=/opt/coves/backups/coves-<stamp>.dump
+DUMP="/opt/coves/backups/coves-<stamp>.dump"
 POSTGRES=coves-prod-postgres
 cd /opt/coves
 
@@ -72,11 +70,10 @@ DB_USER="$(docker exec "$POSTGRES" printenv POSTGRES_USER)"
 DB_NAME="$(docker exec "$POSTGRES" printenv POSTGRES_DB)"
 
 test -s "$DUMP"
-docker exec -i "$POSTGRES" pg_restore -f /dev/null < "$DUMP"
+CONTAINER="$POSTGRES" bash scripts/pg-backup.sh --verify "$DUMP"
 toc=$(docker exec -i "$POSTGRES" pg_restore --list < "$DUMP")
-[[ "$toc" == *" TABLE DATA public "* && "$toc" != *" TABLE DATA public saves_"* ]]
 
-docker compose -f docker-compose.prod.yml stop appview
+docker stop coves-prod-appview
 docker exec "$POSTGRES" dropdb -U "$DB_USER" "$DB_NAME"
 docker exec "$POSTGRES" createdb -U "$DB_USER" "$DB_NAME"
 docker exec -i "$POSTGRES" pg_restore --exit-on-error --single-transaction \
@@ -85,13 +82,23 @@ if [[ "$toc" == *" FUNCTION public saves_replace_verified_archive("* ]]; then
   docker exec "$POSTGRES" psql -X -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" \
     -c "REVOKE EXECUTE ON FUNCTION public.saves_replace_verified_archive(text,text,text) FROM PUBLIC"
 fi
-docker compose -f docker-compose.prod.yml start appview
+if [[ "$toc" == *" TABLE public saves_login_sessions "* ]]; then
+  docker exec -i "$POSTGRES" psql -X -1 -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" \
+    -f - < scripts/prepare-saves-restore.sql
+else
+  docker exec "$POSTGRES" psql -X -1 -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" \
+    -c "DELETE FROM oauth_requests; DELETE FROM oauth_mobile_codes;"
+fi
 '
 ```
 
-Keep the database roles present when restoring permissions. The explicit revoke also covers older dumps that omitted privileges. Only public Jetstream resumes from the dump. Anything indexed after the dump is lost unless Jetstream can still replay it.
+Keep the database roles present when restoring permissions. The explicit revoke also covers older dumps that omitted privileges. Legacy dumps that excluded private table data cannot restore Saves. Use a complete snapshot. For pre-Saves backups this procedure assumes migration 115 or later. Do not use intermediate schemas 135–140 for recovery.
 
-Verify ordinary decisions survived and every `public.saves_*` table is empty. Keep Saves off on any uncertainty. For isolated validation, follow [archive admission and recovery](SAVES_AUTHORIZATION.md): verify a new empty archive with a never-used identity, backfill and private socket ownership, provision the local checkpoint at cursor zero and verify only its exact admission before restarting with fresh keys. Missing, unreadable or unverified admission leaves enrollment and private processing off while withdrawal and cleanup remain available. Admission does not enroll anyone. Require fresh consent and a new import; discard old callbacks, events and pending actions even if the PDS would accept the old grant. On an **ordinary restart** retain the database, repeat provenance checks and let the AppView revalidate retained grants before private use. Do not reset checkpoints or rebuild consent from tokens.
+Preserve the latest consistent OAuth session, sealed login, grant, custody and retirement state together before dropping the database. Prefer recovery to the latest consistent point over a nightly dump. A refresh after the snapshot may have replaced its token. Never overwrite a newer family with the snapshot or retry an obsolete refresh token. If the latest state is unavailable, keep affected access blocked and require sign-in for unusable credentials. Recovery itself does not require blanket reauthorization.
+
+**After reconciling any newer rows**, rerun the `prepare-saves-restore.sql` command above while offline, before any AppView starts. It clears unfinished logins and advances the verification sequence past all retained checks so every grant needs fresh verification.
+
+The block leaves AppView stopped. Verify ordinary decisions and private rows survived. Reconcile post-snapshot withdrawals, account deletions, session retirement and consent changes against independently preserved newer state **before allowing access**. Do not accept a restored grant or admission as proof. Keep the instance isolated if that history cannot be established; the database alone cannot recover missing decisions. Recreate AppView with Saves off rather than starting an old container with stale settings. Follow [archive admission and recovery](SAVES_AUTHORIZATION.md) and verify continuity and backfill before readmitting the archive. Require live grant revalidation before private use. Never reset a checkpoint or extend custody because of a restore.
 
 Before enabling Saves, reinstall the script and run `bash tests/pg_backup_integration_test.sh` locally with a cached `postgres:15` image. It restores one synthetic pre-withdrawal dump twice in isolation. This does not verify real delegation isolation or retention. Rehearse those separately and measure live erasure, credential removal, archive compaction and residual expiry across failed copies, snapshots, replicas and any offsite versions. Block launch if unknown or beyond the proposed 24-hour live / 30-day residual limits. Local dump rotation is not proof of erasure.
 

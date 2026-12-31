@@ -278,7 +278,7 @@ services:
     build:
       context: ./docker/pds
       dockerfile: Dockerfile
-    image: coves/pds:0.4.5044-longhandles-4
+    image: coves/pds:0.4.7001-longhandles-1
     network_mode: "service:netns"
     environment:
       PDS_HOSTNAME: localhost
@@ -362,7 +362,7 @@ services:
     build:
       context: ./docker/pds
       dockerfile: Dockerfile
-    image: coves/pds:0.4.5044-longhandles-4
+    image: coves/pds:0.4.7001-longhandles-1
     network_mode: "service:netns"
     environment:
       PDS_HOSTNAME: pds2.test
@@ -637,7 +637,7 @@ services:
   # CI PDS as #atproto_pds, and the #atproto_label key and #atproto_labeler
   # endpoint (APPVIEW_PUBLIC_URL) the AppView's document would.
   #
-  # The PDS (0.4.5044) resolves did:web:coves.social only by fetching
+  # The PDS resolves did:web:coves.social only by fetching
   # https://coves.social/.well-known/did.json; it uses plain http only for the
   # hostname localhost. When it proxies a request with
   # `atproto-proxy: did:web:coves.social#atproto_labeler`, it sends it to the

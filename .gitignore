@@ -17,11 +17,11 @@ go.work
 
 # Environment files
 .env
-.env.local
-.env.development
-.env.production
-.env.prod
-.env.test
+.env.*
+!.env.*.example
+!.env.example
+!.env.ci
+!.env.dev
 # Dev server account keys, written by make dev-server-account
 /.env.dev.server-account
 

@@ -8,8 +8,7 @@
 # docker-compose.prod.yml names the image coves/appview:${VERSION}, and Compose
 # reads VERSION from .env. This script is the one place that changes that line,
 # so every later Compose command (an `up` after an env edit, a Caddy recreate)
-# resolves to the image that is actually deployed. It reads no other line of
-# .env and never prints the file.
+# resolves to the image that is actually deployed. Never source or print .env.
 #
 # It does not pull from git and touches no service but appview.
 
@@ -17,7 +16,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-COMPOSE_FILE="$PROJECT_DIR/docker-compose.prod.yml"
+compose=(docker compose -f "$PROJECT_DIR/docker-compose.prod.yml")
 ENV_FILE="$PROJECT_DIR/.env"
 SERVICE="appview"
 CONTAINER="coves-prod-appview"
@@ -44,6 +43,21 @@ cd "$PROJECT_DIR"
 version_lines="$(grep -c '^VERSION=' "$ENV_FILE" || true)"
 [ "$version_lines" -le 1 ] || error "$ENV_FILE has $version_lines VERSION= lines; leave one and run again"
 recorded_version="$(sed -n 's/^VERSION=//p' "$ENV_FILE")"
+
+case "$(sed -n 's/^COMPOSE_FILE=//p' "$ENV_FILE")" in
+    ''|docker-compose.prod.yml) ;;
+    docker-compose.prod.yml:docker-compose.prod.spaces.yml)
+        compose+=(-f "$PROJECT_DIR/docker-compose.prod.spaces.yml")
+        # Never auto-start a stopped archive or recreate it under live workers.
+        running="$("${compose[@]}" ps --status running --services spaces spaces-callback)"
+        grep -qx spaces-callback <<< "$running" || error "spaces-callback owns the AppView network and must be running"
+        if ! grep -qx spaces <<< "$running"; then
+            # Let Compose resolve shell overrides and .env quoting. Never print the configuration.
+            enabled="$("${compose[@]}" config --format json | jq -er '.services.appview.environment.SAVES_AUTHORIZATION_ENABLED')"
+            [ "$enabled" = false ] || error "spaces is stopped; disable Saves before deploying AppView alone"
+        fi ;;
+    *) error "unrecognized production COMPOSE_FILE in .env" ;;
+esac
 
 previous_image="$(docker inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || echo none)"
 
@@ -90,7 +104,7 @@ report_failure() {
 }
 
 log "Recreating $SERVICE..."
-if ! docker compose -f "$COMPOSE_FILE" up -d --no-deps "$SERVICE"; then
+if ! "${compose[@]}" up -d --no-deps "$SERVICE"; then
     # If the old container was never replaced, put its tag back so .env keeps
     # naming the image that is running.
     still_running="$(docker inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || echo none)"

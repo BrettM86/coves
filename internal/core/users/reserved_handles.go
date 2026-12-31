@@ -3,8 +3,8 @@ package users
 import "strings"
 
 // pdsReservedHandleNames is the reserved-name list of the PDS this instance
-// runs: reservedSubdomains in @atproto/pds 0.5.44
-// (dist/handle/reserved.js in ghcr.io/bluesky-social/pds:0.4.5044, the image
+// runs: reservedSubdomains in @atproto/pds 0.7.1
+// (dist/handle/reserved.js in ghcr.io/bluesky-social/pds:0.4.7001, the image
 // docker-compose.prod.yml pins). The PDS refuses these as the name in front of
 // the service domain; keep the list in step when the pinned image changes.
 var pdsReservedHandleNames = map[string]struct{}{

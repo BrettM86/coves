@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +117,84 @@ func TestSavesRestoreStartup(t *testing.T) {
 			h.HandleLogout(w, r)
 			require.Equal(t, http.StatusOK, w.Code)
 		}
+	}
+}
+
+// A restored, verified checkpoint is not enough when a live daemon is
+// configured: its current archive must be the one the operator admitted.
+// Only the daemon status connection uses HTTP; OAuth stays on restorePAR.
+func TestSavesRestoreStartupLiveArchiveAdmission(t *testing.T) {
+	const owner = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		verified bool
+		admitted bool
+	}{
+		{"matching verified archive", http.StatusOK, `{"archiveId":"restored"}`, true, true},
+		{"replacement archive", http.StatusOK, `{"archiveId":"replacement"}`, true, false},
+		{"status unavailable", http.StatusServiceUnavailable, `{"archiveId":"restored"}`, true, false},
+		{"malformed status", http.StatusOK, `{"archiveId":`, true, false},
+		{"missing archive ID", http.StatusOK, `{}`, true, false},
+		{"blank archive ID", http.StatusOK, `{"archiveId":" "}`, true, false},
+		{"matching unverified archive", http.StatusOK, `{"archiveId":"restored"}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var statusRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/xrpc/network.bsky.jetstream.spaces.getStatus", r.URL.Path)
+				statusRequests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			a := savesWiringApplication(config.SavesConfig{
+				AuthorizationEnabled: true, ConsentVersion: "restore-live-1",
+				CredentialKey: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+				BrokerURL:     server.URL,
+			})
+			a.db = testkit.DB(t)
+			a.sessionCoordinationDB = a.db
+			_, err := a.db.ExecContext(t.Context(), `INSERT INTO saves_stream_checkpoints VALUES ('https://coves.example','restored',7)`)
+			require.NoError(t, err)
+			_, err = a.db.ExecContext(t.Context(), `UPDATE saves_archive_admissions SET backfill_verified=$1 WHERE archive_id='restored'`, tc.verified)
+			require.NoError(t, err)
+			require.NoError(t, a.buildAuth())
+			dir := identity.NewMockDirectory()
+			dir.Insert(identity.Identity{DID: owner, Handle: "owner.example", Services: map[string]identity.ServiceEndpoint{
+				"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: "https://example.com"},
+			}})
+			a.oauthClient.ClientApp.Dir = dir
+			provider := &restorePAR{owner: owner}
+			a.oauthClient.ClientApp.Client.Transport = provider
+			a.oauthClient.ClientApp.Resolver.Client.Transport = provider
+
+			h := oauth.NewOAuthHandler(a.oauthClient, a.oauthStore, a.savesAuthorizationOptions()...)
+			assert.Equal(t, tc.admitted, h.SavesDiscoveryWake() != nil)
+			login := httptest.NewRecorder()
+			h.HandleLogin(login, httptest.NewRequest(http.MethodGet, "/oauth/login?handle=owner.example&redirect=/saved", nil))
+			require.Equal(t, http.StatusFound, login.Code, login.Body.String())
+			require.Contains(t, login.Header().Get("Location"), "https://example.com/authorize?")
+			require.NotEmpty(t, provider.state)
+			wantScopes := oauthScopes()
+			wantPending := 0
+			if tc.admitted {
+				wantScopes = append(wantScopes, wiringSavesScope)
+				wantPending = 1
+			}
+			assert.ElementsMatch(t, wantScopes, strings.Fields(provider.scope))
+			assert.Equal(t, oauthScopes(), a.oauthClient.ClientApp.Config.Scopes)
+			var pending int
+			require.NoError(t, a.db.QueryRowContext(t.Context(), `SELECT count(*) FROM saves_login_requests`).Scan(&pending))
+			assert.Equal(t, wantPending, pending, "unadmitted live archives must not create combined-login offers")
+			if tc.verified {
+				assert.Positive(t, statusRequests.Load(), "startup must check the configured daemon, not just the restored DB")
+			}
+		})
 	}
 }
 

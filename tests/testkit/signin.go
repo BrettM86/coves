@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -35,7 +34,7 @@ import (
 // The PDS side is not an XRPC API. It is the JSON API behind the sign-in page of
 // @atproto/oauth-provider (the ~api/sign-in and ~api/consent endpoints), which
 // is an implementation detail of the provider's UI, pinned here by the PDS image
-// in docker-compose.ci.yml (last verified against pds:0.4.5044). Its checks are
+// in docker-compose.ci.yml (last verified against pds:0.4.7001). Its checks are
 // what shape the requests below: the authorize page must be loaded as a
 // top-level navigation to bind a device, and the API calls must look
 // same-origin (Origin, Referer and Sec-Fetch-* headers) and carry the
@@ -175,16 +174,11 @@ func (f *signInFlow) authorize(ctx context.Context, authorizeURL, handle, passwo
 		} `json:"account"`
 		EphemeralToken string `json:"ephemeralToken"`
 	}
-	// The separate Spaces provider (0.7.3) renamed this strict UI field.
-	identifier := "username"
-	if os.Getenv("COVES_CI_PDS_VERSION") == "0.7.3" {
-		identifier = "identifier"
-	}
 	err := f.callProviderAPI(ctx, "sign-in", map[string]any{
-		"locale":   "en",
-		identifier: handle,
-		"password": password,
-		"remember": false,
+		"locale":     "en",
+		"identifier": handle,
+		"password":   password,
+		"remember":   false,
 	}, "", &signIn)
 	if err != nil {
 		return nil, err

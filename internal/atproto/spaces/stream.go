@@ -135,15 +135,30 @@ func (s Stream) Run(ctx context.Context, root string) {
 	}
 }
 
-func (s Stream) session(ctx context.Context, root, host string, admitted *string, admission time.Time) bool {
-	startup, finish := context.WithTimeout(ctx, time.Minute)
-	defer finish()
+// LiveArchiveID checks identity only. Status cannot prove backfill is enabled.
+func LiveArchiveID(ctx context.Context, root string) string {
+	u, err := worker.Loopback.Root(root)
+	if err != nil {
+		return ""
+	}
+	client := archiveClient(ctx, u.Host)
+	defer client.CloseIdleConnections()
+	return archiveID(ctx, client, u.String())
+}
+
+func archiveClient(startup context.Context, host string) *http.Client {
 	// coves:allow-bare-client: private daemon at the operator's literal loopback address only, never follow redirects
-	client := &http.Client{
+	return &http.Client{
 		// coves:allow-bare-client: the loopback-only subscription must not use environment proxies
 		Transport:     archiveTransport{&http.Transport{}, host, startup},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+func (s Stream) session(ctx context.Context, root, host string, admitted *string, admission time.Time) bool {
+	startup, finish := context.WithTimeout(ctx, time.Minute)
+	defer finish()
+	client := archiveClient(startup, host)
 	defer client.CloseIdleConnections()
 	// Status is not freshness evidence. Recheck identity after PDS work,
 	// immediately before the DB transaction. Operators must fence hot swaps.

@@ -41,11 +41,11 @@
 # the Compose files, then `docker compose -f docker-compose.prod.yml build pds`
 # and `up -d --no-deps pds`. If the build fails on the patch guard, upstream
 # changed the line and the patch has to be redone against the new source.
-FROM ghcr.io/bluesky-social/pds:0.4.5044@sha256:26ac2c219014bed23e68db7fd37df10766bf6733cb2269e457f9a57d2d5b1fbc
+FROM ghcr.io/bluesky-social/pds:0.4.7001@sha256:3d8625e1294ccd4642fdc9a1e23eb6f502847e582f9599262761beaac57dbdfa
 
 # The only copy of @atproto/pds loaded at runtime (the .js.map files beside
 # its modules are source maps, not code).
-ARG PDS_DIST=/app/node_modules/.pnpm/@atproto+pds@0.5.44/node_modules/@atproto/pds/dist
+ARG PDS_DIST=/app/node_modules/.pnpm/@atproto+pds@0.7.1/node_modules/@atproto/pds/dist
 ARG PDS_HANDLE_JS=${PDS_DIST}/handle/index.js
 
 # Guards for patch 1: the function must still take allowReserved (true only
@@ -140,8 +140,8 @@ RUN set -eu; \
       exit 1; \
     fi; \
     patch_once "$create_account" \
-      'auth: ctx.authVerifier.userServiceAuthOptional,' \
-      'auth: (reqCtx) => (/^basic /i.test(reqCtx.req.headers.authorization ?? "") ? ctx.authVerifier.adminToken(reqCtx) : ctx.authVerifier.userServiceAuthOptional(reqCtx)),'; \
+      ': ctx.authVerifier.userServiceAuthOptional;' \
+      ': (reqCtx) => (/^basic /i.test(reqCtx.req.headers.authorization ?? "") ? ctx.authVerifier.adminToken(reqCtx) : ctx.authVerifier.userServiceAuthOptional(reqCtx));'; \
     patch_once "$create_account" \
       ': await validateInputsForLocalPds(ctx, input.body, requester);' \
       ': await validateInputsForLocalPds(ctx, input.body, requester, auth.credentials?.type === "admin_token");'; \

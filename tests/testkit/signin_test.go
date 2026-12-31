@@ -380,8 +380,8 @@ func (s *fakeOAuthStack) servePDS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
+			Identifier string `json:"identifier"`
+			Password   string `json:"password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			refuse(w, http.StatusBadRequest, "pds sign-in: body is not JSON: %v", err)
@@ -426,8 +426,8 @@ func (s *fakeOAuthStack) servePDS(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("<html><body>sign in</body></html>"))
 			return
 		}
-		if body.Username != fakeSignInHandle || body.Password != fakeSignInPassword {
-			refuse(w, http.StatusUnauthorized, "pds sign-in: wrong username or password")
+		if body.Identifier != fakeSignInHandle || body.Password != fakeSignInPassword {
+			refuse(w, http.StatusUnauthorized, "pds sign-in: wrong identifier or password")
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: "ses-id", Value: fakeSignInRotated, Path: "/", HttpOnly: true})

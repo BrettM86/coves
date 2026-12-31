@@ -95,8 +95,8 @@ for host in "${ACME_HOSTS[@]}"; do
 		>"$WORKDIR/challenge_tokens/$host.json"
 done
 
-# Stub upstream for every proxied service, one process on three ports:
-# tidepool (80), coves-prod-frontend and pds (3000) and
+# Stub upstream for every proxied service, one process on four ports:
+# tidepool (80), coves-prod-frontend and pds (3000), spaces (3005) and
 # appview (8080, health_uri /xrpc/_health). It reads the whole request body,
 # counts the bytes it actually read (a peer that disconnects mid-body yields a
 # short count; Content-Length is never echoed), replies
@@ -189,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-servers = [ThreadingHTTPServer(("0.0.0.0", port), Handler) for port in (80, 3000, 8080)]
+servers = [ThreadingHTTPServer(("0.0.0.0", port), Handler) for port in (80, 3000, 3005, 8080)]
 for server in servers[1:]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 print("stub ready", flush=True)
@@ -199,7 +199,7 @@ EOF
 docker network create "$NETWORK" >/dev/null
 docker run -d --name "$NAME-upstream" --network "$NETWORK" \
 	--network-alias tidepool --network-alias coves-prod-frontend --network-alias appview \
-	--network-alias pds \
+	--network-alias pds --network-alias spaces-callback \
 	-v "$WORKDIR/stub.py:/stub.py:ro" python:3.11-slim python -u /stub.py >/dev/null
 # Caddy health-checks appview at provisioning and marks it unhealthy for the
 # whole 30s interval if port 8080 is not bound yet, so wait for the stub first.
@@ -252,6 +252,13 @@ wait_ready() {
 wait_ready
 
 failures=0
+
+for method in confirmRegistration notifySpaceUpdate; do
+	path="/xrpc/com.atproto.space.$method"
+	[[ $(request coves.social POST "$path") == "200 upstream $path port=3005 bytes=0" ]] || { echo "FAIL Spaces POST $path"; exit 1; }
+	[[ $(request coves.social GET "$path") == "200 upstream $path port=8080 bytes=0" ]] || { echo "FAIL Spaces GET $path"; exit 1; }
+done
+[[ $(request coves.social POST /xrpc/com.atproto.space.getSpace) == *'port=8080 bytes=0' ]] || { echo 'FAIL Spaces non-callback'; exit 1; }
 
 expect_blocked() { # host method path
 	local result
@@ -769,11 +776,12 @@ LOG_WANT_LOCATION[$id]=https://pds.coves.me/oauth/authorize/redirect
 SEARCH_MARKERS+=("pdscode$RUN_TAG" "pdsstate$RUN_TAG")
 
 # Hosted PDS Space reads must not log the space URI, record key or cursor.
-for space_method in getSpace getDelegationToken getRecord listRecords; do
+for space_method in getSpace getDelegationToken getRecord listRecords getRepo listSpaces getLatestCommit; do
 	space_path="/xrpc/com.atproto.space.$space_method"
 	space_marker="pds$space_method$RUN_TAG"
 	id="edge-log-pds-$space_method-$RUN_TAG"
-	log_get "$id" pds.coves.me "$space_path?space=$space_marker&rkey=$space_marker&cursor=$space_marker"
+	log_get "$id" pds.coves.me "$space_path?space=$space_marker&rkey=$space_marker&cursor=$space_marker" \
+		-H "Signature: $space_marker" -H "Signature-Input: $space_marker" -H "DPoP: $space_marker"
 	LOG_WANT_URI[$id]="$space_path"
 	SEARCH_MARKERS+=("$space_marker")
 done

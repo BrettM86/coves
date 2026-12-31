@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"Coves/internal/atproto/oauth"
+	"Coves/internal/atproto/spaces"
 	"Coves/internal/crypto/credentialcipher"
 )
 
@@ -40,12 +41,13 @@ func (a *application) savesAuthorizationOptions() []oauth.OAuthHandlerOption {
 		slog.Error("private saves authorization disabled: dedicated credential key unusable", "error", err)
 		return withdrawalOnly
 	}
-	// Metadata-only construction has no database. A running AppView always
-	// has one; after restore it has no checkpoint until a new admission.
+	// Metadata-only construction has no database. The restore procedure
+	// clears archive verification while retaining the checkpoint.
 	if a.db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if !store.ArchiveVerified(ctx, publicURLOrigin(a.cfg.OAuth.PublicURL)) {
+		id := store.VerifiedArchiveID(ctx, publicURLOrigin(a.cfg.OAuth.PublicURL))
+		if id == "" || (saves.BrokerURL != "" && spaces.LiveArchiveID(ctx, saves.BrokerURL) != id) {
 			slog.Warn("private saves authorization disabled: archive admission not verified")
 			return withdrawalOnly
 		}

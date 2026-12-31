@@ -26,6 +26,28 @@ DUMP="${BACKUP_DIR}/coves-${STAMP}.dump"
 
 log() { echo "[$(date -u +%FT%TZ)] $*"; }
 
+verify() {
+    # --list alone misses truncation; a full read alone misses legacy exclusions.
+    docker exec -i "$CONTAINER" pg_restore -f /dev/null < "$1"
+    docker exec -i "$CONTAINER" pg_restore --list < "$1" | awk '
+        $4 == "TABLE" && $5 == "public" && $6 ~ /^saves_/ { expected[$6] = 1 }
+        $4 == "TABLE" && $5 == "DATA" && $6 == "public" {
+            if ($7 ~ /^saves_/) included[$7] = 1
+            else ordinary = 1
+        }
+        END {
+            if (!ordinary) exit 1
+            for (table in expected) if (!(table in included)) exit 1
+        }
+    '
+}
+
+if [[ $# == 2 && $1 == --verify ]]; then
+    verify "$2"
+    exit 0
+fi
+[[ $# == 0 ]] || { echo 'usage: pg-backup.sh [--verify DUMP]' >&2; exit 2; }
+
 # Never keep an unverified copy for diagnostics. Use a private staging file
 # in the destination directory so publication is a single rename.
 partial=$(mktemp "${DUMP}.partial.XXXXXX")
@@ -38,27 +60,13 @@ trap 'exit 130' INT
 log "backup starting: ${DUMP}"
 
 # The user and database names are not hardcoded in this script or its unit
-# file: they come from the container's environment. Keep private Saves
-# schemas for goose but exclude their data even from failed partials.
+# file: they come from the container's environment. Preserve the whole
+# database, including the private index and sealed credential families.
 docker exec "${CONTAINER}" sh -c \
-    'pg_dump -Fc --no-owner --exclude-table-data="public.saves_*" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    'pg_dump -Fc --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
     > "$partial"
 
-# Verify the archive BEFORE it gets the real name, with a full read: --list
-# only reads the table of contents, so a truncated dump would pass it.
-docker exec -i "${CONTAINER}" pg_restore -f /dev/null < "$partial"
-# A readable dump can still contain private rows. Require a readable TOC
-# with ordinary table data and reject any Saves data without logging it.
-if ! docker exec -i "${CONTAINER}" pg_restore --list < "$partial" | awk '
-    $4 == "TABLE" && $5 == "DATA" && $6 == "public" {
-        found = 1
-        if ($7 ~ /^saves_/) unsafe = 1
-    }
-    END { exit (!found || unsafe) }
-'; then
-    log "ERROR: could not verify private Saves exclusion" >&2
-    exit 1
-fi
+verify "$partial"
 mv "$partial" "${DUMP}"
 log "backup verified: ${DUMP} ($(du -h "${DUMP}" | cut -f1))"
 

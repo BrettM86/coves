@@ -1,0 +1,18 @@
+{
+	admin off
+	persist_config off
+	log {
+		output discard
+	}
+}
+
+:3005 {
+	@callbacks {
+		method POST
+		path /xrpc/com.atproto.space.confirmRegistration /xrpc/com.atproto.space.notifySpaceUpdate
+	}
+	handle @callbacks {
+		reverse_proxy 127.0.0.1:3004
+	}
+	respond 404
+}

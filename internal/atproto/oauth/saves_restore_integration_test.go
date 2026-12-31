@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The dump drill proves exclusion. Replay the surviving ordinary session
-// into two empty databases against the same provider, without revoking tokens.
+// Exercise recovery without private state. The full dump drill separately
+// checks preservation of active grants and sealed sessions.
 func TestSavesRestoreConsentAndImport(t *testing.T) {
 	ctx := t.Context()
 	f := newSavesFixture(t)

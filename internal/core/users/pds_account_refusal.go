@@ -21,8 +21,8 @@ const maxLoggedPDSField = 256
 // classifyAccountRefusal maps a non-success createAccount answer to the domain
 // error the caller can act on, or nil when the answer is not one of the PDS's
 // known refusals. Only 4xx XRPC envelopes are matched; any 5xx is unknown
-// whatever its message says. The messages are the ones @atproto/pds 0.5.44
-// (ghcr.io/bluesky-social/pds:0.4.5044) sends from createAccount and its
+// whatever its message says. The messages are the ones @atproto/pds 0.7.1
+// (ghcr.io/bluesky-social/pds:0.4.7001) sends from createAccount and its
 // handle checks.
 func classifyAccountRefusal(status int, body []byte, handle string) error {
 	if status < http.StatusBadRequest || status >= http.StatusInternalServerError {

@@ -102,17 +102,20 @@ func (h *OAuthHandler) WithSavesDiscovery(ctx context.Context, w SavesGrantWork,
 	return h.withSavesResource(ctx, w, "save-discovery", session, operation)
 }
 
-// ArchiveVerified requires the operator's admission of the current archive.
+// VerifiedArchiveID requires the operator's admission of the current archive.
 // Vanilla status cannot distinguish relay-only operation from backfill.
-func (s *PostgresSavesAuthorizationStore) ArchiveVerified(ctx context.Context, origin string) bool {
-	var verified bool
-	return origin != "" && s.db.QueryRowContext(ctx, `SELECT backfill_verified FROM saves_archive_admissions
-		JOIN saves_stream_checkpoints USING(origin,archive_id) WHERE origin=$1`, origin).Scan(&verified) == nil && verified
+func (s *PostgresSavesAuthorizationStore) VerifiedArchiveID(ctx context.Context, origin string) string {
+	var id string
+	if origin == "" || s.db.QueryRowContext(ctx, `SELECT archive_id FROM saves_archive_admissions
+		JOIN saves_stream_checkpoints USING(origin,archive_id) WHERE origin=$1 AND backfill_verified`, origin).Scan(&id) != nil {
+		return ""
+	}
+	return id
 }
 
 func (h *OAuthHandler) WithSavesInventory(ctx context.Context, w SavesGrantWork, operation func(context.Context, string, SavesResourceRequest) error) error {
 	s := h.streamStore()
-	if s == nil || w.Origin != h.instanceOrigin() || !s.ArchiveVerified(ctx, w.Origin) {
+	if s == nil || w.Origin != h.instanceOrigin() || s.VerifiedArchiveID(ctx, w.Origin) == "" {
 		return ErrSavesNotAuthorized
 	}
 	return h.withSavesResource(ctx, w, "inventory", "", operation)
